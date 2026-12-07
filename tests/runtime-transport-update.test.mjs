@@ -16,7 +16,7 @@ async function fixture(t) {
   return { cwd, original };
 }
 
-for (const name of ['@hono/node-server', 'hono']) test(`${name}-only refresh is a publishable change with matching locks and unchanged provider pins`, async t => {
+for (const name of ['@hono/node-server', 'hono', 'cross-spawn']) test(`${name}-only refresh is a publishable change with matching locks and unchanged provider pins`, async t => {
   const { cwd, original } = await fixture(t);
   const lock = JSON.parse(original['npm-shrinkwrap.json']);
   const dependency = lock.packages['node_modules/' + name];

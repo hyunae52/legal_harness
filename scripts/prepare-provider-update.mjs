@@ -1,4 +1,5 @@
-// Runs in a credential-free validation job, never on the production service.
+// Runs in validation, never on production. Only metadata requests use a read-only
+// GitHub token; npm subprocesses and candidate tests remain credential-free.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -17,11 +18,36 @@ export function compareVersion(a, b) {
   for (let i = 0; i < 4; i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0) ? 1 : -1;
   return 0;
 }
-export async function json(url) {
-  const response = await fetch(url, { redirect: 'error', headers: { Accept: 'application/json', 'User-Agent': 'TaxLab-provider-update' }, signal: AbortSignal.timeout(20000) });
-  assert.equal(response.status, 200, 'METADATA_UNAVAILABLE');
-  const text = await response.text(); assert.ok(Buffer.byteLength(text) < 1024 * 1024, 'METADATA_TOO_LARGE');
-  return JSON.parse(text);
+export async function json(url, { request = fetch, token = process.env.GH_TOKEN,
+  sleep = ms => new Promise(resolve => setTimeout(resolve, ms)) } = {}) {
+  const target = new URL(url);
+  const github = target.origin === 'https://api.github.com'
+    && target.pathname.startsWith('/repos/hyunae52/korean-taxlaw-mcp/');
+  assert.ok(!target.username && !target.password
+    && (github || target.origin === 'https://registry.npmjs.org'), 'METADATA_SOURCE_REJECTED');
+  const headers = { Accept: github ? 'application/vnd.github+json' : 'application/json',
+    'User-Agent': 'TaxLab-provider-update' };
+  if (github && token) headers.Authorization = 'Bearer ' + token;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const response = await request(url, { redirect: 'error', headers, signal: AbortSignal.timeout(20000) });
+    if (response.status === 200) {
+      const text = await response.text(); assert.ok(Buffer.byteLength(text) < 1024 * 1024, 'METADATA_TOO_LARGE');
+      return JSON.parse(text);
+    }
+    const retryAfter = response.headers.get('retry-after');
+    const remaining = response.headers.get('x-ratelimit-remaining');
+    const rateLimited = response.status === 429 || (github && response.status === 403
+      && (remaining === '0' || retryAfter !== null));
+    const retryable = rateLimited || [500, 502, 503, 504].includes(response.status);
+    await response.body?.cancel();
+    if (!retryable || attempt === 2) {
+      // Do not log response bodies, credentials or query strings.
+      throw Error(`METADATA_UNAVAILABLE: HTTP ${response.status} ${target.origin}${target.pathname}`
+        + (rateLimited ? ' RATE_LIMITED' : ''));
+    }
+    const delay = retryAfter !== null && /^\d+$/.test(retryAfter) ? Number(retryAfter) * 1000 : 1000 * 2 ** attempt;
+    await sleep(Math.min(Math.max(delay, 1000), 30000));
+  }
 }
 export function lawCandidate(pkg, installed) {
   assert.equal(pkg.name, 'korean-law-mcp'); assert.ok(stableVersion.test(pkg.version));
@@ -31,18 +57,20 @@ export function npm(args, options = {}) {
   // Invoke the CLI through Node on Windows; .cmd files cannot be execFile'd.
   const cli = process.env.npm_execpath || (process.platform === 'win32'
     ? join(dirname(process.execPath), 'node_modules/npm/bin/npm-cli.js') : null);
+  const env = { ...process.env, ...options.env };
+  delete env.GH_TOKEN; delete env.GITHUB_TOKEN;
   return execFileSync(cli ? process.execPath : 'npm', cli ? [cli, ...args] : args,
-    { encoding: 'utf8', timeout: 120000, maxBuffer: 2 * 1024 * 1024, windowsHide: true, ...options });
+    { encoding: 'utf8', timeout: 120000, maxBuffer: 2 * 1024 * 1024, windowsHide: true, ...options, env });
 }
 export async function refreshRuntimeTransport({ cwd = process.cwd(), runNpm = npm } = {}) {
   const manifest = await readFile(join(cwd, 'package.json'), 'utf8');
   const lockPath = join(cwd, 'npm-shrinkwrap.json');
   const before = await readFile(lockPath, 'utf8');
   // Installing a new provider preserves satisfying transitive pins, including
-  // vulnerable ones. Refresh both the SDK's Hono runtime and transport adapter
+  // vulnerable ones. Refresh the SDK's HTTP and subprocess transports
   // within their declared ranges, without overrides, forced upgrades or changes
   // to direct packages.
-  runNpm(['update', '@hono/node-server', 'hono', '--package-lock-only', '--ignore-scripts',
+  runNpm(['update', '@hono/node-server', 'hono', 'cross-spawn', '--package-lock-only', '--ignore-scripts',
     '--omit=optional', '--no-audit', '--no-fund'], { cwd, stdio: 'inherit' });
   assert.equal(await readFile(join(cwd, 'package.json'), 'utf8'), manifest, 'RUNTIME_REFRESH_CHANGED_MANIFEST');
   const after = await readFile(lockPath, 'utf8');

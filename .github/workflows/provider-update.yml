@@ -32,6 +32,9 @@ jobs:
         run: npm ci --ignore-scripts --omit=optional --no-audit --no-fund
       - name: Prepare immutable provider and document parser pins
         id: prepare
+        env:
+          # Read-only and scoped to metadata preparation, never candidate execution.
+          GH_TOKEN: ${{ github.token }}
         run: node scripts/prepare-provider-update.mjs prepare
       - name: Install candidate without lifecycle scripts
         if: steps.prepare.outputs.changed == 'true'
