@@ -14,8 +14,8 @@
         "dotenv": "^16.4.5",
         "express": "4.22.3",
         "js-yaml": "^5.4.2",
-        "kordoc": "4.24.70",
-        "korean-law-mcp": "4.15.23",
+        "kordoc": "4.25.51",
+        "korean-law-mcp": "4.15.43",
         "nodemailer": "10.2.1",
         "pdfjs-dist": "4.10.38",
         "zod": "4.6.7",
@@ -57,9 +57,9 @@
       }
     },
     "node_modules/@hono/node-server": {
-      "version": "2.1.8",
-      "resolved": "https://registry.npmjs.org/@hono/node-server/-/node-server-2.1.8.tgz",
-      "integrity": "sha512-jdf7FHh6A1lzjpHHQUgxsg2GeER2vMetnAOfeActzcoli6jamlK+NAwL6Dsr5Fl3BS3tYUQzCdtZjU8Qxv7bEA==",
+      "version": "2.1.11",
+      "resolved": "https://registry.npmjs.org/@hono/node-server/-/node-server-2.1.11.tgz",
+      "integrity": "sha512-KzKz9vl4vvr1vgLHamj+g5uonbrj5NwAdO3yzOS6cd2HjALVeOgTgeZOyAzNxejbkfOOPIcvuf/Tg8l1pEFLog==",
       "license": "MIT",
       "engines": {
         "node": ">=20"
@@ -2421,9 +2421,9 @@
       "license": "MIT"
     },
     "node_modules/cross-spawn": {
-      "version": "7.0.6",
-      "resolved": "https://registry.npmjs.org/cross-spawn/-/cross-spawn-7.0.6.tgz",
-      "integrity": "sha512-uV2QOWP2nWzsy2aMp8aRibhi9dlzF5Hgh5SHaB9OiTGEyDTiJJyx0uy51QXdyWbtAHNua4XJzUKca3OzKUd3vA==",
+      "version": "7.1.2",
+      "resolved": "https://registry.npmjs.org/cross-spawn/-/cross-spawn-7.1.2.tgz",
+      "integrity": "sha512-8BPK2r+sKWC8sDinRwLwrFMq2lXTBBwzYYEB9LiCznfMurOi4FOvQflq3XOLGG+HPdMSVpe+k/s96+AtDEOgPg==",
       "license": "MIT",
       "dependencies": {
         "path-key": "^3.1.0",
@@ -3196,9 +3196,9 @@
       }
     },
     "node_modules/hono": {
-      "version": "4.13.19",
-      "resolved": "https://registry.npmjs.org/hono/-/hono-4.13.19.tgz",
-      "integrity": "sha512-KmXvQAXwcAHV+muzbIwoJ23niEB5nMoDVr9WcRkU8mvjUECm/1+7v4Jgp7P7a+H6MLFrh+vXrGonGrGS+RQfkA==",
+      "version": "4.13.23",
+      "resolved": "https://registry.npmjs.org/hono/-/hono-4.13.23.tgz",
+      "integrity": "sha512-OS90dj7dcsftEEWCOef8jRbnHE5lbrOq0hNRqjSyPsOnaGZvvfof1KS05hQNb4kUOCfDq1mG3PmHoX37DMnHQg==",
       "license": "MIT",
       "engines": {
         "node": ">=16.9.0"
@@ -3523,9 +3523,9 @@
       "license": "(MIT AND Zlib)"
     },
     "node_modules/kordoc": {
-      "version": "4.24.70",
-      "resolved": "https://registry.npmjs.org/kordoc/-/kordoc-4.24.70.tgz",
-      "integrity": "sha512-Rckh45426JtOWOR7Y68ledcnPJ7X3lRnImTinNw+PmjwiPOhqsu/jxiRTy7PpyU9+7uqjxi3lplfAK+Vj3TKUg==",
+      "version": "4.25.51",
+      "resolved": "https://registry.npmjs.org/kordoc/-/kordoc-4.25.51.tgz",
+      "integrity": "sha512-gGQZCAoHf1SqVg2ajOOj6bkyCfnw8AwIVvJpeFRCddVmvIog02ocm/Soei6SNao4nsBn0lun6/XP8sBLuRi9YA==",
       "license": "MIT",
       "dependencies": {
         "@modelcontextprotocol/sdk": "^1.32.0",
@@ -3546,14 +3546,21 @@
         "@huggingface/tokenizers": "^0.2.0",
         "@hyzyla/pdfium": "^2.1.0",
         "onnxruntime-node": "^1.24.0",
-        "pdfjs-dist": "^4.10.38",
         "sharp": "^0.35.5",
         "zxing-wasm": "^3.1.6"
       },
       "peerDependencies": {
+        "@rhwp/core": ">=0.9.0",
+        "libheif-js": "^1.23.5",
         "puppeteer-core": ">=22.0.0"
       },
       "peerDependenciesMeta": {
+        "@rhwp/core": {
+          "optional": true
+        },
+        "libheif-js": {
+          "optional": true
+        },
         "puppeteer-core": {
           "optional": true
         }
@@ -3569,9 +3576,9 @@
       }
     },
     "node_modules/korean-law-mcp": {
-      "version": "4.15.23",
-      "resolved": "https://registry.npmjs.org/korean-law-mcp/-/korean-law-mcp-4.15.23.tgz",
-      "integrity": "sha512-ZTMBAwQiD8xv9PvbvEkdVzn01kGXfpDXr9DfqSZRpTHSgo4UrxZpgxzF4DgrrLXtZSYdZBsron6s7WQwSYGlrg==",
+      "version": "4.15.43",
+      "resolved": "https://registry.npmjs.org/korean-law-mcp/-/korean-law-mcp-4.15.43.tgz",
+      "integrity": "sha512-vZkVAqBgw6tPp3piqWZ5cQUnPRg2TVBBX3yjEoQOUag017IZSiOGdS+Tr1Z6k7fiFM7AVPi9iwiCz9IAZsGPCw==",
       "license": "MIT",
       "dependencies": {
         "@modelcontextprotocol/sdk": "^1.27.1",
@@ -3580,7 +3587,7 @@
         "dotenv": "^17.3.1",
         "express": "^5.2.1",
         "jszip": "3.10.2",
-        "kordoc": "4.24.25",
+        "kordoc": "4.25.41",
         "pdfjs-dist": "4.10.38",
         "zod": "^4.6.7"
       },
@@ -3792,13 +3799,12 @@
       }
     },
     "node_modules/korean-law-mcp/node_modules/kordoc": {
-      "version": "4.24.25",
-      "resolved": "https://registry.npmjs.org/kordoc/-/kordoc-4.24.25.tgz",
-      "integrity": "sha512-Gz5VzlKNH0Lrhn3tlT1AjlklUNJN4ffiuw/PkMoedXNPhMKlP+vLl5u7/lpgQKVXsui2//fpI4x7fZ2CaggA9Q==",
+      "version": "4.25.41",
+      "resolved": "https://registry.npmjs.org/kordoc/-/kordoc-4.25.41.tgz",
+      "integrity": "sha512-60TWgtxzSc9zFIiIDCN7rsefAGCn/l3nKWkiZgW6afUoWxrRn26aB2jSyipr6jGgHup62EFq3GoM9hKvv6w81Q==",
       "license": "MIT",
       "dependencies": {
-        "@modelcontextprotocol/sdk": "^1.29.0",
-        "@xmldom/xmldom": "^0.9.10",
+        "@modelcontextprotocol/sdk": "^1.32.0",
         "cfb": "1.2.2",
         "commander": "^13.0.0",
         "jszip": "^3.10.1",
@@ -3816,13 +3822,21 @@
         "@huggingface/tokenizers": "^0.2.0",
         "@hyzyla/pdfium": "^2.1.0",
         "onnxruntime-node": "^1.24.0",
-        "pdfjs-dist": "^4.10.38",
-        "sharp": "^0.35.0"
+        "sharp": "^0.35.5",
+        "zxing-wasm": "^3.1.6"
       },
       "peerDependencies": {
+        "@rhwp/core": ">=0.9.0",
+        "libheif-js": "^1.23.5",
         "puppeteer-core": ">=22.0.0"
       },
       "peerDependenciesMeta": {
+        "@rhwp/core": {
+          "optional": true
+        },
+        "libheif-js": {
+          "optional": true
+        },
         "puppeteer-core": {
           "optional": true
         }
