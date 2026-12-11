@@ -22,7 +22,8 @@ export async function json(url, { request = fetch, token = process.env.GH_TOKEN,
   sleep = ms => new Promise(resolve => setTimeout(resolve, ms)) } = {}) {
   const target = new URL(url);
   const github = target.origin === 'https://api.github.com'
-    && target.pathname.startsWith('/repos/hyunae52/korean-taxlaw-mcp/');
+    && ['/repos/hyunae52/korean-taxlaw-mcp/', '/repos/chrisryugj/kordoc/']
+      .some(prefix => target.pathname.startsWith(prefix));
   assert.ok(!target.username && !target.password
     && (github || target.origin === 'https://registry.npmjs.org'), 'METADATA_SOURCE_REJECTED');
   const headers = { Accept: github ? 'application/vnd.github+json' : 'application/json',
@@ -77,20 +78,59 @@ export async function refreshRuntimeTransport({ cwd = process.cwd(), runNpm = np
   await copyFile(lockPath, join(cwd, 'package-lock.json'));
   return after !== before;
 }
-export function parserPin(metadata, current) {
+function validateParserMetadata(metadata) {
   assert.equal(metadata.name, 'kordoc'); assert.ok(stableVersion.test(metadata.version));
   assert.equal(metadata.repository?.url, 'git+https://github.com/chrisryugj/kordoc.git');
-  assert.equal(metadata.license, 'MIT'); assert.match(metadata.gitHead, /^[a-f0-9]{40}$/);
+  assert.equal(metadata.license, 'MIT');
   assert.match(metadata.dist?.integrity ?? '', /^sha512-[A-Za-z0-9+/]+=*$/);
   assert.ok(typeof metadata.dependencies?.zod === 'string' && metadata.dependencies.zod.length < 200
     && semver.validRange(metadata.dependencies.zod), 'INVALID_KORDOC_ZOD_RANGE');
-  const pin = { ...current, version: metadata.version, commit: metadata.gitHead, integrity: metadata.dist.integrity };
+}
+export async function resolveParserCommit(metadata, request = json) {
+  validateParserMetadata(metadata);
+  if (metadata.gitHead != null) {
+    assert.match(metadata.gitHead, /^[a-f0-9]{40}$/, 'INVALID_PARSER_COMMIT');
+    return metadata.gitHead;
+  }
+  // npm publishes from tarballs can omit gitHead. Use the exact official release
+  // tag, never repository HEAD, and verify its immutable package identity.
+  // The npm integrity remains the independent identity of the installed bytes.
+  const base = 'https://api.github.com/repos/chrisryugj/kordoc';
+  const name = 'v' + metadata.version;
+  const ref = await request(`${base}/git/ref/tags/${name}`);
+  assert.equal(ref?.ref, 'refs/tags/' + name, 'PARSER_TAG_MISMATCH');
+  let object = ref.object;
+  assert.match(object?.sha ?? '', /^[a-f0-9]{40}$/, 'INVALID_PARSER_TAG');
+  if (object.type === 'tag') {
+    const tag = await request(`${base}/git/tags/${object.sha}`);
+    assert.equal(tag?.sha, object.sha, 'INVALID_PARSER_TAG');
+    assert.equal(tag.tag, name, 'PARSER_TAG_MISMATCH');
+    object = tag.object;
+  }
+  assert.equal(object?.type, 'commit', 'INVALID_PARSER_TAG');
+  assert.match(object.sha, /^[a-f0-9]{40}$/, 'INVALID_PARSER_COMMIT');
+  const file = await request(`${base}/contents/package.json?ref=${object.sha}`);
+  assert.ok(file?.type === 'file' && file.path === 'package.json' && file.encoding === 'base64'
+    && typeof file.content === 'string' && file.content.length < 128 * 1024, 'INVALID_PARSER_PACKAGE');
+  const source = JSON.parse(Buffer.from(file.content, 'base64').toString('utf8'));
+  assert.equal(source.name, 'kordoc', 'PARSER_TAG_PACKAGE_MISMATCH');
+  assert.equal(source.version, metadata.version, 'PARSER_TAG_VERSION_MISMATCH');
+  assert.equal(source.license, metadata.license, 'PARSER_TAG_LICENSE_MISMATCH');
+  assert.ok(['https://github.com/chrisryugj/kordoc.git', 'git+https://github.com/chrisryugj/kordoc.git']
+    .includes(source.repository?.url), 'PARSER_TAG_REPOSITORY_MISMATCH');
+  assert.equal(source.dependencies?.zod, metadata.dependencies.zod, 'PARSER_TAG_ZOD_MISMATCH');
+  return object.sha;
+}
+export function parserPin(metadata, current, commit = metadata.gitHead) {
+  validateParserMetadata(metadata);
+  assert.match(commit, /^[a-f0-9]{40}$/, 'INVALID_PARSER_COMMIT');
+  const pin = { ...current, version: metadata.version, commit, integrity: metadata.dist.integrity };
   assert.ok(compareVersion(pin.version, current.version) >= 0, 'PARSER_DOWNGRADE');
   if (pin.version === current.version) assert.deepEqual(pin, current, 'PARSER_VERSION_REUSED');
   return pin;
 }
-export function documentCandidates(metadata, pkg, current, versions) {
-  const pin = parserPin(metadata, current);
+export function documentCandidates(metadata, pkg, current, versions, commit = metadata.gitHead) {
+  const pin = parserPin(metadata, current, commit);
   assert.equal(current.version, pkg.dependencies.kordoc, 'PARSER_PIN_DRIFT');
   assert.ok(Array.isArray(versions) && versions.every(v => typeof v === 'string'), 'INVALID_ZOD_VERSIONS');
   // Use the highest stable release *inside kordoc's declared range*, even when
@@ -125,7 +165,8 @@ async function prepare() {
   if (compareVersion(kordoc.version, pkg.dependencies.kordoc) < 0)
     kordoc = await json('https://registry.npmjs.org/kordoc/' + pkg.dependencies.kordoc);
   const documents = documentCandidates(kordoc, pkg, currentParser,
-    JSON.parse(npm(['view', 'zod', 'versions', '--json', '--registry=https://registry.npmjs.org/'])));
+    JSON.parse(npm(['view', 'zod', 'versions', '--json', '--registry=https://registry.npmjs.org/'])),
+    await resolveParserCommit(kordoc));
   const release = await json('https://api.github.com/repos/hyunae52/korean-taxlaw-mcp/releases/latest');
   assert.match(release.tag_name, /^taxlab-v\d+\.\d+\.\d+(?:\.post[1-9]\d*)?$/);
   const ref = await json('https://api.github.com/repos/hyunae52/korean-taxlaw-mcp/git/ref/tags/' + release.tag_name);

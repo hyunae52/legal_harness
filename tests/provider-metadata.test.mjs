@@ -7,7 +7,7 @@ import { json, npm } from '../scripts/prepare-provider-update.mjs';
 
 const releaseUrl = 'https://api.github.com/repos/hyunae52/korean-taxlaw-mcp/releases/latest';
 
-test('metadata authenticates only the approved GitHub repository, never npm', async () => {
+test('metadata authenticates only the approved GitHub repositories, never npm', async () => {
   const calls = [];
   const request = async (url, options) => {
     calls.push({ url, ...options });
@@ -16,10 +16,12 @@ test('metadata authenticates only the approved GitHub repository, never npm', as
   assert.deepEqual(await json(releaseUrl, { request, token: 'test-credential' }), { version: '1.0.0' });
   await json('https://registry.npmjs.org/kordoc/latest', { request, token: 'test-credential' });
   await json(releaseUrl, { request, token: '' });
+  await json('https://api.github.com/repos/chrisryugj/kordoc/git/ref/tags/v4.25.71', { request, token: 'test-credential' });
   assert.equal(calls[0].headers.Authorization, 'Bearer test-credential');
   assert.equal(calls[0].headers.Accept, 'application/vnd.github+json');
   assert.equal(calls[1].headers.Authorization, undefined);
   assert.equal(calls[2].headers.Authorization, undefined);
+  assert.equal(calls[3].headers.Authorization, 'Bearer test-credential');
   assert.ok(calls.every(call => call.redirect === 'error' && call.signal instanceof AbortSignal));
 });
 
@@ -27,7 +29,8 @@ test('metadata rejects lookalike hosts, URL credentials and unrelated GitHub pat
   for (const url of [releaseUrl.replace('api.github.com', 'api.github.com.example.test'),
     releaseUrl.replace('https:', 'http:'), releaseUrl.replace('api.github.com', 'api.github.com:444'),
     releaseUrl.replace('https://', 'https://user:password@'),
-    releaseUrl.replace('hyunae52/korean-taxlaw-mcp/', 'hyunae52/other/')]) {
+    releaseUrl.replace('hyunae52/korean-taxlaw-mcp/', 'hyunae52/other/'),
+    releaseUrl.replace('hyunae52/korean-taxlaw-mcp/', 'chrisryugj/kordoc-other/')]) {
     await assert.rejects(json(url, { token: 'test-credential',
       request: async () => assert.fail('rejected URL was requested') }), /METADATA_SOURCE_REJECTED/);
   }

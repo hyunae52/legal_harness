@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import semver from 'semver';
-import { updateFiles, stableVersion, taxVersion, compareVersion, json, parserPin } from './prepare-provider-update.mjs';
+import { updateFiles, stableVersion, taxVersion, compareVersion, json, parserPin, resolveParserCommit } from './prepare-provider-update.mjs';
 const repository = 'hyunae52/legal_harness';
 export async function dispatchReviewedDeployment(api, head, {sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms)), now=Date.now, budgetMs=19*60*1000}={}) {
   assert.match(head,/^[a-f0-9]{40}$/);
@@ -81,7 +81,7 @@ export async function verifyRegistryPins(bundle, original, request = json) {
   const get = name => JSON.parse(bundle.files[name] ?? original[name]);
   const lock = get('npm-shrinkwrap.json'), parser = get('upstreams/document-parser.json');
   const metadata = await request('https://registry.npmjs.org/kordoc/' + bundle.kordoc);
-  assert.deepEqual(parserPin(metadata, parser), parser, 'PARSER_REGISTRY_MISMATCH');
+  assert.deepEqual(parserPin(metadata, parser, await resolveParserCommit(metadata, request)), parser, 'PARSER_REGISTRY_MISMATCH');
   assert.equal(lock.packages['node_modules/kordoc'].dependencies.zod, metadata.dependencies.zod, 'ZOD_RANGE_REGISTRY_MISMATCH');
   assert.ok(semver.satisfies(bundle.zod, metadata.dependencies.zod), 'ZOD_INCOMPATIBLE_WITH_KORDOC');
   const zod = await request('https://registry.npmjs.org/zod/' + bundle.zod);
