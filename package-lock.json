@@ -14,8 +14,8 @@
         "dotenv": "^16.4.5",
         "express": "4.22.3",
         "js-yaml": "^5.4.2",
-        "kordoc": "4.25.81",
-        "korean-law-mcp": "4.15.47",
+        "kordoc": "4.25.85",
+        "korean-law-mcp": "4.15.49",
         "nodemailer": "10.2.1",
         "pdfjs-dist": "4.10.38",
         "zod": "4.6.7",
@@ -3196,9 +3196,9 @@
       }
     },
     "node_modules/hono": {
-      "version": "4.13.24",
-      "resolved": "https://registry.npmjs.org/hono/-/hono-4.13.24.tgz",
-      "integrity": "sha512-p981GJXImXdtToFBi2P9SiopUeDDqGiFYj/J29F0bNw9QiiTS/pyU5MwA2VhJCOdg0BD9rCamVrxVSv23PxPeg==",
+      "version": "4.13.26",
+      "resolved": "https://registry.npmjs.org/hono/-/hono-4.13.26.tgz",
+      "integrity": "sha512-VHFrQfA69ha3J0bpxZ0P0GgoKVv6vMH6kmhYC5jmWfRrDt3z5GspR7UrCSyDAc63reI9VvsfdWvPUXjzNU3xYQ==",
       "license": "MIT",
       "engines": {
         "node": ">=16.9.0"
@@ -3523,9 +3523,9 @@
       "license": "(MIT AND Zlib)"
     },
     "node_modules/kordoc": {
-      "version": "4.25.81",
-      "resolved": "https://registry.npmjs.org/kordoc/-/kordoc-4.25.81.tgz",
-      "integrity": "sha512-48RaqC+Onq0ZOsNQc3gOZcy39eLAcvh32CI0D1YW2uWV+ToL/EK6ZVsIyBMBHmkSLD5ChnOaUp2GDfUG22i1UQ==",
+      "version": "4.25.85",
+      "resolved": "https://registry.npmjs.org/kordoc/-/kordoc-4.25.85.tgz",
+      "integrity": "sha512-pdEXPuI+B0DJlVk7+qKpGCMI4phjqnsXb4iE4CSzyPM9zuWX7pJoga3qgpx/cT9iV8yP1WBMqc3BXQ9LWTI7ww==",
       "license": "MIT",
       "dependencies": {
         "@modelcontextprotocol/sdk": "^1.32.0",
@@ -3576,9 +3576,9 @@
       }
     },
     "node_modules/korean-law-mcp": {
-      "version": "4.15.47",
-      "resolved": "https://registry.npmjs.org/korean-law-mcp/-/korean-law-mcp-4.15.47.tgz",
-      "integrity": "sha512-+g/Gd24879rC0ie+qihCTn77xoOoFGg3ndMcZ1q9XgaK3Xz+GR7JAEIEFb1uajaYwPZiJOtnyKeLYnfGCYzAGg==",
+      "version": "4.15.49",
+      "resolved": "https://registry.npmjs.org/korean-law-mcp/-/korean-law-mcp-4.15.49.tgz",
+      "integrity": "sha512-/FjgGlYt+E6TlexOH4Jixtt0x3qUnJVRM4zJBo6JdR2houEarJHHuOSvJsUxDMwRAwELX/lj1wbhLPBXRpym0A==",
       "license": "MIT",
       "dependencies": {
         "@modelcontextprotocol/sdk": "^1.27.1",

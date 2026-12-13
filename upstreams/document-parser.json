@@ -1,10 +1,10 @@
 {
   "repository": "chrisryugj/kordoc",
   "package": "kordoc",
-  "version": "4.25.81",
-  "commit": "7ad423186073d9d3378e995d1860ba1bda9e6f09",
+  "version": "4.25.85",
+  "commit": "7675e8ac1e6a0c331229f02ac9813c33d8652868",
   "license": "MIT",
-  "integrity": "sha512-48RaqC+Onq0ZOsNQc3gOZcy39eLAcvh32CI0D1YW2uWV+ToL/EK6ZVsIyBMBHmkSLD5ChnOaUp2GDfUG22i1UQ==",
+  "integrity": "sha512-pdEXPuI+B0DJlVk7+qKpGCMI4phjqnsXb4iE4CSzyPM9zuWX7pJoga3qgpx/cT9iV8yP1WBMqc3BXQ9LWTI7ww==",
   "pdf_engine": {
     "package": "pdfjs-dist",
     "version": "4.10.38"
