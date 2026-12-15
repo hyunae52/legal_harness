@@ -14,8 +14,8 @@
         "dotenv": "^16.4.5",
         "express": "4.22.3",
         "js-yaml": "^5.4.2",
-        "kordoc": "4.25.86",
-        "korean-law-mcp": "4.15.49",
+        "kordoc": "4.25.91",
+        "korean-law-mcp": "4.15.51",
         "nodemailer": "10.2.1",
         "pdfjs-dist": "4.10.38",
         "zod": "4.6.7",
@@ -57,9 +57,9 @@
       }
     },
     "node_modules/@hono/node-server": {
-      "version": "2.1.11",
-      "resolved": "https://registry.npmjs.org/@hono/node-server/-/node-server-2.1.11.tgz",
-      "integrity": "sha512-KzKz9vl4vvr1vgLHamj+g5uonbrj5NwAdO3yzOS6cd2HjALVeOgTgeZOyAzNxejbkfOOPIcvuf/Tg8l1pEFLog==",
+      "version": "2.1.13",
+      "resolved": "https://registry.npmjs.org/@hono/node-server/-/node-server-2.1.13.tgz",
+      "integrity": "sha512-/GunSCimhJKMmv3jREzs5qk1DlWxjETtyxlqsQBSEsG7LUUeVpD2VEwrDsCqU4jdedRodnhJpOHW/64iugnQiw==",
       "license": "MIT",
       "engines": {
         "node": ">=20"
@@ -3196,9 +3196,9 @@
       }
     },
     "node_modules/hono": {
-      "version": "4.13.26",
-      "resolved": "https://registry.npmjs.org/hono/-/hono-4.13.26.tgz",
-      "integrity": "sha512-VHFrQfA69ha3J0bpxZ0P0GgoKVv6vMH6kmhYC5jmWfRrDt3z5GspR7UrCSyDAc63reI9VvsfdWvPUXjzNU3xYQ==",
+      "version": "4.13.27",
+      "resolved": "https://registry.npmjs.org/hono/-/hono-4.13.27.tgz",
+      "integrity": "sha512-5C6wX4P3eIpQpE7bLNu5ED904q9OrKPP4DkXBlu/PAW20332ttTi/bbZF9j5PC60g7jkSxe6BOzkB6XLciq2mQ==",
       "license": "MIT",
       "engines": {
         "node": ">=16.9.0"
@@ -3523,9 +3523,9 @@
       "license": "(MIT AND Zlib)"
     },
     "node_modules/kordoc": {
-      "version": "4.25.86",
-      "resolved": "https://registry.npmjs.org/kordoc/-/kordoc-4.25.86.tgz",
-      "integrity": "sha512-qTdp505+e7ONYEgEO9G47H63qQXEr8+czHVh91gTdN65Jb+Jf3mCmqF8WH5CGvyV5mBp6r4uy/vNqQEXfnybkg==",
+      "version": "4.25.91",
+      "resolved": "https://registry.npmjs.org/kordoc/-/kordoc-4.25.91.tgz",
+      "integrity": "sha512-hXFUsUQjuFF6r4oV/hzimUMRiFPl7vPc/Yj28dLzyVlPjOxv8vSLzFi4pz4m8KBHE5FIzkUH6yTn+leNEcuv8w==",
       "license": "MIT",
       "dependencies": {
         "@modelcontextprotocol/sdk": "^1.32.0",
@@ -3576,9 +3576,9 @@
       }
     },
     "node_modules/korean-law-mcp": {
-      "version": "4.15.49",
-      "resolved": "https://registry.npmjs.org/korean-law-mcp/-/korean-law-mcp-4.15.49.tgz",
-      "integrity": "sha512-/FjgGlYt+E6TlexOH4Jixtt0x3qUnJVRM4zJBo6JdR2houEarJHHuOSvJsUxDMwRAwELX/lj1wbhLPBXRpym0A==",
+      "version": "4.15.51",
+      "resolved": "https://registry.npmjs.org/korean-law-mcp/-/korean-law-mcp-4.15.51.tgz",
+      "integrity": "sha512-fmucbWWr/jWAHHjN30B9M+ZfdpawKaBgqiAzE90AHCmPjImv3E2VBPbEr4MveAe4MWvk0iBQSSyPn4pph/fE7g==",
       "license": "MIT",
       "dependencies": {
         "@modelcontextprotocol/sdk": "^1.27.1",
