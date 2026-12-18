@@ -2,36 +2,37 @@
 
 - **Branch:** `feat/phase1-context-diet`
 - **Baseline:** `origin/main` (`2a26265`, `korean-law-mcp 4.15.55`, `korean-taxlaw-mcp 2.1.0.post2`, `kordoc 4.25.98`, `Zod 4.6.7`)
-- **Evaluated Candidate Head:** `9fed76a`
+- **4-Model Pilot Build:** `9fed76a` (final post-review build verified below)
 - **Protocol:** `docs/evidence/authority-pilot-protocol-20261001.json` (frozen `controlled_synthetic` + `live_official` controls; raw traces retained locally under gitignored `.runtime/phase1-ab-trials/`)
 
 ---
 
 ## 1. Live MCP Handshake Budget (Before vs After)
 
-Measured via real `StreamableHTTPClientTransport` (`initialize` + `tools/list`) against `createApp()` with `TAXLAB_PUBLIC_ACCESS=1`, pinned `korean-law-mcp 4.15.55`, and pinned `korean-taxlaw-mcp 2.1.0.post2`:
+Measured via real `StreamableHTTPClientTransport` (`initialize` + `tools/list`) against `createApp()` with pinned `korean-law-mcp 4.15.55`, pinned `korean-taxlaw-mcp 2.1.0.post2`, and `kordoc 4.25.98`:
 
-| Metric | Baseline (`2a26265`, v2 ON) | Candidate Pre-Fix (`42097fb`) | Candidate Final (`9fed76a`, v2 OFF) | Delta (Final vs Baseline) |
+| Metric | Baseline (`2a26265`, Public, v2 ON) | Candidate Final Public (`TAXLAB_PUBLIC_ACCESS=1`, v2 OFF) | Candidate Final Auth (`TAXLAB_PUBLIC_ACCESS=0`, v2 OFF) | Delta (Public Final vs Baseline) |
 |---|---:|---:|---:|---:|
-| Exposed MCP tools | 40 | 23 | **23** | **-17 (-42.5%)** |
-| Global `instructions` (chars) | 5,966 | 356 | **356** | **-5,610 (-94.0%)** |
-| Serialized `tools/list` (chars) | 102,205 | 36,884 | **40,277** | **-61,928 (-60.6%)** |
-| **Total fixed handshake (chars)** | **108,171** | **37,240** | **40,633** | **-67,538 (-62.4%)** |
-| Estimated fixed tokens (KO/JSON) | ~40.2K–56.1K | ~12.1K–16.1K | **~13.2K–17.5K** | **~-67% tokens** |
-| `review_legal_reasoning` schema (chars) | 33,280 | ~6,000 (`$ref`) | **7,374** (inline) | **-25,906 (-77.8%)** |
-| Contains `$ref` / `$defs` (v1) | No | Yes (broke Codex) | **No (`has_ref: false`)** | Cross-client safe |
-| Contains `oneOf` (v1) | Yes (hidden by prose) | Yes (broke Codex) | **No (`has_oneOf: false`)** | Normalized to `anyOf` |
+| Exposed MCP tools | 40 | **23** | **24** (incl. `submit_failure`) | **-17 (-42.5%)** |
+| Global `instructions` (chars) | 5,966 | **356** | **356** | **-5,610 (-94.0%)** |
+| Serialized `tools/list` (chars) | 102,205 | **39,255** | **38,928** | **-62,950 (-61.6%)** |
+| **Total fixed handshake (chars)** | **108,171** | **39,611** | **39,284** | **-68,560 (-63.4%)** |
+| Estimated fixed tokens (KO/JSON) | ~40.2K–56.1K | **~12.8K–17.0K** | **~12.7K–16.9K** | **~-68% tokens** |
+| `review_legal_reasoning` `inputSchema` / tool JSON (chars) | 33,280 (tool) | **7,477** / **7,689** | **7,363** / **7,575** | **-25,591 (-76.9%)** |
+| Contains `$ref` / `$defs` (v1) | No | **No (`has_ref: false`)** | **No (`has_ref: false`)** | Cross-client safe |
+| Contains `oneOf` (v1) | Yes (hidden by prose) | **No (`has_oneOf: false`)** | **No (`has_oneOf: false`)** | Normalized to `anyOf` |
 
-> **Note on 40,633 chars vs 40,000 target:** In `TAXLAB_PUBLIC_ACCESS=1` mode, `client_session` adds ~1.2K chars across the 8 research tools; in authenticated mode (`TAXLAB_PUBLIC_ACCESS=0`), the live handshake is ~39.4K chars. The +3,393 chars between `42097fb` (37,240) and `9fed76a` (40,633) bought full cross-client schema compatibility (inline v1 `Citation`, short ASCII slug `pattern`, integer bounds) proven necessary by live model traces below.
+> Both live public (**39,611 chars**, 23 tools) and live authenticated (**39,284 chars**, 24 tools) MCP handshakes sit strictly **under the 40,000-char Phase 1 ceiling** while keeping v1 `Citation` inline (`has_ref: false`), normalizing `oneOf → anyOf` (`has_oneOf: false`), preserving short ASCII slug `pattern` and integer bounds, omitting `client_session` in authenticated mode, and hiding v2 `packet_*`/`review_packet` fields from `get_legal_research` when `REASONING_REVIEW_V2_ENABLED=false`.
 
-### Automated CI Verification on `9fed76a`
+### Automated CI Verification (Final Build)
 
 | Check | Command | Result |
 |---|---|---|
-| Full test suite | `node --test --test-concurrency=1 tests/*.test.mjs` (post-build) | **470 / 470 pass (0 fail)** in 78.8s |
+| Full Node test suite | `npm run review` | **470 / 470 pass (0 fail)** |
+| Auto-deploy contract tests | `python -m unittest tests/autodeploy_contract_test.py` | **24 / 24 pass (0 fail)** |
 | Package smoke | `npm run review:package` | **PASS (10 / 10 checks)** |
 | Runtime audit | `npm run audit:runtime` | **PASS (0 findings)** |
-| Git secret scan | `npm run security:secrets` | **PASS (0 findings across 1,083 blobs)** |
+| Git secret scan | `npm run security:secrets` | **PASS (0 findings)** |
 
 ---
 

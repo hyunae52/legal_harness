@@ -58,7 +58,9 @@ export function presentResearch(
       items.push(item);
     }
     const end = start + items.length, hasMore = end < all.length;
-    const pageGuide = input.view === 'requirements'
+    const hasPendingRequirements = input.view === 'requirements'
+      && ((state.interview?.assessment_pending_count ?? 0) > 0 || lists.requirements.some((r: RecordValue) => r.status === 'unresolved'));
+    const pageGuide = hasPendingRequirements
       ? buildStageGuide({ tool: name, nextAction: 'assess_requirements', hasMore, evidenceCount: lists.evidence_index.length })
       : hasMore ? buildStageGuide({ tool: name, hasMore: true }) : undefined;
     return { ...head, response_mode: 'page', collection: input.view, items,

@@ -16,7 +16,7 @@ Streamable HTTP로 연결합니다. 기존 `/sse`와 설치파일도 유지합�
 5개, 연구 전체 50개/주체별 5개(30분)입니다. 새 요청별 전송은 응답이 끝나면
 연결 자원을 반환합니다. 요청 토큰은 전체 600/주체별 180, 조회 토큰은 120/60의
 용량과 분당 충전량을 사용합니다. 익명 사용량은 접속 IP의 해시로 묶으므로 같은
-AI 서비스·공유망에서는 한도를 공유할 수 있습니다. 연구·PR 소유권은 별도 자동 세션으로
+AI 서비스·공유망에서는 한도를 공유할 수 있습니다. 연구 소유권은 별도 자동 세션으로
 구분합니다. [공개 접속 계약](docs/PUBLIC_ACCESS_PLAN.md)을 참고하세요.
 
 사용자의 LLM이 공식 `korean-law-mcp`를 조회하고, 제출한 초안의 확인 범위와 누락 사실을 구분할 수 있게 하는 Express/MCP 서버입니다. upstream은 npm 패키지를 **별도 stdio 자식 프로세스**로 실행합니다. 원본 파싱 코드를 복사하거나 포크하지 않습니다. 일반 조회에는 서버의 LLM 키가 필요 없습니다.
@@ -51,7 +51,7 @@ npm run review
 npm run review:package
 ```
 
-`.env.example`을 `.env`로 복사하고 `LAW_OC`를 설정합니다. 공개 서버는 `TAXLAB_PUBLIC_ACCESS=1`과 별도 생성한 `TAXLAB_PUBLIC_SESSION_SECRET`(최소 32바이트 난수)을 설정합니다. 이 서명값은 운영 환경에 영속 보관하고 사용자에게 배포하지 않습니다. 바꾸면 기존 익명 연구·PR 세션은 무효화됩니다. 기본값은 비공개 모드입니다. 비공개 서버나 기존 클라이언트에는 `TAXLAB_API_KEY` 또는 Supabase가 검증하는 사용자 JWT를 계속 사용할 수 있습니다. 실패 접수에는 서버 전용 `SUPABASE_SERVICE_ROLE_KEY`와 아래 migration이 필요합니다.
+`.env.example`을 `.env`로 복사하고 `LAW_OC`를 설정합니다. 공개 서버는 `TAXLAB_PUBLIC_ACCESS=1`과 별도 생성한 `TAXLAB_PUBLIC_SESSION_SECRET`(최소 32바이트 난수)을 설정합니다. 이 서명값은 운영 환경에 영속 보관하고 사용자에게 배포하지 않습니다. 바꾸면 기존 익명 연구 세션은 무효화됩니다. 기본값은 비공개 모드입니다. 비공개 서버나 기존 클라이언트에는 `TAXLAB_API_KEY` 또는 Supabase가 검증하는 사용자 JWT를 계속 사용할 수 있습니다. 실패 접수에는 서버 전용 `SUPABASE_SERVICE_ROLE_KEY`와 아래 migration이 필요합니다.
 
 ```sh
 npm start
@@ -100,7 +100,7 @@ REST/GPT Actions에는 같은 계약의 POST `/api/research/start`, `/retrieve`,
 
 연구 장부는 메모리에 30분만 보관하며 재시작 시 사라집니다. 한 연구당 40회 조회, 32개 영수증, 1MiB, 전체 8MiB 보관 예산을 적용합니다. 같은 연구의 조회 중에는 갱신·추가 조회·검토를 잠시 거부합니다. 검색 0건·실패·부분 본문은 성공 근거로 승격하지 않으며, 연구 자료를 로그나 GitHub에 자동 게시하지 않습니다.
 
-익명 연구·PR 준비 시 서버가 `client_session`을 자동 반환합니다. AI는 후속 상태 도구에 이 값을 전달하고 사용자에게 발급·입력을 요구하지 않습니다. 서로 다른 자동 세션은 같은 IP에서도 다른 연구·PR에 접근하지 못합니다. 서명 세션은 48시간 유효하며 새 작업 준비 시 같은 소유권으로 갱신됩니다. 조회·근거·공개 PR에 이 값을 넣지 마세요. 첫 응답과 세션을 잃으면 기존 작업을 복구할 수 없으므로 새 PR을 자동으로 재생성하지 않습니다. 영속 실패 접수는 기존 인증 사용자용이며 공개 교정은 PR 제안 경로를 사용합니다.
+익명 연구 시작 시 서버가 `client_session`을 자동 반환합니다. AI는 후속 상태 도구에 이 값을 전달하고 사용자에게 발급·입력을 요구하지 않습니다. 서로 다른 자동 세션은 같은 IP에서도 다른 연구에 접근하지 못합니다. 서명 세션은 48시간 유효하며 새 작업 준비 시 같은 소유권으로 갱신됩니다. 조회·근거·답변에 이 값을 넣지 마세요. 첫 응답과 세션을 잃으면 기존 작업을 복구할 수 없으므로 새 연구를 자동으로 재생성하지 않습니다. 영속 실패 접수는 기존 인증 사용자 전용입니다.
 
 설계 참고: [OpenTax](https://github.com/koi2026/opentax/tree/38c49cba2952dea847ba87970bf2800f1855b763)의 인용·사실·시점 경계와 [korean-tax-agent](https://github.com/minsooparkk/korean-tax-agent/tree/6095cdcf1583a2cd513d08f418b65558346a8845)의 쟁점·반론·공백 구조를 검토했습니다. 새 하네스 TypeScript는 독자 작성했으며 두 프로젝트를 실행 의존성으로 추가하지 않았습니다. [상세 리뷰](docs/HARNESS_REFERENCE_REVIEW.md), [확정 계획·시험 계약](docs/RESEARCH_HARNESS_PLAN.md)을 함께 보세요.
 
@@ -122,7 +122,7 @@ MCP `check_legal_sources` 또는 `POST /api/sources/check`:
 
 시행일은 `Asia/Seoul`의 날짜로 비교합니다. 연혁 일부가 실패해도 성공한 원문과 다른 역할의 결과를 보존하고, 실패한 연혁의 접근 상태를 따로 반환합니다. 일반 조회의 연결+호출 예산은 최대 45초이며, 자식 정리가 끝날 때까지 슬롯을 유지합니다. bridge는 최대 60초의 응답 여유를 두고 전체 SSE 접속은 별도로 15초에 제한합니다. 예상 도구 오류에는 크기 제한과 비밀값 제거를 거친 진단을 남기며, 일반 서버 예외/stack/stderr는 노출하지 않습니다.
 
-MCP `validate_legal_draft` (`validate_tax_draft` 호환 별칭) 또는 `POST /api/validate`:
+REST `POST /api/validate` (레거시 하위호환, MCP 미노출):
 
 ```json
 {"draft_answer":"권리가액과 분담금의 안분을 검토한다.","facts":{}}
@@ -133,22 +133,6 @@ FC-01~10의 키워드는 필요한 사실을 묻는 데만 사용합니다. 누�
 `assessment_complete`, `scoped_pass`, `coverage`, 초안/사실 hash를 반환합니다. 빈 검사 집합은 `no_coverage`이며 법률 전체의 기존 `passed`는 항상 false입니다. skip/force/warn에는 이유가 필요하고 완료된 실패 결과를 성공으로 바꾸지 않습니다. 답변이 바뀌면 다시 검사해야 합니다. 임의 LLM의 최종 출력을 강제로 통제하는 기능은 없습니다.
 
 ## 실패 접수와 Supabase
-
-### 대화 중 법령·해석 정정 PR
-
-사용 중인 AI가 반박·새 공식 근거를 검토해 오류를 인정하면 `prepare_correction_pr`를 호출합니다. 서버가 고정한 공개 미리보기·저장소·질문을 보여주고 사용자 동의를 기다린 뒤 `create_correction_pr`로 실제 draft PR을 만듭니다. 응답을 잃으면 `get_correction_pr`로 같은 제안을 조회합니다. REST/GPT Actions에는 `/api/corrections/prepare`, `/create`, `/status` POST가 같은 계약을 제공합니다. 생성 작업은 GPT Actions에서 consequential로 표시합니다.
-
-동의 hash에는 공개 본문과 대상 저장소가 함께 들어갑니다. 저장소 설정이 바뀌거나 구형 제안에 고정된 대상 정보가 없으면 새 게시를 거부하고 새 미리보기·동의를 요구합니다. 이미 만들어진 구형 PR은 기존 링크와 상태 조회를 유지합니다. 중간 쓰기 후 PR이 없고 남은 branch가 정확한 한 파일 범위임을 확인하면 상태 API가 `retry_available`과 같은 제안의 재시도 인수를 반환합니다. 기존 동의를 바탕으로 한 번 재시도하며 새 제안이나 자동 반복을 만들지 않습니다.
-
-PR에는 기존 오류 요지·정정·공식 출처·재발 방지 점검 항목을 JSON 자료로 담습니다. 생성된 실행 코드는 이 경로에서 받거나 실행하지 않습니다. 작성 AI의 판단은 독립 AI 검수 승인이 아니며 PR에 미확인 상태를 명시합니다. GitHub에서 머지되고 main의 정확한 파일까지 일치한 교정 자료만 `find_legal_corrections` 및 관련 조회 결과에 참고 항목으로 제공합니다. 5분마다 확인하며 마지막 확인 후 10분이 지나면 사용하지 않습니다. 법률 최신성·사건 적용은 계속 미검증 상태입니다.
-
-운영 설정: `CORRECTION_PR_ENABLED=1`, `CORRECTION_STATE_DIR`(권한 제한된 영속 디렉터리), 기존 `GITHUB_TOKEN`, `GITHUB_OWNER`, `GITHUB_REPO`, `GITHUB_BASE_BRANCH=main`. 토큰은 해당 저장소의 contents/pull requests 쓰기 권한을 사용합니다. 이 경로는 추가 LLM API 키나 Supabase 관리자 키를 요구하지 않습니다. 독립 AI 검수·코드 패치 worker에는 기존 B 조건이 적용됩니다.
-
-PR 기능의 설정·상태 디렉터리 초기화가 실패하면 비밀값 없는 경고를 남기고 해당 기능만 unavailable로 시작합니다. 법령 조회는 계속 가능하며 `/health`의 `correction_pr`로 기능 가용성을 확인합니다. 운영 배포 검증은 이 값이 available인지 별도로 확인해야 합니다.
-
-상태 저장은 단일 서비스 프로세스용입니다. intent를 GitHub 쓰기 전에 저장하고 고정 branch/본문을 대조해 중복 PR을 막습니다. 전체 일일 신규 제안 10건, 보관 1,000건 한도이며 초과 시 성공으로 표시하지 않습니다. 상태 디렉터리는 앱 교체 시 보존해야 하며, 여러 replica가 같은 디렉터리를 공유하는 운영은 지원하지 않습니다. 공유 접속키는 공유 actor입니다. 키·주민번호·기본 식별 패턴 차단은 임의 사건 자료의 완전한 익명화를 보장하지 않으므로 공개 가능한 내용의 미리보기를 반드시 확인합니다.
-
-MCP가 호출되지 않은 대화까지 볼 수는 없습니다. 도구 설명·서버 지침·GPT 지침으로 제안 시점을 알리며, 사용자가 직접 “방금 정정한 내용으로 PR 제안을 준비해줘”라고 요청할 수도 있습니다. 자세한 시험 계약은 [교정 PR 계약](docs/CORRECTION_PR_CONTRACT.md)에 있습니다.
 
 ### 기존 실행 코드 개선 접수
 
@@ -193,7 +177,7 @@ MCP·REST 호출 수와 내부 조회 수는 운영자가 `TAXLAB_USAGE_DB`로 �
 
 `npm run review:package`는 실제 npm tarball을 빈 prefix에 설치하고 stdio→SSE→인증 API, doctor, 포함된 rules를 검사합니다. `node scripts/source-smoke.mjs --live`는 설정된 법제처 인증으로 공개 근로기준법과 사건일 연혁을 실제 조회합니다.
 
-법령 조회 A 버전은 GCE에서 공개 HTTPS로 운영하며, 기존 직접 공개 포트는 닫았습니다. 교정 자료 PR과 별개로 남은 검증 범위는 실제 Supabase 코드 개선 접수 migration/복원, 격리된 AI/patch executor, 독립 AI 검수 및 사람 승인 후 artifact 활성화/rollback 전체 흐름입니다.
+법령 조회 A 버전은 GCE에서 공개 HTTPS로 운영하며, 기존 직접 공개 포트는 닫았습니다. 남은 검증 범위는 실제 Supabase 코드 개선 접수 migration/복원, 격리된 AI/patch executor, 독립 AI 검수 및 사람 승인 후 artifact 활성화/rollback 전체 흐름입니다.
 
 ### 공식 첨부파일 파서
 

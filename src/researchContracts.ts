@@ -230,11 +230,23 @@ function stripV2ReviewFields(schema: Record<string, unknown>): Record<string, un
   return copy;
 }
 
-export function publishedResearchTools(reasoningV2Enabled: boolean): Tool[] {
+export function publishedResearchTools(reasoningV2Enabled: boolean, publicAccessEnabled = true): Tool[] {
   return researchTools
     .filter(tool => reasoningV2Enabled || !['prepare_reasoning_review', 'submit_reasoning_review'].includes(tool.name))
     .map(tool => {
       let rawSchema = structuredClone(tool.inputSchema) as Record<string, any>;
+      if (!publicAccessEnabled && rawSchema.properties) {
+        delete rawSchema.properties.client_session;
+      }
+      if (!reasoningV2Enabled && tool.name === 'get_legal_research' && rawSchema.properties) {
+        for (const key of ['packet_id', 'packet_manifest_hash', 'packet_cursor']) delete rawSchema.properties[key];
+        if (Array.isArray(rawSchema.properties.view?.enum)) {
+          rawSchema.properties.view.enum = rawSchema.properties.view.enum.filter((v: string) => v !== 'review_packet');
+        }
+        if (Array.isArray(rawSchema.properties.cursor?.properties?.view?.enum)) {
+          rawSchema.properties.cursor.properties.view.enum = rawSchema.properties.cursor.properties.view.enum.filter((v: string) => v !== 'review_packet');
+        }
+      }
       if (tool.name === 'review_legal_reasoning') {
         if (!reasoningV2Enabled) rawSchema = stripV2ReviewFields(rawSchema);
         else {

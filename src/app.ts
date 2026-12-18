@@ -18,7 +18,7 @@ import { withUsageFailureCode } from './usageFailures.js';
 import { landingHeaders, landingHtml } from './landing.js';
 import { actionsSchema, antigravityConfig, desktopConfig, geminiConfig, gptInstructions, setupMarkdown } from './setup.js';
 import { ResearchService, researchPolicyVersion, type ResearchOptions } from './research.js';
-import { publishedResearchTools, researchTools, researchRoutes, researchSchemas, type ResearchTool } from './researchContracts.js';
+import { publishedResearchTools, researchRoutes, researchSchemas, type ResearchTool } from './researchContracts.js';
 import { ResourceBudgets, positiveLimit, type ResourceOptions } from './resourceBudgets.js';
 import { serveStateless, type RequestGuard } from './statelessHttp.js';
 import { PublicAccess, actorBudgetKey, assertNoPublicSession } from './publicAccess.js';
@@ -59,7 +59,7 @@ export function createApp(options: Options) {
   const auth = options.authenticate ?? createAuthenticator(env, fetch, publicAccess);
   const gates = options.gates ?? new GateEngine();
   const reasoningV2Enabled = options.researchOptions?.reasoningV2Enabled ?? env.REASONING_REVIEW_V2_ENABLED === 'true';
-  const enabledResearchTools = publishedResearchTools(reasoningV2Enabled);
+  const enabledResearchTools = publishedResearchTools(reasoningV2Enabled, publicAccess.enabled);
   const research = new ResearchService(law, options.sources ? input => options.sources!.check(input) : undefined, {
     ...options.researchOptions, reasoningV2Enabled, limits: { ...options.researchOptions?.limits, yieldMs: Math.max(1, Math.min(40_000, budgets.limits.responseMs - 1000)) },
     beforeSourceCall: actor => { budgets.consume(actor, 'lookup'); options.researchOptions?.beforeSourceCall?.(actor); },
@@ -152,7 +152,7 @@ export function createApp(options: Options) {
     // Bind request errors to this tool's public contract, before any provider or service execution.
     if (name === 'review_legal_reasoning') {
       const parsed = researchSchemas[name].safeParse(scoped.input);
-      if (!parsed.success) throw new ToolInputError(inputDiagnostics(parsed.error, researchTools.find(t => t.name === name)!.inputSchema));
+      if (!parsed.success) throw new ToolInputError(inputDiagnostics(parsed.error, enabledResearchTools.find(t => t.name === name)!.inputSchema));
     }
     const presentOpts = { firstSession: name === 'start_legal_research' && Boolean(scoped.token), reasoningV2Enabled };
     const present = (state: Record<string, unknown>) => publicAccess.result(presentResearch(name, scoped.input, state, presentOpts), scoped.token);

@@ -128,8 +128,8 @@ const FOLDED_KEYWORDS: Record<string, string[]> = {
   ordinance_radar: ['조례', '자치법규', '지자체', 'ordinance'],
   legal_research: ['법령', '리서치', '종합', 'research'],
   legal_analysis: ['법령', '분석', 'analysis'],
-  search_tax_guidance: ['집행기준', '훈령', '고시', '가이드', 'guidance'],
-  get_tax_guidance: ['집행기준', '본문', '원문', 'guidance'],
+  search_tax_guidance: ['집행기준', '기본통칙', '훈령', '고시', '가이드', 'guidance'],
+  get_tax_guidance: ['집행기준', '기본통칙', '본문', '원문', 'guidance'],
   search_tax_forms: ['서식', '신고서', '양식', 'form', '별지'],
   search_taxlaw: ['국세', '통합검색', '세법', 'taxlaw'],
   tax_research: ['세법', '리서치', '종합', 'tax_research'],
@@ -204,7 +204,10 @@ export class LegalRetrievalClient {
   }
   private async dispatch(name: string, args: Record<string, unknown>) {
     if (name === 'discover_tools') {
-      const intent = typeof args.intent === 'string' ? args.intent.toLowerCase() : '';
+      const intent = typeof args.intent === 'string' ? args.intent.trim().toLowerCase() : '';
+      if (!intent) {
+        throw new LawMcpError(400, 'INVALID_INPUT', 'discover_tools requires a non-empty string intent.');
+      }
       if (!this.foldedLawDefs.size) {
         try { await this.listTools(); } catch { /* Law provider may be offline; still match folded taxlaw tools. */ }
       }
@@ -212,12 +215,12 @@ export class LegalRetrievalClient {
         ...[...this.foldedLawDefs.values()],
         ...(this.taxlaw ? taxLawTools.filter(t => FOLDED_TAXLAW_TOOLS.has(t.name)) : []),
       ];
+      const tokens = intent.split(/\s+/).filter(Boolean);
       const localMatches = foldedCandidates
         .filter(t => {
-          if (!intent) return true;
-          const tokens = intent.split(/\s+/).filter(Boolean);
-          const haystack = [t.name, t.description ?? '', ...(FOLDED_KEYWORDS[t.name] ?? [])].join(' ').toLowerCase();
-          return tokens.some(tok => haystack.includes(tok));
+          const keywords = FOLDED_KEYWORDS[t.name] ?? [];
+          const haystack = [t.name, t.description ?? '', ...keywords].join(' ').toLowerCase();
+          return tokens.some(tok => haystack.includes(tok)) || keywords.some(kw => intent.includes(kw.toLowerCase()));
         })
         .map(t => ({ name: t.name, description: t.description ?? '', inputSchema: t.inputSchema }));
       try {
@@ -226,7 +229,7 @@ export class LegalRetrievalClient {
         const localBlock = { type: 'text' as const, text: JSON.stringify({ folded_tools: localMatches }) };
         return { ...upstream, result: { ...upstream.result, content: [localBlock, ...upstream.result.content] } };
       } catch (error) {
-        if (localMatches.length) {
+        if (localMatches.length && !(error instanceof LawMcpError && error.status === 400)) {
           const payload = { folded_tools: localMatches, upstream_discover_unavailable: true };
           return {
             kind: 'retrieval' as const, tool: name, server: { name: 'legal-harness', version: '2.5.0' },

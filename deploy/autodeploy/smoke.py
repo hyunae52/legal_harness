@@ -14,7 +14,7 @@ def main():
     rpc(1,'initialize',{'protocolVersion':'2025-11-25','capabilities':{},'clientInfo':{'name':'auto-deploy-smoke','version':'1'}})
     catalog=rpc(2,'tools/list',{})
     names={t['name'] for t in catalog['tools']}
-    assert {'get_law_text','get_tax_document','review_legal_reasoning','prepare_correction_pr'}<=names
+    assert {'get_law_text','get_tax_document','review_legal_reasoning','check_legal_sources'}<=names and 'prepare_correction_pr' not in names
     invalid=rpc(3,'tools/call',{'name':'get_tax_document','arguments':{'ntst_dcm_id':'invalid'}},allow_error=True)
     assert invalid['structuredContent']['error']['code']=='INVALID_INPUT'
     law=rpc(4,'tools/call',{'name':'get_law_text','arguments':{'lawId':'001586','jo':'제18조'}})

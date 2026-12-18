@@ -4,11 +4,13 @@ import { createServer } from 'node:http';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { createApp } from '../dist/app.js';
+import { compactPublishedSchema } from '../dist/schemaCompact.js';
 import { publishedResearchTools, researchSchemas, researchTools } from '../dist/researchContracts.js';
 import { inputDiagnostics } from '../dist/inputDiagnostics.js';
 import { buildStageGuide, globalInstructions } from '../dist/stageGuides.js';
 import { presentResearch } from '../dist/researchPresentation.js';
 import { LegalRetrievalClient, FOLDED_LAW_TOOLS, FOLDED_TAXLAW_TOOLS, taxLawTools } from '../dist/taxLawClient.js';
+import { attachmentTool } from '../dist/taxAttachment.js';
 
 test('CD-01: published research tools keep v1 Citation inline without $ref, strip regex noise, and hide v2 fields when OFF', () => {
   const v1Tools = publishedResearchTools(false);
@@ -36,17 +38,34 @@ test('CD-01: published research tools keep v1 Citation inline without $ref, stri
   assert.equal(raw.includes('legal_tests'), false, 'v2 legal_tests must be omitted when reasoningV2Enabled=false');
   assert.equal(raw.includes('correction_needed'), false, 'legacy correction_needed should be omitted from published schema');
 
+  const getResV1 = v1Tools.find(t => t.name === 'get_legal_research');
+  assert.equal('packet_id' in getResV1.inputSchema.properties, false, 'v1 get_legal_research must hide v2 packet_id');
+  assert.equal(getResV1.inputSchema.properties.view.enum.includes('review_packet'), false, 'v1 get_legal_research must hide review_packet view');
+
+  const authTools = publishedResearchTools(false, false);
+  assert.equal(authTools.some(t => 'client_session' in (t.inputSchema.properties ?? {})), false, 'authenticated mode must omit client_session from published schemas');
+
   const v2Tools = publishedResearchTools(true);
   assert.equal(v2Tools.length, 10);
   const reviewV2 = v2Tools.find(t => t.name === 'review_legal_reasoning');
   assert.ok(reviewV2.inputSchema.properties.answer_blocks, 'v2 fields must appear when enabled');
   assert.ok(JSON.stringify(reviewV2).length <= 18_000, `v2 review_legal_reasoning expected <= 18000 chars, got ${JSON.stringify(reviewV2).length}`);
+  const updateV2 = v2Tools.find(t => t.name === 'update_legal_research');
+  assert.equal(JSON.stringify(updateV2).includes('"$ref"'), false, 'single-use Citation in update_legal_research must stay inline even in v2');
+
+  const preservedProps = compactPublishedSchema({
+    type: 'object',
+    properties: { maxLength: { type: 'integer', maximum: 10 }, oneOf: { type: 'string', maxLength: 5 } },
+  });
+  assert.ok('maxLength' in preservedProps.properties, 'stripNoise must not delete properties named maxLength');
+  assert.ok('oneOf' in preservedProps.properties, 'stripNoise must not rename properties named oneOf');
+  assert.equal('maxLength' in preservedProps.properties.oneOf, false, 'schema keyword maxLength inside property value should still be stripped');
 
   const totalV1 = JSON.stringify(v1Tools).length;
-  assert.ok(totalV1 <= 23_000, `8 v1 research tools expected <= 23000 chars, got ${totalV1}`);
+  assert.ok(totalV1 <= 22_000, `8 v1 research tools expected <= 22000 chars, got ${totalV1}`);
 });
 
-test('CD-02: server-side Zod stays strict for v2 fields, bad UUIDs, and unknown keys despite compact published schema', () => {
+test('CD-02: server-side Zod stays strict for v2 fields, bad UUIDs, and unknown keys despite compact published schema', async () => {
   const canonicalReview = researchTools.find(t => t.name === 'review_legal_reasoning').inputSchema;
   const bad = {
     research_id: 'not-a-uuid',
@@ -70,6 +89,36 @@ test('CD-02: server-side Zod stays strict for v2 fields, bad UUIDs, and unknown 
   assert.equal(JSON.stringify(diag).includes('do-not-echo-secret'), false);
   assert.ok(diag.issues.some(i => i.path === 'research_id' && i.format === 'uuid'));
   assert.ok(diag.issues.some(i => i.code === 'unrecognized_keys'));
+  assert.ok(diag.issues.some(i => i.code === 'custom'), 'v2 fields without contract version 2 must still be rejected');
+
+  // Real createApp() review_legal_reasoning error when v2 is OFF must return v1 schema_hints without v2 TestExpression leakage
+  const { client: retrieval } = retrievalFixture();
+  const runtime = createApp({ law: retrieval, env: { TAXLAB_API_KEY: 'cd02-test-key' } });
+  const srv = createServer(runtime.app);
+  await new Promise(r => srv.listen(0, '127.0.0.1', r));
+  try {
+    const res = await fetch(`http://127.0.0.1:${srv.address().port}/api/research/review`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-api-key': 'cd02-test-key' },
+      body: JSON.stringify({
+        research_id: '11111111-1111-4111-8111-111111111111',
+        expected_revision: 1,
+        expected_state_version: 1,
+        draft_answer: '초안',
+        analysis: [{ issue_id: 'i1', conclusion_mode: 'invalid_mode', withholding_reason: '', claims: [], counter_evidence: [], unknowns: [], next_queries: [], timing: { status: 'unresolved', reason: '확인', date_roles: [] }, exceptions: { status: 'unresolved', reason: '확인' } }],
+      }),
+    });
+    assert.equal(res.status, 400);
+    const body = await res.json();
+    assert.equal(body.code, 'INVALID_INPUT');
+    assert.equal(body.schema_hints_truncated, false, 'v1 published schema must fit inside inputDiagnostics hint cap');
+    assert.ok((body.schema_hints?.length ?? 0) >= 1, 'review_legal_reasoning diagnostics must include schema_hints');
+    assert.equal(JSON.stringify(body).includes('TestExpression'), false, 'v2 TestExpression definitions must not leak when v2 is OFF');
+  } finally {
+    await runtime.close();
+    srv.closeAllConnections();
+    await new Promise(r => srv.close(r));
+  }
 });
 
 test('CD-03: globalInstructions stays <= 600 chars and contains routing without stage/profile/PR bloat', () => {
@@ -132,7 +181,7 @@ test('CD-05: presentResearch attaches next_step_guide and stays <= 30,000 bytes 
     retrieval_progress: { state: 'ready', pending_search_count: 0, source_gap_count: 0 },
     recovery: { available_actions: ['answer_question'] },
     review_worklist: Array.from({ length: 10 }, (_, i) => ({ candidate_id: 'c' + i, title: big })),
-    requirements: Array.from({ length: 10 }, (_, i) => ({ requirement_id: 'r' + i, missing: true, status: 'required', reason: big })),
+    requirements: Array.from({ length: 10 }, (_, i) => ({ requirement_id: 'r' + i, missing: true, status: 'unresolved', reason: big })),
     evidence_index: Array.from({ length: 10 }, (_, i) => ({ evidence_id: 'e' + i, document_id: big })),
   };
   const out = presentResearch('start_legal_research', {}, state, { firstSession: true });
@@ -143,14 +192,20 @@ test('CD-05: presentResearch attaches next_step_guide and stays <= 30,000 bytes 
   const reqPage = presentResearch('get_legal_research', { research_id: state.research_id, view: 'requirements', limit: 10 }, state);
   assert.equal(reqPage.next_step_guide?.stage, 'requirements');
   assert.ok(reqPage.next_step_guide?.rules.some(r => r.includes('basis:{kind:"source"')));
+
+  const resolvedState = { ...state, requirements: [{ requirement_id: 'r0', missing: false, status: 'required', reason: '확인' }] };
+  const resolvedPage = presentResearch('get_legal_research', { research_id: state.research_id, view: 'requirements', limit: 10 }, resolvedState);
+  assert.equal(resolvedPage.next_step_guide, undefined, 'resolved requirements page must not emit noisy assess_requirements guide');
 });
 
 function retrievalFixture({ lawFailsDiscover = false } = {}) {
   const lawCalls = [];
   const taxCalls = [];
   const fakeLawTools = [
-    { name: 'search_law', description: '법령 검색', inputSchema: { type: 'object' } },
-    { name: 'get_law_text', description: '법령 원문', inputSchema: { type: 'object' } },
+    { name: 'search_law', description: '법령 검색', inputSchema: { type: 'object', properties: { query: { type: 'string' }, display: { type: 'integer' } } } },
+    { name: 'get_law_text', description: '법령 원문', inputSchema: { type: 'object', properties: { lawId: { type: 'string' }, mst: { type: 'string' }, jo: { type: 'string' } } } },
+    { name: 'search_decisions', description: '판례·결정례 검색', inputSchema: { type: 'object', properties: { query: { type: 'string' }, domain: { type: 'string' } } } },
+    { name: 'get_decision_text', description: '판례·결정례 본문', inputSchema: { type: 'object', properties: { id: { type: 'string' }, domain: { type: 'string' } } } },
     { name: 'get_annexes', description: '별표·서식 조회', inputSchema: { type: 'object', properties: { mst: { type: 'string' } } } },
     { name: 'ordinance_radar', description: '자치법규 조례', inputSchema: { type: 'object' } },
     { name: 'legal_research', description: '법령 리서치', inputSchema: { type: 'object' } },
@@ -178,7 +233,11 @@ function retrievalFixture({ lawFailsDiscover = false } = {}) {
     },
     close: async () => {},
   };
-  return { client: new LegalRetrievalClient(law, taxlaw), lawCalls, taxCalls };
+  const attachments = {
+    callTool: async args => ({ server: { name: 'kordoc', version: '4.25.98' }, result: { isError: false, content: [{ type: 'text', text: JSON.stringify(args) }] } }),
+    close: async () => {},
+  };
+  return { client: new LegalRetrievalClient(law, taxlaw, attachments), lawCalls, taxCalls };
 }
 
 test('CD-06: LegalRetrievalClient folds 9 tools, keeps local-tax first-class, and routes folded execute_tool cleanly', async () => {
@@ -224,10 +283,26 @@ test('CD-07: execute_tool rejects malformed params (Review Focus #1) and discove
   await client.callTool('execute_tool', { tool_name: 'ftc_decision_search', params: { query: '공정위' } });
   assert.equal(lawCalls.at(-1).name, 'execute_tool');
 
-  // Upstream discover fails, but local folded tool match still returns cleanly
-  const fallback = await client.callTool('discover_tools', { intent: '별표' });
-  const joined = fallback.result.content.map(c => c.text).join('\n');
-  assert.ok(joined.includes('get_annexes'));
+  // Upstream discover fails, but local folded tool match still returns cleanly — including Korean particles & compounds
+  for (const [intent, expectedTool] of [
+    ['별표', 'get_annexes'],
+    ['조례를 찾고 싶다', 'ordinance_radar'],
+    ['양도소득세 신고서식', 'search_tax_forms'],
+    ['기본통칙을', 'search_tax_guidance'],
+    ['관세법 별표4', 'get_annexes'],
+  ]) {
+    const fallback = await client.callTool('discover_tools', { intent });
+    const joined = fallback.result.content.map(c => c.text).join('\n');
+    assert.ok(joined.includes(expectedTool), `discover_tools(${intent}) must match ${expectedTool}`);
+  }
+
+  // Empty or whitespace intent must reject with 400 INVALID_INPUT (never mask as upstream outage)
+  for (const badArgs of [{}, { intent: '' }, { intent: '   ' }, { intent: 123 }]) {
+    await assert.rejects(
+      client.callTool('discover_tools', badArgs),
+      e => e.status === 400 && e.code === 'INVALID_INPUT',
+    );
+  }
 
   // Upstream discover fails AND nothing local matches -> surfaces error
   await assert.rejects(client.callTool('discover_tools', { intent: 'zzz-no-local-match-999' }), /upstream discover offline/);
@@ -253,18 +328,20 @@ test('CD-08: MCP handshake stays <= 40,000 chars, removes correction PR & MCP va
   for (const gone of ['prepare_correction_pr', 'create_correction_pr', 'get_correction_pr', 'find_legal_corrections', 'validate_legal_draft', 'validate_tax_draft', 'prepare_reasoning_review', 'submit_reasoning_review']) {
     assert.equal(names.includes(gone), false, `${gone} must not appear in default MCP tools/list`);
   }
+  assert.equal(listed.tools.length, 23, `expected exact 23 public tools (including ${attachmentTool.name}), got ${listed.tools.length}`);
   assert.equal(names.includes('check_legal_sources'), true);
   assert.equal(names.includes('search_local_tax_interpretations'), true);
+  assert.equal(names.includes(attachmentTool.name), true);
 
   const surface = instructions + JSON.stringify(listed.tools);
   assert.ok(surface.length <= 40_000, `MCP handshake surface expected <= 40000 chars, got ${surface.length}`);
   assert.equal(surface.includes('prepare_correction_pr'), false, 'zero PR footer strings allowed');
 
-  // Calling removed/unexposed MCP tools returns clean error (never 500)
-  for (const gone of ['prepare_correction_pr', 'validate_legal_draft', 'validate_tax_draft']) {
+  // Calling all 6 removed/unexposed MCP tools returns exact MCP_UNKNOWN_TOOL (never 500)
+  for (const gone of ['prepare_correction_pr', 'create_correction_pr', 'get_correction_pr', 'find_legal_corrections', 'validate_legal_draft', 'validate_tax_draft']) {
     const res = await mcp.callTool({ name: gone, arguments: {} });
     assert.equal(res.isError, true, `${gone} must fail over MCP`);
-    assert.equal(JSON.parse(res.content[0].text).code === 'INTERNAL_ERROR', false);
+    assert.equal(JSON.parse(res.content[0].text).code, 'MCP_UNKNOWN_TOOL');
   }
 
   // REST /api/corrections/* -> 404, anonymous /api/failures -> 403 AUTH_REQUIRED, /health omits correction_pr

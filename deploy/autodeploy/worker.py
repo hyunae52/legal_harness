@@ -93,7 +93,7 @@ class Deployment:
             try:
                 h=health()
                 require(h['status']=='ok' and h['release_commit']==expected,'RELEASE_NOT_READY')
-                require(h['access_mode']=='public' and h['correction_pr']=='available','RUNTIME_POLICY_CHANGED')
+                require(h['access_mode']=='public','RUNTIME_POLICY_CHANGED')
                 selected = self.data.get('provider_selection') if expected == self.data.get('head') else self.data.get('previous_providers')
                 selected = selected or {'law':self.config['protection']['law_version'],'tax_commit':self.config['tax_commit']}
                 require(h['mcp_release']==selected['law'] and h['taxlaw_release']['commit']==selected['tax_commit'],'PROVIDER_VERSION_CHANGED')
