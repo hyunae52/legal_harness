@@ -1,5 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { createServer } from 'node:http';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { createApp } from '../dist/app.js';
 import { publishedResearchTools, researchSchemas, researchTools } from '../dist/researchContracts.js';
 import { inputDiagnostics } from '../dist/inputDiagnostics.js';
 import { buildStageGuide, globalInstructions } from '../dist/stageGuides.js';
@@ -217,4 +221,54 @@ test('CD-07: execute_tool rejects malformed params (Review Focus #1) and discove
 
   // Upstream discover fails AND nothing local matches -> surfaces error
   await assert.rejects(client.callTool('discover_tools', { intent: 'zzz-no-local-match-999' }), /upstream discover offline/);
+});
+
+test('CD-08: MCP handshake stays <= 40,000 chars, removes correction PR & MCP validate_*, and keeps REST /api/validate working (Review Focus #5)', async t => {
+  const { client: retrieval } = retrievalFixture();
+  const runtime = createApp({
+    law: retrieval,
+    env: { TAXLAB_PUBLIC_ACCESS: '1', TAXLAB_PUBLIC_SESSION_SECRET: 'diet-budget-fixture-0123456789abcdef' },
+  });
+  const server = createServer(runtime.app);
+  await new Promise(r => server.listen(0, '127.0.0.1', r));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const mcp = new Client({ name: 'diet-check', version: '1' });
+  t.after(async () => { await mcp.close(); await runtime.close(); server.closeAllConnections(); await new Promise(r => server.close(r)); });
+  await mcp.connect(new StreamableHTTPClientTransport(new URL(base + '/mcp')));
+
+  const instructions = mcp.getInstructions() ?? '';
+  assert.ok(instructions.length <= 800, `instructions expected <= 800 chars, got ${instructions.length}`);
+  const listed = await mcp.listTools();
+  const names = listed.tools.map(x => x.name);
+  for (const gone of ['prepare_correction_pr', 'create_correction_pr', 'get_correction_pr', 'find_legal_corrections', 'validate_legal_draft', 'validate_tax_draft', 'prepare_reasoning_review', 'submit_reasoning_review']) {
+    assert.equal(names.includes(gone), false, `${gone} must not appear in default MCP tools/list`);
+  }
+  assert.equal(names.includes('check_legal_sources'), true);
+  assert.equal(names.includes('search_local_tax_interpretations'), true);
+
+  const surface = instructions + JSON.stringify(listed.tools);
+  assert.ok(surface.length <= 40_000, `MCP handshake surface expected <= 40000 chars, got ${surface.length}`);
+  assert.equal(surface.includes('prepare_correction_pr'), false, 'zero PR footer strings allowed');
+
+  // Calling removed/unexposed MCP tools returns clean error (never 500)
+  for (const gone of ['prepare_correction_pr', 'validate_legal_draft', 'validate_tax_draft']) {
+    const res = await mcp.callTool({ name: gone, arguments: {} });
+    assert.equal(res.isError, true, `${gone} must fail over MCP`);
+    assert.equal(JSON.parse(res.content[0].text).code === 'INTERNAL_ERROR', false);
+  }
+
+  // REST /api/corrections/* -> 404, anonymous /api/failures -> 403 AUTH_REQUIRED, /health omits correction_pr
+  const corrRes = await fetch(base + '/api/corrections/prepare', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+  assert.equal(corrRes.status, 404);
+  const failRes = await fetch(base + '/api/failures', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+  assert.equal(failRes.status, 403);
+  assert.equal((await failRes.json()).code, 'AUTH_REQUIRED');
+  const health = await (await fetch(base + '/health')).json();
+  assert.equal('correction_pr' in health, false);
+
+  // Legacy REST /api/validate & /api/analyze stay 200
+  const valRes = await fetch(base + '/api/validate', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ draft_answer: '테스트 초안' }) });
+  assert.equal(valRes.status, 200);
+  const anRes = await fetch(base + '/api/analyze', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ query: '소득세법', tool: 'search_law' }) });
+  assert.equal(anRes.status, 200);
 });

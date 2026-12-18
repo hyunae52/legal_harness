@@ -194,7 +194,5 @@ export function inspectResearch(input: ReviewInput, plan: Plan, evidence: Resear
     scope_assessment_hash: digest(input.scope_assessments ?? null),
     legal_verification: 'unverified', semantic_support: 'unverified', independent_review: 'not_performed',
     stages: { deterministic_structure: 'completed', independent_semantic_review: 'not_configured' },
-    claim_coverage: 'submitted_claims_only', note: '등록된 쟁점·범위 트랙과 제출된 주장만 대조했습니다. 법률 정답·등록되지 않은 쟁점·인용의 의미적 지지는 미검수입니다.',
-    correction_suggestion: input.correction_needed ? { next_tool: 'prepare_correction_pr', question: '공개 가능한 정정안을 준비해서 PR로 제안할까요?',
-      consent_required: true, note: '먼저 공개할 내용을 prepare_correction_pr로 준비하고 실제 preview·저장소를 보여준 뒤 동의를 받으세요. 연구 원문·개인 사실을 자동 게시하지 않습니다.' } : null };
+    claim_coverage: 'submitted_claims_only', note: '등록된 쟁점·범위 트랙과 제출된 주장만 대조했습니다. 법률 정답·등록되지 않은 쟁점·인용의 의미적 지지는 미검수입니다.' };
 }

@@ -17,15 +17,14 @@ import { safeToolDiagnostic } from './errorDiagnostics.js';
 import { withUsageFailureCode } from './usageFailures.js';
 import { landingHeaders, landingHtml } from './landing.js';
 import { actionsSchema, antigravityConfig, desktopConfig, geminiConfig, gptInstructions, setupMarkdown } from './setup.js';
-import { type CorrectionService } from './corrections.js';
-import { correctionInputs, correctionInstructions } from './correctionMeta.js';
 import { ResearchService, researchPolicyVersion, type ResearchOptions } from './research.js';
-import { researchTools, researchRoutes, researchSchemas, researchInstructions, requirementInstructions, type ResearchTool } from './researchContracts.js';
+import { publishedResearchTools, researchTools, researchRoutes, researchSchemas, type ResearchTool } from './researchContracts.js';
 import { ResourceBudgets, positiveLimit, type ResourceOptions } from './resourceBudgets.js';
 import { serveStateless, type RequestGuard } from './statelessHttp.js';
 import { PublicAccess, actorBudgetKey, assertNoPublicSession } from './publicAccess.js';
 import { inputDiagnostics, ToolInputError } from './inputDiagnostics.js';
-import { reasoningInstructions, reasoningPolicy } from './reasoningContracts.js';
+import { reasoningPolicy } from './reasoningContracts.js';
+import { globalInstructions } from './stageGuides.js';
 import { meterSourceClient, type UsageRecorder } from './usage.js';
 import { WorkAdmission, type WorkQueueOptions } from './workAdmission.js';
 
@@ -40,7 +39,6 @@ interface Options {
   gates?: GateEngine;
   failures?: FailureService;
   sources?: SourceVerifier;
-  corrections?: CorrectionService;
   maxActive?: number;
   workQueue?: WorkQueueOptions;
   maxSessions?: number;
@@ -61,7 +59,7 @@ export function createApp(options: Options) {
   const auth = options.authenticate ?? createAuthenticator(env, fetch, publicAccess);
   const gates = options.gates ?? new GateEngine();
   const reasoningV2Enabled = options.researchOptions?.reasoningV2Enabled ?? env.REASONING_REVIEW_V2_ENABLED === 'true';
-  const enabledResearchTools = researchTools.filter(t => reasoningV2Enabled || !['prepare_reasoning_review', 'submit_reasoning_review'].includes(t.name));
+  const enabledResearchTools = publishedResearchTools(reasoningV2Enabled);
   const research = new ResearchService(law, options.sources ? input => options.sources!.check(input) : undefined, {
     ...options.researchOptions, reasoningV2Enabled, limits: { ...options.researchOptions?.limits, yieldMs: Math.max(1, Math.min(40_000, budgets.limits.responseMs - 1000)) },
     beforeSourceCall: actor => { budgets.consume(actor, 'lookup'); options.researchOptions?.beforeSourceCall?.(actor); },
@@ -93,7 +91,7 @@ export function createApp(options: Options) {
     if (error instanceof ResearchCapacityError) return { status: error.status, body: error.publicBody() };
     if (error instanceof ServiceError && error.code === 'PUBLIC_SESSION_REQUIRED') return { status: error.status, body: {
       code: error.code, recovery: { available_actions: ['reuse_original_client_session', 'report_unrecoverable_session'], create_new_research: false,
-        note: '같은 대화의 최초 연구/PR 준비 응답에 있는 client_session을 후속 도구 인수에 그대로 넣으세요. 빠진 인수만 수정해 기존 작업을 이어가세요. 핸들을 복구할 수 없으면 결과 불명을 알리고 작업을 자동 재생성하지 마세요. 사용자에게 키를 발급받으라고 하지 마세요.' } } };
+        note: '같은 대화의 최초 연구 응답에 있는 client_session을 후속 도구 인수에 그대로 넣으세요. 빠진 인수만 수정해 기존 작업을 이어가세요. 핸들을 복구할 수 없으면 결과 불명을 알리고 작업을 자동 재생성하지 마세요. 사용자에게 키를 발급받으라고 하지 마세요.' } } };
     if (error instanceof ToolInputError) return { status: 400, body: error.body };
     if (error instanceof z.ZodError) return { status: 400, body: inputDiagnostics(error) };
     if (error instanceof LawMcpError && error.code==='MCP_TOOL_ERROR' && error.result) return {status:error.status,body:{code:error.code,result:preserveOutcomeMetadata(safeToolDiagnostic(error.result,env),error.result)}};
@@ -132,7 +130,7 @@ export function createApp(options: Options) {
     })().catch(error => fail(res, error));
   };
   const validate = (input: unknown) => gates.validate(DraftSchema.parse(input), version);
-  const retrieve = async (actor: Actor, name: string, args: Record<string, unknown>, dates: Record<string, string> = {}, correctionQuery = String(args.query ?? '')) => {
+  const retrieve = async (actor: Actor, name: string, args: Record<string, unknown>, dates: Record<string, string> = {}) => {
     assertNoPublicSession(args);
     budgets.consume(actor, 'lookup');
     const result = await law.callTool(name, args);
@@ -141,11 +139,10 @@ export function createApp(options: Options) {
     const reference = rawStatuteNavigation(name, args, result.result);
     const readingGuide = sourceReadingGuide(name, result.result, '/data/result');
     return { ...result, evidence, ...(reference ? { retrieval_reference: reference } : {}),
-      ...(readingGuide ? { source_reading_guide: readingGuide } : {}),
-      corrections: options.corrections?.search(correctionQuery) ?? { status: 'unavailable', items: [] } };
+      ...(readingGuide ? { source_reading_guide: readingGuide } : {}) };
   };
   const submit = (actor: Actor, input: unknown) => {
-    if (actor.kind === 'anonymous') throw new ServiceError(410, 'USE_CORRECTION_PR');
+    if (actor.kind === 'anonymous') throw new ServiceError(403, 'AUTH_REQUIRED');
     if (!options.failures) throw new ServiceError(503, 'MAINTENANCE_UNAVAILABLE');
     return options.failures.submit(actor, input);
   };
@@ -157,7 +154,8 @@ export function createApp(options: Options) {
       const parsed = researchSchemas[name].safeParse(scoped.input);
       if (!parsed.success) throw new ToolInputError(inputDiagnostics(parsed.error, researchTools.find(t => t.name === name)!.inputSchema));
     }
-    const present = (state: Record<string, unknown>) => publicAccess.result(presentResearch(name, scoped.input, state), scoped.token);
+    const presentOpts = { firstSession: name === 'start_legal_research' && Boolean(scoped.token), reasoningV2Enabled };
+    const present = (state: Record<string, unknown>) => publicAccess.result(presentResearch(name, scoped.input, state, presentOpts), scoped.token);
     return present(await research.run(name, scoped.actor, scoped.input, state => {
       const data = present(state); JSON.stringify(data); checkMaterial?.(data);
     }));
@@ -169,23 +167,6 @@ export function createApp(options: Options) {
     return options.sources.check(input);
   };
   app.get('/', (_req, res) => res.set(landingHeaders).type('html').send(landingHtml));
-  const corrections = () => {
-    if (!options.corrections) throw new ServiceError(503, 'CORRECTION_PR_UNAVAILABLE');
-    return options.corrections;
-  };
-  const runCorrection = async (name: 'prepare' | 'confirm' | 'status', actor: Actor, input: unknown) => {
-    const scoped = publicAccess.scope(actor, input, name === 'prepare');
-    assertNoPublicSession(scoped.input);
-    const service = corrections();
-    const result = name === 'status' ? await service.status(scoped.actor, z.object({ proposal_id: z.guid() }).strict().parse(scoped.input).proposal_id)
-      : await service[name](scoped.actor, scoped.input);
-    const retry = scoped.token && 'retry' in result && result.retry
-      ? { retry: { ...result.retry, arguments: { ...result.retry.arguments, client_session: scoped.token } } } : {};
-    return publicAccess.result({ ...result, ...retry }, scoped.token);
-  };
-  app.post('/api/corrections/prepare', protectedRoute(async (req, res, actor) => res.json(await work(() => runCorrection('prepare', actor, req.body)))));
-  app.post('/api/corrections/create', protectedRoute(async (req, res, actor) => res.json(await work(() => runCorrection('confirm', actor, req.body)))));
-  app.post('/api/corrections/status', protectedRoute(async (req, res, actor) => res.json(await work(() => runCorrection('status', actor, req.body)))));
   for (const [name, route] of Object.entries(researchRoutes)) {
     app.post('/api/research/' + route, protectedRoute(async (req, res, actor) =>
       res.json(await work(() => runResearch(name as ResearchTool, actor, req.body)))));
@@ -220,7 +201,7 @@ export function createApp(options: Options) {
     mcp_transport: { endpoint: '/mcp', mode: 'stateless', protocol: '2025-11-25', legacy_endpoint: '/sse',
       active: transportActive, max_transports: maxTransports, max_per_actor: maxTransportsPerActor, max_work: maxActive,
       max_queued_reads: admission.maxQueued, read_queue_wait_ms: admission.waitMs, budgets: budgets.limits },
-    mcp_release: law.releaseVersion ?? null, taxlaw_release: law.taxlawRelease ?? null, document_parser: law.documentParserRelease ?? null, rules_version: gates.version, maintenance: options.failures ? 'intake_only' : 'unavailable', correction_pr: options.corrections ? 'available' : 'unavailable' }));
+    mcp_release: law.releaseVersion ?? null, taxlaw_release: law.taxlawRelease ?? null, document_parser: law.documentParserRelease ?? null, rules_version: gates.version, maintenance: options.failures ? 'intake_only' : 'unavailable' }));
   app.get('/api/tools', protectedRoute(async (_req, res) => res.json({ status: 'success', data: await work(() => law.listTools()) })));
   app.post('/api/validate', protectedRoute(async (req, res) => res.json(await work(async () => validate(req.body)))));
   app.post('/api/sources/check', protectedRoute(async (req,res,actor) => {
@@ -235,12 +216,12 @@ export function createApp(options: Options) {
       const args = { ...data.arguments };
       if (['legal_research', 'search_law', 'search_decisions', 'search_tax_interpretations', 'search_tax_decisions',
         'search_taxlaw', 'tax_research', 'search_local_tax_interpretations', 'search_local_tax_decisions'].includes(data.tool)) args.query = data.query;
-      return res.json({ status: 'success', data: await retrieve(actor, data.tool, args, data.event_dates, data.query), quality_gate: quality });
+      return res.json({ status: 'success', data: await retrieve(actor, data.tool, args, data.event_dates), quality_gate: quality });
     });
   }));
   app.post('/api/failures', protectedRoute(async (req, res, actor) => res.status(202).json(await work(() => submit(actor, req.body)))));
   app.get('/api/failures/:id', protectedRoute(async (req, res, actor) => {
-    if (actor.kind === 'anonymous') throw new ServiceError(410, 'USE_CORRECTION_PR');
+    if (actor.kind === 'anonymous') throw new ServiceError(403, 'AUTH_REQUIRED');
     const id = z.guid().parse(req.params.id);
     if (!options.failures) throw new ServiceError(503, 'MAINTENANCE_UNAVAILABLE');
     res.json(await work(() => options.failures!.status(actor, id)));
@@ -249,35 +230,29 @@ export function createApp(options: Options) {
 
   const custom: Tool[] = [
     ...enabledResearchTools,
-    { name: 'prepare_correction_pr', description: correctionInstructions, inputSchema: correctionInputs.prepare,
-      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false } },
-    { name: 'create_correction_pr', description: '사용자가 공개 preview와 저장소를 보고 PR 생성에 동의한 뒤에만 호출하세요. 실제 교정 자료 draft PR을 생성합니다. 수정·머지 승인이 아닙니다. 응답 유실 시 get_correction_pr로 기존 제안을 조회하세요.', inputSchema: correctionInputs.confirm,
-      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true } },
-    { name: 'get_correction_pr', description: '기존 교정 제안의 PR 생성 결과·검수 대기·머지 상태를 조회합니다. 새 PR을 만들지 않습니다.', inputSchema: correctionInputs.status,
-      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true } },
-    { name: 'find_legal_corrections', description: 'GitHub에서 머지된 법령·해석 교정 자료를 질문 키워드로 찾습니다. 출처 최신성·사건 적용과 독립 AI 검수는 별도로 확인해야 합니다.', inputSchema: correctionInputs.search,
-      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false } },
     { name:'check_legal_sources',description:'새 upstream 프로세스로 공식 법령 원문과 역할별 사건일 연혁을 다시 조회합니다. 부칙 해석과 예규 유효성은 별도 미검수입니다.',inputSchema:{type:'object',properties:{law_name:{type:'string'},law_id:{type:'string'},article:{type:'string'},event_dates:{type:'object'}},required:['law_name','law_id'],additionalProperties:false}},
-    ...['validate_legal_draft', 'validate_tax_draft'].map(name => ({ name, description: '제출 초안의 제한된 검사. needs_info/unverified는 법률 통과가 아닙니다. 최종 답변 변경 시 재검사하세요.', inputSchema: { type: 'object' as const, properties: {
-      draft_answer: { type: 'string' }, query: { type: 'string' }, facts: { type: 'object' }, skip_gates: { type: 'array', items: { type: 'string' } }, mode: { type: 'string', enum: ['strict', 'warn'] }, force: { type: 'boolean' }, bypass_reason: { type: 'string' }
-    }, required: ['draft_answer'], additionalProperties: false } })),
     { name: 'submit_failure', description: '실패를 영속 접수합니다. 접수는 AI 승인이나 PR 생성을 뜻하지 않습니다. 공유 key로는 사전 정의된 합성 사례만 접수할 수 있습니다.', inputSchema: { type: 'object', properties: {
       request_id: { type: 'string', format: 'uuid' }, case_id: { type: 'string' }, category: { type: 'string', enum: ['retrieval', 'validation', 'transport'] }, expected: { type: 'string', enum: ['needs_info', 'retrieval', 'reject_invalid_input'] }, actual: { type: 'string', enum: ['passed', 'empty', 'error', 'accepted_invalid_input'] }
     }, required: ['request_id', 'case_id', 'category', 'expected', 'actual'], additionalProperties: false } },
   ];
+  const removedMcpTools = new Set([
+    'validate_tax_draft', 'validate_legal_draft',
+    'prepare_correction_pr', 'create_correction_pr', 'get_correction_pr', 'find_legal_corrections',
+  ]);
   options.usage?.registerTools(custom.map(tool => tool.name));
   function mcpServer(actor: Actor, guard: RequestGuard = operation => operation()) {
     const mcpWork = <T>(operation: () => Promise<T>, mayWait = false, signal?: AbortSignal) =>
       guard(() => work(() => guard(operation), mayWait, signal));
     const server = new Server({ name: 'taxlab-legal-harness', version: '2.5.0' }, { capabilities: { tools: {} },
-      instructions: researchInstructions + requirementInstructions + (reasoningV2Enabled ? reasoningInstructions : '') + ' 법령 도구 결과는 조회 자료입니다. 사건 기준일·연혁·부칙·후속 해석을 확인하세요. 국세청 해석례는 search_tax_interpretations → get_tax_document로 사실관계·질의·회신을 읽고, 문서번호를 알면 lookup_tax_document를 쓰세요(도구가 제공되는 경우). 감사원 심사청구는 search_tax_decisions(type=audit_appeal)에서 첨부를 찾고 read_tax_attachment로 본문을 읽으세요(도구가 제공되는 경우). next_arguments가 있으면 이어 읽고, 스캔본·파싱 실패·부분 결과는 전체 본문 확인으로 보고하지 마세요. 법제처 일련번호와 국세청 ntstDcmId를 혼용하지 마세요. 기존 validate_legal_draft는 별도의 제한된 초안 검사입니다. ' + correctionInstructions });
+      instructions: globalInstructions });
     const visible = actor.kind === 'anonymous' ? custom.filter(tool => tool.name !== 'submit_failure') : custom;
-    server.setRequestHandler(ListToolsRequestSchema, () => mcpWork(async () => ({ tools: [...(await law.listTools()).tools.filter(t => !custom.some(c => c.name === t.name)).map(t => ({...t, description: (t.description ?? '') + '\n반박·새 근거로 기존 답변을 정정하면 prepare_correction_pr로 제안 내용을 준비하고 사용자에게 PR 생성을 물어보세요.'})), ...visible] })));
+    server.setRequestHandler(ListToolsRequestSchema, () => mcpWork(async () => ({ tools: [...(await law.listTools()).tools.filter(t => !custom.some(c => c.name === t.name)), ...visible] })));
     const measured = <T>(name: string, operation: () => Promise<T>) => options.usage ? options.usage.measure('mcp', name, operation) : operation();
     server.setRequestHandler(CallToolRequestSchema, (request, extra) => measured(request.params.name, async () => {
       try {
         return await mcpWork(async () => {
           const { name, arguments: args = {} } = request.params;
+          if (removedMcpTools.has(name)) throw new LawMcpError(400, 'MCP_UNKNOWN_TOOL', 'Unknown tool.');
           if (Object.hasOwn(researchSchemas, name)) {
             const data = await runResearch(name as ResearchTool, actor, args, data => {
               const envelope = { jsonrpc: '2.0', id: extra.requestId, result: { content: [{ type: 'text', text: JSON.stringify(data) }], structuredContent: data } };
@@ -285,29 +260,21 @@ export function createApp(options: Options) {
             });
             return { content: [{ type: 'text' as const, text: JSON.stringify(data) }], structuredContent: data };
           }
-          if (['prepare_correction_pr', 'create_correction_pr', 'get_correction_pr', 'find_legal_corrections'].includes(name)) {
-            const service = corrections();
-            const data = name === 'prepare_correction_pr' ? await runCorrection('prepare', actor, args)
-              : name === 'create_correction_pr' ? await runCorrection('confirm', actor, args)
-              : name === 'get_correction_pr' ? await runCorrection('status', actor, args)
-              : service.search(z.object({ query: z.string().min(1).max(20000) }).strict().parse(args).query);
-            return { content: [{ type: 'text' as const, text: JSON.stringify(data) }], structuredContent: data };
-          }
           if(name==='check_legal_sources') {
             const data=await checkSources(actor, args);
             return {content:[{type:'text' as const,text:JSON.stringify(data)}],structuredContent:data};
           }
           if (name === 'propose_tax_rule') throw new ServiceError(410, 'USE_SUBMIT_FAILURE');
-          if (name === 'validate_tax_draft' || name === 'validate_legal_draft' || name === 'submit_failure') {
-            const data = name === 'submit_failure' ? await submit(actor, args) : validate(args);
+          if (name === 'submit_failure') {
+            const data = await submit(actor, args);
             return { content: [{ type: 'text' as const, text: JSON.stringify(data) }], structuredContent: data };
           }
           const data = await retrieve(actor, name, args);
           const readingGuide = sourceReadingGuide(name, data.result, '', (data.retrieval_reference ? 1 : 0) + 1);
           return { ...data.result, content: [...(data.retrieval_reference ? [{ type: 'text' as const, text: JSON.stringify({ retrieval_reference: data.retrieval_reference }) }] : []),
             ...(readingGuide ? [{ type: 'text' as const, text: JSON.stringify({ source_reading_guide: readingGuide }) }] : []),
-            ...data.result.content, ...(data.corrections.items.length ? [{ type: 'text' as const, text: JSON.stringify({ merged_correction_notes: data.corrections }) }] : [])],
-            _meta: { ...data.result._meta, 'legal-harness/evidence': data.evidence, 'legal-harness/corrections': data.corrections } };
+            ...data.result.content],
+            _meta: { ...data.result._meta, 'legal-harness/evidence': data.evidence } };
         }, ['get_law_text', 'search_decisions'].includes(request.params.name), extra.signal);
       } catch (error) {
         if(error instanceof LawMcpError && error.code==='MCP_TOOL_ERROR' && error.result)return withUsageFailureCode({...safeToolDiagnostic(error.result,env),_meta:{'legal-harness/error':error.code,...retrievalOutcomeMetadata(error.result)}}, error);

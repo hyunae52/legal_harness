@@ -21,7 +21,7 @@ AI 서비스·공유망에서는 한도를 공유할 수 있습니다. 연구·P
 
 사용자의 LLM이 공식 `korean-law-mcp`를 조회하고, 제출한 초안의 확인 범위와 누락 사실을 구분할 수 있게 하는 Express/MCP 서버입니다. upstream은 npm 패키지를 **별도 stdio 자식 프로세스**로 실행합니다. 원본 파싱 코드를 복사하거나 포크하지 않습니다. 일반 조회에는 서버의 LLM 키가 필요 없습니다.
 
-법령 조회 서버는 **https://law.taxlab.kr**에서 운영합니다. 대화 중 반박·새 근거로 답변을 정정하면 공개 가능한 교정 자료를 준비하고, 사용자의 동의 후 실제 draft PR을 만드는 경로를 제공합니다. 최종 검수·머지는 사람이 합니다. 실행 코드 자동 패치·독립 AI worker는 별도이며 전체 B 파이프라인의 완료를 뜻하지 않습니다. [이전 배포 준비 기록](docs/DEPLOYMENT_READINESS_2026-09-19.md)과 [남은 구현 계획](docs/REMAINING_PLAN_2026-09-20.md)은 해당 작성 시점의 기록입니다.
+법령 조회 서버는 **https://law.taxlab.kr**에서 운영합니다. MCP 초기 컨텍스트 부담을 줄이기 위해 전역 지침은 ~500자 분기 규칙만 유지하고, 사건 판단·인터뷰·요건·검토 세부 규칙은 각 단계 응답의 `next_step_guide`로 동적 전달합니다. 저빈도 원천 도구 9종(별표·조례·서식·집행기준 등)은 `discover_tools`/`execute_tool` 뒤로 접어 기능 손실 없이 1급 노출 도구 수를 줄였습니다. 기존 대화 중 교정 PR 도구 4종은 미사용으로 제거했고, `validate_legal_draft`/`validate_tax_draft`는 MCP 노출에서 제외했습니다(구 REST `/api/validate`·`/api/analyze`는 하위호환 유지). [이전 배포 준비 기록](docs/DEPLOYMENT_READINESS_2026-09-19.md)과 [남은 구현 계획](docs/REMAINING_PLAN_2026-09-20.md)은 해당 작성 시점의 기록입니다.
 
 ## 사용자가 연결하는 방법
 
