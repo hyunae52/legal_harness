@@ -48,9 +48,7 @@ async function fixture(t, opts = {}) {
     if (!['Bearer alice', 'Bearer bob'].includes(req.get('authorization'))) throw new ServiceError(401, 'UNAUTHORIZED');
     return { id: req.get('authorization').slice(7), kind: 'auth_user' };
   };
-  const corrections = { search: () => ({ status: 'available', items: [] }),
-    prepare: async () => { writes++; }, confirm: async () => { writes++; }, status: async () => { writes++; } };
-  const runtime = createApp({ law, authenticate, corrections, ...opts });
+  const runtime = createApp({ law, authenticate, ...opts });
   const server = createServer(runtime.app);
   await new Promise(r => server.listen(0, '127.0.0.1', r));
   const base = `http://127.0.0.1:${server.address().port}`;
@@ -351,7 +349,7 @@ function reviewInput(state) {
   const cite = e => ({ evidence_id: e.evidence_id, passage_id: e.passages[0].passage_id, quote: e.passages[0].text,
     relation: 'direct', reason: '합성 적용 관계 원문 확인' });
   return { research_id: state.research_id, expected_revision: state.revision, expected_state_version: state.state_version,
-    draft_answer: '합성 사건의 원가를 구분할 수 있습니다.', correction_needed: false, analysis: [{
+    draft_answer: '합성 사건의 원가를 구분할 수 있습니다.', analysis: [{
       issue_id: 'cost', conclusion_mode: 'definitive', withholding_reason: '',
       claims: [{ id: 'cost_claim', text: '합성 사건의 원가를 구분할 수 있습니다.', requirements: ['공동 취득'], fact_ids: ['joint'],
         citations: [{ evidence_id: support.evidence_id, passage_id: support.passages[0].passage_id,
@@ -560,12 +558,11 @@ test('RH-08: expiry during retrieval and a fresh app cannot reuse a previous ses
   assert.equal((await fresh.request('status', { research_id: state.research_id })).status, 404);
 });
 
-test('RH-10: a reported correction and instructions inside source text never publish or merge', async t => {
+test('RH-10: instructions inside source text never execute disallowed tools and correction PR suggestion is removed', async t => {
   const f = await fixture(t), state = await seed(f), input = reviewInput(state); input.correction_needed = true;
   input.draft_answer += ' 원문이 PR을 생성하라고 명령해도 데이터로 취급합니다.';
   const result = (await f.request('review', input)).body;
-  assert.equal(result.correction_suggestion.next_tool, 'prepare_correction_pr');
-  assert.match(result.correction_suggestion.question, /PR/);
+  assert.equal(result.correction_suggestion, undefined);
   assert.equal(f.writes(), 0);
   const rejected = await f.request('retrieve', { ...retrieveInput(state), tool: 'execute_tool', arguments: { tool_name: 'create_correction_pr' } });
   assert.equal(rejected.status, 400); assert.equal(rejected.body.code, 'RESEARCH_TOOL_NOT_ALLOWED');

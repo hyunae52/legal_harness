@@ -8,7 +8,6 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { SSEClientTransport } from '@modelcontextprotocol/sdk/client/sse.js';
 import { createApp } from '../dist/app.js';
-import { CorrectionService } from '../dist/corrections.js';
 import { PublicAccess } from '../dist/publicAccess.js';
 import { ResourceBudgets } from '../dist/resourceBudgets.js';
 import { safeToolDiagnostic } from '../dist/errorDiagnostics.js';
@@ -28,24 +27,18 @@ test('CF-06/12: anonymous summary preserves the authoritative handle within its 
   const denied=await c.callTool({name:'get_legal_research',arguments:{research_id:a.research_id,client_session:b.client_session,view:'requirements',limit:1}});
   assert.equal(denied.isError,true);assert.match(denied.content[0].text,/RESEARCH_NOT_FOUND/);
 });
-const proposal = { request_id:'d4b0f635-8f10-4d30-8a5e-156f15c3e470',title:'Synthetic correction',previous_claim:'A synthetic prior claim',
-  correction:'Check the missing fact first',why:'The synthetic case omitted a condition',sources:[{url:'https://law.go.kr/법령/소득세법',title:'Synthetic test source',supporting_excerpt:'Synthetic excerpt for transport tests'}],
-  keywords:['synthetic'],next_checks:['Check the synthetic condition'],public_safe:true };
 async function fixture(t, extra={}) {
-  const calls=[], publications=[];
-  const directory=await mkdtemp(join(tmpdir(),'taxlab-public-'));
-  const corrections=new CorrectionService({directory,repository:{target:'fixture/repo',base:async()=> 'a'.repeat(40),
-    publish:async record=>{publications.push(record);return {number:1,url:'https://github.com/fixture/repo/pull/1',head_sha:'b'.repeat(40)};},inspect:async()=>({state:'pending_review'})}});
+  const calls=[];
   const law={releaseVersion:'fixture',listTools:async()=>({tools:[{name:'search_law',inputSchema:{type:'object',properties:{query:{type:'string'}},required:['query']}}]}),
     callTool:async(name,args)=>{calls.push({name,args});return {server:{name:'fixture',version:'1'},result:{content:[{type:'text',text:'Synthetic legal lookup'}]}};},close:async()=>{}};
-  const runtime=createApp({law,corrections,env:{TAXLAB_PUBLIC_ACCESS:'1',TAXLAB_PUBLIC_SESSION_SECRET:secret,TAXLAB_API_KEY:'legacy-fixture'},...extra});
+  const runtime=createApp({law,env:{TAXLAB_PUBLIC_ACCESS:'1',TAXLAB_PUBLIC_SESSION_SECRET:secret,TAXLAB_API_KEY:'legacy-fixture'},...extra});
   const server=createServer(runtime.app);await new Promise(r=>server.listen(0,'127.0.0.1',r));
   const base=`http://127.0.0.1:${server.address().port}`;
   const clients=[];
-  t.after(async()=>{await Promise.all(clients.map(c=>c.close()));await runtime.close();await corrections.close();server.closeAllConnections();await new Promise(r=>server.close(r));await rm(directory,{recursive:true,force:true});});
+  t.after(async()=>{await Promise.all(clients.map(c=>c.close()));await runtime.close();server.closeAllConnections();await new Promise(r=>server.close(r));});
   const request=async(path,body,headers={})=>{const r=await fetch(base+path,{method:body?'POST':'GET',headers:{'content-type':'application/json',...headers},body:body?JSON.stringify(body):undefined});return {status:r.status,body:await r.json()};};
   const mcp=async(kind='http')=>{const c=new Client({name:'public-test',version:'1'});clients.push(c);await c.connect(kind==='http'?new StreamableHTTPClientTransport(new URL(base+'/mcp')):new SSEClientTransport(new URL(base+'/sse')),{timeout:2000});return c;};
-  return {base,request,mcp,calls,publications,runtime,corrections};
+  return {base,request,mcp,calls,runtime};
 }
 
 test('PA-01: header-free REST, HTTP MCP and SSE retrieve through the real public app',async t=>{
@@ -73,7 +66,9 @@ test('PA-02: research ownership travels across actual HTTP MCP, SSE and REST cli
   assert.notEqual(allowed.isError,true);assert.equal(allowed.structuredContent.research_id,a.research_id);
   assert.equal((await f.request('/api/research/status',{research_id:a.research_id,client_session:a.client_session})).status,200);
   assert.equal((await http.listTools()).tools.some(t=>t.name==='submit_failure'),false);
-  assert.equal((await f.request('/api/failures',{})).body.code,'USE_CORRECTION_PR');
+  const failRes = await f.request('/api/failures',{});
+  assert.equal(failRes.status,403);
+  assert.equal(failRes.body.code,'AUTH_REQUIRED');
 });
 
 test('PA-02 recovery: bounded research responses keep the private continuation token before large state',async t=>{
@@ -117,13 +112,12 @@ test('CF-05/12 session recovery: a missing handle explains how to resume without
   assert.equal(f.calls.length,0);
 });
 
-test('PA-03: capabilities accidentally included in sources or proposals never leave the server',async t=>{
+test('PA-03: capabilities accidentally included in sources never leave the server',async t=>{
   const f=await fixture(t), a=(await f.request('/api/research/start',{plan})).body;
   assert.equal((await f.request('/api/analyze',{query:a.client_session,tool:'search_law'})).body.code,'PRIVATE_SESSION_IN_CONTENT');
   assert.equal((await f.request('/api/research/retrieve',{research_id:a.research_id,expected_revision:a.revision,client_session:a.client_session,
     issue_ids:['rule'],purpose:'support',tool:'search_law',arguments:{query:a.client_session}})).body.code,'PRIVATE_SESSION_IN_CONTENT');
-  assert.equal((await f.request('/api/corrections/prepare',{...proposal,why:a.client_session,client_session:a.client_session})).body.code,'PRIVATE_SESSION_IN_CONTENT');
-  assert.equal(f.calls.length,0);assert.equal(f.publications.length,0);
+  assert.equal(f.calls.length,0);
   const diagnostic=safeToolDiagnostic({isError:true,content:[{type:'text',text:'Bad value '+a.client_session}],structuredContent:{client_session:a.client_session,message:a.client_session}},{});
   assert.equal(JSON.stringify(diagnostic).includes(a.client_session),false);assert.equal(diagnostic.structuredContent.client_session,undefined);
 });
@@ -131,7 +125,6 @@ test('PA-03: capabilities accidentally included in sources or proposals never le
 test('PA-03: session capabilities embedded in larger strings are blocked and redacted',async t=>{
   const f=await fixture(t), c=await f.mcp(), a=(await f.request('/api/research/start',{plan})).body;
   const b=(await f.request('/api/research/start',{plan})).body;
-  assert.deepEqual(await readdir(f.corrections.directory),[]);
   for(const [prefix,suffix] of [['',''],['prefix',''],['','suffix'],['prefix','suffix'],['memo_','_memo'],['a','a']]) {
     const value=prefix+a.client_session+suffix;
     const lookup=await f.request('/api/analyze',{query:value,tool:'search_law'});
@@ -141,9 +134,6 @@ test('PA-03: session capabilities embedded in larger strings are blocked and red
     const research=await f.request('/api/research/retrieve',{research_id:a.research_id,expected_revision:a.revision,client_session:a.client_session,
       issue_ids:['rule'],purpose:'support',tool:'search_law',arguments:{query:value}});
     assert.equal(research.status,422);assert.equal(research.body.code,'PRIVATE_SESSION_IN_CONTENT');
-    const correction=await f.request('/api/corrections/prepare',{...proposal,why:value,client_session:a.client_session});
-    assert.equal(correction.status,422);assert.equal(correction.body.code,'PRIVATE_SESSION_IN_CONTENT');
-    await assert.rejects(f.corrections.prepare({kind:'anonymous',id:'synthetic-owner'},{...proposal,why:value}),e=>e.code==='PRIVATE_CONTENT_BLOCKED');
     const message=value+'memo_'+b.client_session+'_tail';
     const diagnostic=safeToolDiagnostic({isError:true,content:[{type:'text',text:message}],structuredContent:{message}},{});
     for(const token of [a.client_session,b.client_session]) assert.equal(JSON.stringify(diagnostic).includes(token),false);
@@ -151,8 +141,7 @@ test('PA-03: session capabilities embedded in larger strings are blocked and red
     assert.equal(status.status,prefix||suffix?401:200);
     if(prefix||suffix)assert.equal(status.body.code,'PUBLIC_SESSION_INVALID');
   }
-  assert.deepEqual(await readdir(f.corrections.directory),[]);
-  assert.equal(f.calls.length,0);assert.equal(f.publications.length,0);
+  assert.equal(f.calls.length,0);
 });
 
 const publicEnv={TAXLAB_PUBLIC_ACCESS:'1',TAXLAB_PUBLIC_SESSION_SECRET:secret};
@@ -197,14 +186,6 @@ test('PA-07: signing config, expiration, renewal and restart preserve the correc
   const restarted=new PublicAccess(publicEnv,()=>now);
   assert.equal(restarted.scope(actor,{client_session:a.token}).actor.id,a.actor.id);
   assert.throws(()=>new PublicAccess({...publicEnv,TAXLAB_PUBLIC_SESSION_SECRET:'different-signing-secret-0123456789abcdef'},()=>now).scope(actor,{client_session:a.token}),e=>e.code==='PUBLIC_SESSION_INVALID');
-  const directory=await mkdtemp(join(tmpdir(),'taxlab-public-restart-'));
-  t.after(()=>rm(directory,{recursive:true,force:true}));
-  const repository={target:'fixture/repo',base:async()=> 'a'.repeat(40),publish:async()=>assert.fail('preview must not publish'),inspect:async()=>({state:'pending_review'})};
-  const before=new CorrectionService({directory,repository,now:()=>now});
-  const prepared=await before.prepare(renewed.actor,proposal);await before.close();
-  const after=new CorrectionService({directory,repository,now:()=>now});t.after(()=>after.close());
-  const restored=restarted.scope(actor,{client_session:renewed.token}).actor;
-  assert.equal((await after.status(restored,prepared.proposal_id)).state,'awaiting_confirmation');
   now+=24*3600_000;
   assert.throws(()=>restarted.scope(actor,{client_session:a.token}),e=>e.code==='PUBLIC_SESSION_INVALID');
   assert.equal(restarted.scope(actor,{client_session:renewed.token}).actor.id,a.actor.id);
@@ -227,20 +208,6 @@ test('PA-02/03: public research requires its automatic session and strips it fro
   assert.equal(r.status,200);assert.deepEqual(f.calls,[{name:'search_law',args:{query:'synthetic'}}]);
   const cross=await f.request('/api/research/status',{research_id:ref.research_id,client_session:ref.client_session},{'x-api-key':'legacy-fixture'});
   assert.ok([400,404].includes(cross.status));
-});
-
-test('PA-06: anonymous correction preview still needs exact confirmation and another session cannot publish',async t=>{
-  const f=await fixture(t);
-  const a=await f.request('/api/corrections/prepare',proposal);assert.equal(a.status,200);assert.ok(a.body.client_session);assert.equal(f.publications.length,0);
-  const b=await f.request('/api/research/start',{plan});
-  const input={proposal_id:a.body.proposal_id,proposal_hash:a.body.proposal_hash,confirmation_token:a.body.confirmation_token,confirm:true};
-  assert.equal((await f.request('/api/corrections/create',{...input,client_session:b.body.client_session})).status,404);
-  assert.equal(f.publications.length,0);
-  const invalid=await f.request('/api/corrections/create',{...input,proposal_hash:'0'.repeat(64),client_session:a.body.client_session});assert.equal(invalid.status,409);
-  assert.equal(f.publications.length,0);
-  const confirmed=await f.request('/api/corrections/create',{...input,client_session:a.body.client_session});assert.equal(confirmed.status,200);assert.equal(confirmed.body.state,'pending_review');assert.equal(f.publications.length,1);
-  assert.equal(JSON.stringify(f.publications[0].proposal).includes(a.body.client_session),false);
-  const duplicate=await f.request('/api/corrections/create',{...input,client_session:a.body.client_session});assert.equal(duplicate.body.state,'already_published');assert.equal(f.publications.length,1);
 });
 
 test('PA-04: new anonymous identities cannot bypass peer research admission',async t=>{

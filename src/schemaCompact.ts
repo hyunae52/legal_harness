@@ -1,9 +1,9 @@
 type JsonObj = Record<string, unknown>;
 
 const STRIP_KEYS = new Set([
-  'pattern', 'minLength', 'maxLength', 'maxItems',
+  'pattern', 'maxLength', 'maxItems',
   'minimum', 'maximum', 'exclusiveMinimum', 'exclusiveMaximum',
-  'additionalProperties', '$id',
+  '$id',
 ]);
 
 function isObj(value: unknown): value is JsonObj {

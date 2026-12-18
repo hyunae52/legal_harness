@@ -43,7 +43,7 @@ test('public connection guide is readable without credentials and does not open 
   assert.doesNotMatch(html,/YOUR_API_KEY/);assert.match(html,/접속키 없이 바로 연결/);assert.match(html,/OAuth/);assert.doesNotMatch(html,/Node\.js/);
   assert.match(html,/https:\/\/law\.taxlab\.kr\/mcp/);assert.match(html,/사건 조건이 빠졌으면/);
   assert.doesNotMatch(html,/OAuth 로그인과 Streamable HTTP는 제공하지 않습니다/);
-  for(const text of ['Claude 설치파일','ChatGPT 설정하기','Gemini 연결 안내','Antigravity 연결 안내','AI 설정 요청문 복사','PR로 제안할까요'])assert.ok(html.includes(text));
+  for(const text of ['Claude 설치파일','ChatGPT 설정하기','Gemini 연결 안내','Antigravity 연결 안내','AI 설정 요청문 복사'])assert.ok(html.includes(text));
   for(const value of [secret,'guide-private-oc','untrusted-input','untrusted.invalid'])assert.ok(!html.includes(value));
   assert.match(res.headers.get('content-security-policy'),/default-src 'none'/);
   assert.ok(!res.headers.get('content-security-policy').includes('unsafe-inline'));
@@ -80,10 +80,8 @@ test('public GPT Actions schemas retain compatibility with private authenticated
   const schema=await(await fetch(f.base+'/openapi.json')).json();
   assert.equal(schema.openapi,'3.1.0');assert.equal(schema.servers[0].url,'https://law.taxlab.kr');
   assert.deepEqual(schema.security,[]);assert.equal(schema.components?.securitySchemes,undefined);
-  assert.deepEqual(Object.keys(schema.paths).sort(),['/api/analyze','/api/corrections/create','/api/corrections/prepare','/api/corrections/status',
-    '/api/research/answer','/api/research/prepare-review','/api/research/retrieve','/api/research/reuse','/api/research/review','/api/research/run','/api/research/start','/api/research/status','/api/research/submit-review','/api/research/update','/api/tools','/api/validate']);
-  assert.equal(schema.paths['/api/corrections/create'].post['x-openai-isConsequential'],true);
-  assert.equal(schema.paths['/api/corrections/prepare'].post['x-openai-isConsequential'],false);
+  assert.deepEqual(Object.keys(schema.paths).sort(),['/api/analyze',
+    '/api/research/answer','/api/research/retrieve','/api/research/reuse','/api/research/review','/api/research/run','/api/research/start','/api/research/status','/api/research/update','/api/tools','/api/validate']);
   const ajv=new Ajv2020({strict:false});
   const examples=[['/api/tools',undefined],['/api/analyze',{query:'fixture',tool:'search_law',arguments:{display:3}}],['/api/validate',{draft_answer:'공개 합성 초안'}]];
   for(const [path,body] of examples) {
@@ -205,10 +203,10 @@ test('real MCP SSE and messages require matching authenticated principal, preser
     if(String(url).includes('/messages?')) session=new URL(url).searchParams.get('sessionId');return fetch(url,init);
   }});
   t.after(()=>client.close());await client.connect(transport,{timeout:3000});
-  const catalog=await client.listTools();assert.ok(catalog.tools.some(x=>x.name==='validate_legal_draft'));
+  const catalog=await client.listTools();assert.ok(catalog.tools.some(x=>x.name==='check_legal_sources'));assert.equal(catalog.tools.some(x=>x.name==='validate_legal_draft'),false);
   assert.equal((await f.request('/messages?sessionId='+session,{jsonrpc:'2.0',method:'ping',id:20},'Bearer bob')).status,404);
   const r=await client.callTool({name:'search_law',arguments:{query:'law'}});assert.equal(r.structuredContent.law,'fixture');assert.equal(r._meta.upstream,'preserved');
-  const invalid=await client.callTool({name:'validate_tax_draft',arguments:{draft_answer:'law',force:'false'}});assert.equal(invalid.isError,true);
+  const invalid=await client.callTool({name:'start_legal_research',arguments:{plan:{}}});assert.equal(invalid.isError,true);
   const old=await client.callTool({name:'propose_tax_rule',arguments:{}});assert.equal(old.isError,true);
 });
 test('foreign browser Origin and oversized body are rejected',async t=>{

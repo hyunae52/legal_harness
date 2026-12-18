@@ -60,7 +60,7 @@ const transport=new StdioClientTransport({command:process.execPath,args:[join(in
 transport.stderr?.on('data',()=>{});
 try {
   await client.connect(transport,{timeout:5000});
-  const tools=await client.listTools(undefined,{timeout:5000});assert.ok(tools.tools.some(t=>t.name==='validate_legal_draft'));
+  const tools=await client.listTools(undefined,{timeout:5000});assert.ok(tools.tools.some(t=>t.name==='check_legal_sources'));assert.equal(tools.tools.some(t=>t.name==='validate_legal_draft'),false);
   const result=await client.callTool({name:'search_law',arguments:{query:'synthetic'}},undefined,{timeout:5000});assert.equal(result.content[0].text,'package-fixture-result');
   assert.ok(tools.tools.some(t=>t.name==='review_legal_reasoning'));
   const research=await client.callTool({name:'start_legal_research',arguments:{plan:{query:'Package synthetic',issues:[{id:'fixture',question:'Synthetic issue',required_fact_ids:[],required_date_roles:[]}],facts:[],event_dates:[]}}});

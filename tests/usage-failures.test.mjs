@@ -128,7 +128,7 @@ test('real MCP errors retain specific codes through sanitization and count once 
   await client.connect(new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${server.address().port}/mcp`)));
   await client.listTools();
   for(const query of ['success','missing','no_data','timeout'])await client.callTool({name:'search_law',arguments:{query}});
-  await client.callTool({name:'validate_legal_draft',arguments:{}});
+  await client.callTool({name:'start_legal_research',arguments:{}});
   const report=readUsage(f.path,1,f.now());
   assert.equal(report.totals.mcp.calls,5);assert.equal(report.totals.mcp.failures,4);
   assert.equal(report.totals.source.calls,4);assert.equal(report.totals.source.failures,3);

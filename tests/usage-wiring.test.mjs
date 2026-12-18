@@ -37,7 +37,7 @@ test('U01/U02: real MCP calls are accounted once and source work remains separat
   for (const query of ['success', 'success', 'failure']) await client.callTool({ name: 'search_law', arguments: { query } });
   assert.deepEqual(recorded.filter(x => x.scope === 'mcp').map(x => x.failed), [false, false, true]);
   assert.deepEqual(recorded.filter(x => x.scope === 'source').map(x => x.failed), [false, false, true]);
-  const invalid = await client.callTool({ name: 'validate_legal_draft', arguments: {} });
+  const invalid = await client.callTool({ name: 'start_legal_research', arguments: {} });
   assert.equal(invalid.isError, true);
   assert.equal(recorded.filter(x => x.scope === 'mcp').length, 4);
   assert.equal(recorded.filter(x => x.scope === 'source').length, 3);

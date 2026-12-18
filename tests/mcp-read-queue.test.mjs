@@ -70,7 +70,7 @@ test('queue overflow and timeout expose retry guidance; custom work is not defer
   const pending = f.call(); await eventually(async () => (await f.health()).queued_requests === 1);
   const overflow = await f.call('get_law_text', 'overflow');
   assert.deepEqual(JSON.parse(overflow.body.result.content[0].text), { code: 'AT_CAPACITY', retryable: true, retry_after_ms: 5000 });
-  const custom = await f.call('create_correction_pr', 'must-not-run');
+  const custom = await f.call('get_legal_research', 'must-not-run');
   assert.equal(JSON.parse(custom.body.result.content[0].text).code, 'AT_CAPACITY');
   const expired = await pending;
   assert.equal(JSON.parse(expired.body.result.content[0].text).code, 'AT_CAPACITY');
