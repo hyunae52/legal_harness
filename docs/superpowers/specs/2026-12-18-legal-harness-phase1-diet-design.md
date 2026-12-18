@@ -116,11 +116,11 @@ Removed from global `instructions`:
 - **Unified Meta (2):** `discover_tools`, `execute_tool`.
 
 #### Folded Stateless Upstream Tools (9 tools — Zero Functionality Loss)
-Folded out of top-level `tools/list` in `CompositeLawClient` (`src/taxLawClient.ts`):
+Folded out of top-level `tools/list` in `LegalRetrievalClient` (`src/taxLawClient.ts`):
 - **Law (4):** `legal_analysis`, `legal_research`, `get_annexes`, `ordinance_radar`
 - **Taxlaw (5):** `search_tax_guidance`, `get_tax_guidance`, `search_tax_forms`, `search_taxlaw`, `tax_research`
 
-**Unified `discover_tools` / `execute_tool` Wrapper in `CompositeLawClient` (`src/taxLawClient.ts`):**
+**Unified `discover_tools` / `execute_tool` Wrapper in `LegalRetrievalClient` (`src/taxLawClient.ts`):**
 - `listTools()` returns only the 15 first-class tools (filtering out the 9 folded names) and updates the descriptions of `discover_tools` and `execute_tool` to explicitly state they cover **both** specialized MOLEG tools (80+) and folded law/taxlaw tools (별표 `get_annexes`, 조례 `ordinance_radar`, 세법 서식 `search_tax_forms`, 집행기준 `search_tax_guidance`/`get_tax_guidance`, 통합검색 `search_taxlaw`/`tax_research`).
 - `callTool('discover_tools', { intent })`:
   1. Matches `intent` against a lightweight keyword/name/description index of the 9 folded tools (returning name, 1-line description, and exact `inputSchema` for matched tools).
@@ -131,7 +131,7 @@ Folded out of top-level `tools/list` in `CompositeLawClient` (`src/taxLawClient.
   2. If `tool_name` is in the 5 folded taxlaw tools → invokes `TaxLawClient.callTool(tool_name, params)` (preserving full `normalizeTaxLawResult` & `_meta` tagging).
   3. If `tool_name` is in the 4 folded law tools → invokes `KoreanLawClient.callTool(tool_name, params)`.
   4. Otherwise → delegates to `korean-law-mcp`'s `execute_tool` as before.
-- **Internal research harness compatibility:** `CompositeLawClient.callTool(directName, args)` continues accepting all folded tool names directly so `research_legal_sources`, `run_required_legal_research`, and `/api/analyze` work without modification.
+- **Internal research harness compatibility:** `LegalRetrievalClient.callTool(directName, args)` continues accepting all folded tool names directly so `research_legal_sources`, `run_required_legal_research`, and `/api/analyze` work without modification.
 
 ### 3.3 Research Tool Compaction & v2 Separation (`src/researchContracts.ts`, `src/schemaCompact.ts`)
 
