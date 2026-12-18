@@ -61,14 +61,16 @@ export function buildStageGuide(ctx: StageGuideContext): StageGuide | undefined 
   }
 
   if (ctx.nextAction === 'assess_requirements') {
-    return {
-      stage: 'requirements',
-      rules: [
-        '미평가 요건(unresolved)의 필요성을 확보한 원문 기준으로 평가해 update_legal_research의 requirement_assessments(plan 제외)로 제출하세요.',
-        '원문에 근거 없는 막연한 요건은 사용자 질문이나 유보 조건으로 남기지 마세요.',
-        ...addons,
-      ],
-    };
+    const reqRules = [];
+    if ((ctx.evidenceCount ?? 0) === 0) {
+      reqRules.push('아직 원문이 없으므로 먼저 research_legal_sources(get_law_text)로 관련 조문 원문을 확보한 뒤 요건 필요성을 평가하세요.');
+    }
+    reqRules.push(
+      '미평가 요건(unresolved)은 plan 없이 update_legal_research({research_id,expected_revision,expected_state_version,requirement_assessments:[{requirement_id,status:"required"|"not_required_for_question"|"unresolved",reason,basis:{kind:"source",version:"원문document_version",citation:{evidence_id,passage_id,quote,relation:"direct"|"analogy"|"background",reason}},scope_issue_id?}]})로 제출하세요. status가 required/not_required_for_question이면 basis가 필수입니다.',
+      '원문에 근거 없는 막연한 요건은 사용자 질문이나 유보 조건으로 남기지 마세요.',
+      ...addons,
+    );
+    return { stage: 'requirements', rules: reqRules };
   }
 
   const needsRetrieval = Boolean(
@@ -87,8 +89,8 @@ export function buildStageGuide(ctx: StageGuideContext): StageGuide | undefined 
 
   if (ctx.nextAction === 'research_sources_and_review' || ctx.nextAction === 'conditional_or_withheld') {
     const rules = [
-      '확보한 원문의 evidence_id(UUID)·passage_id·정확한 quote와 반론·적용 시점·범위 평가를 review_legal_reasoning에 제출하세요.',
-      '결론을 막는 미확인점·유보 사유는 analysis.blocking_conditions에 requirement_ids/gap_ids로 연결하세요.',
+      'review_legal_reasoning 입력: 각 claims[i].text는 draft_answer에 그대로 포함되는 문장이어야 하며, 모든 citation은 {evidence_id(UUID),passage_id,quote(원문복사),relation:"direct"|"analogy"|"background",reason} 5필드를 채우세요.',
+      'legal_basis(statutes·temporal_application·authorities의 subsequent_review.search_attempt_ids 포함)와 scope_assessments를 함께 제출하고, 결론을 막는 미확인점·유보 사유는 analysis.blocking_conditions=[{text,requirement_ids,gap_ids}]로 연결하세요.',
     ];
     if (ctx.reasoningV2Enabled) {
       rules.push('해석 검수 v2: reasoning_contract_version:2와 answer_blocks 제출 후 prepare_reasoning_review → get_legal_research(view:review_packet) → submit_reasoning_review 순으로 진행하세요.');

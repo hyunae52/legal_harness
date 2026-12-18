@@ -242,8 +242,10 @@ export function publishedResearchTools(reasoningV2Enabled: boolean): Tool[] {
           if (Array.isArray(rawSchema.required)) rawSchema.required = rawSchema.required.filter((k: string) => k !== 'correction_needed');
         }
       }
-      const defs: Record<string, Record<string, unknown>> = { Citation: citationJsonSchema };
-      if (reasoningV2Enabled) defs.CheckTarget = checkTargetJsonSchema;
+      // Keep v1 published schemas $ref-free so OpenAI/Codex/Qwen tool-schema sanitizers never drop Citation fields.
+      const defs: Record<string, Record<string, unknown>> = reasoningV2Enabled
+        ? { Citation: citationJsonSchema, CheckTarget: checkTargetJsonSchema }
+        : {};
       const inputSchema = compactPublishedSchema(rawSchema, defs) as Tool['inputSchema'];
       return {
         ...tool,

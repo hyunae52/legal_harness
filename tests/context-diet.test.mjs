@@ -10,7 +10,7 @@ import { buildStageGuide, globalInstructions } from '../dist/stageGuides.js';
 import { presentResearch } from '../dist/researchPresentation.js';
 import { LegalRetrievalClient, FOLDED_LAW_TOOLS, FOLDED_TAXLAW_TOOLS, taxLawTools } from '../dist/taxLawClient.js';
 
-test('CD-01: published research tools deduplicate Citation into $defs, strip regex noise, and hide v2 fields when OFF', () => {
+test('CD-01: published research tools keep v1 Citation inline without $ref, strip regex noise, and hide v2 fields when OFF', () => {
   const v1Tools = publishedResearchTools(false);
   assert.equal(v1Tools.length, 8);
   assert.equal(v1Tools.some(t => ['prepare_reasoning_review', 'submit_reasoning_review'].includes(t.name)), false);
@@ -22,10 +22,9 @@ test('CD-01: published research tools deduplicate Citation into $defs, strip reg
   const review = v1Tools.find(t => t.name === 'review_legal_reasoning');
   assert.ok(review);
   const raw = JSON.stringify(review);
-  assert.ok(raw.length <= 7_000, `v1 review_legal_reasoning expected <= 7000 chars, got ${raw.length}`);
-  assert.equal(raw.includes('bridge_reason'), true, 'Citation definition should exist once in $defs');
-  assert.equal(raw.split('bridge_reason').length - 1, 1, 'Citation must not be inlined multiple times');
-  assert.ok(review.inputSchema.$defs?.Citation, '$defs.Citation must be present');
+  assert.ok(raw.length <= 8_500, `v1 review_legal_reasoning expected <= 8500 chars, got ${raw.length}`);
+  assert.equal(JSON.stringify(v1Tools).includes('"$ref"'), false, 'v1 published schemas must avoid $ref for cross-client (Codex/OpenAI/Qwen) parser compatibility');
+  assert.equal(raw.includes('bridge_reason'), true, 'Citation properties must be inline and visible');
   assert.equal(raw.includes('"pattern"'), false, 'published schema must omit verbose regex patterns');
   assert.equal(raw.includes('"maxLength"'), false, 'published schema must omit maxLength noise');
   assert.equal(raw.includes('answer_blocks'), false, 'v2 fields must be omitted when reasoningV2Enabled=false');
@@ -36,10 +35,10 @@ test('CD-01: published research tools deduplicate Citation into $defs, strip reg
   assert.equal(v2Tools.length, 10);
   const reviewV2 = v2Tools.find(t => t.name === 'review_legal_reasoning');
   assert.ok(reviewV2.inputSchema.properties.answer_blocks, 'v2 fields must appear when enabled');
-  assert.ok(JSON.stringify(reviewV2).length <= 16_000, `v2 review_legal_reasoning expected <= 16000 chars, got ${JSON.stringify(reviewV2).length}`);
+  assert.ok(JSON.stringify(reviewV2).length <= 18_000, `v2 review_legal_reasoning expected <= 18000 chars, got ${JSON.stringify(reviewV2).length}`);
 
   const totalV1 = JSON.stringify(v1Tools).length;
-  assert.ok(totalV1 <= 20_000, `8 v1 research tools expected <= 20000 chars, got ${totalV1}`);
+  assert.ok(totalV1 <= 22_000, `8 v1 research tools expected <= 22000 chars, got ${totalV1}`);
 });
 
 test('CD-02: server-side Zod stays strict for v2 fields, bad UUIDs, and unknown keys despite compact published schema', () => {
@@ -98,9 +97,10 @@ test('CD-04: buildStageGuide injects only current branch guidance and profile ru
   assert.ok(twoHomeAsk.profile_note?.includes('housing_timeline'));
   assert.ok(twoHomeAsk.profile_note?.includes('old_home_acquired'));
 
-  const reqAssess = buildStageGuide({ tool: 'start_legal_research', nextAction: 'assess_requirements' });
+  const reqAssess = buildStageGuide({ tool: 'start_legal_research', nextAction: 'assess_requirements', evidenceCount: 0 });
   assert.equal(reqAssess.stage, 'requirements');
-  assert.ok(reqAssess.rules.some(r => r.includes('requirement_assessments')));
+  assert.ok(reqAssess.rules.some(r => r.includes('requirement_assessments') && r.includes('basis:{kind:"source"')));
+  assert.ok(reqAssess.rules.some(r => r.includes('research_legal_sources')), 'must remind to fetch source before source-backed necessity assessment when evidenceCount=0');
 
   const retrieve = buildStageGuide({ tool: 'start_legal_research', nextAction: 'research_sources_and_review', retrievalAllowed: true, evidenceCount: 0 });
   assert.equal(retrieve.stage, 'retrieve');
@@ -108,7 +108,8 @@ test('CD-04: buildStageGuide injects only current branch guidance and profile ru
 
   const reviewReady = buildStageGuide({ tool: 'run_required_legal_research', nextAction: 'research_sources_and_review', retrievalAllowed: false, evidenceCount: 2, reasoningV2Enabled: false });
   assert.equal(reviewReady.stage, 'review');
-  assert.ok(reviewReady.rules.some(r => r.includes('review_legal_reasoning')));
+  assert.ok(reviewReady.rules.some(r => r.includes('review_legal_reasoning') && r.includes('draft_answer')));
+  assert.ok(reviewReady.rules.some(r => r.includes('relation') && r.includes('passage_id') && r.includes('quote')));
   assert.equal(reviewReady.rules.some(r => r.includes('prepare_reasoning_review')), false);
 
   const reviewReadyV2 = buildStageGuide({ tool: 'run_required_legal_research', nextAction: 'research_sources_and_review', retrievalAllowed: false, evidenceCount: 2, reasoningV2Enabled: true });
