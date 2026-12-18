@@ -3,8 +3,9 @@ import type { Tool } from '@modelcontextprotocol/sdk/types.js';
 import { calendarValue } from './dates.js';
 import { publicSessionInstructions, publicSessionSchema } from './publicAccess.js';
 import { applicabilityInstructions } from './legalApplicability.js';
-import { Citation, LegalTest, Application, ExcludedTest, AuthorityConflict, StrongestOpposition, TestExpressionSchema, TestResult,
+import { Citation, CheckTarget, LegalTest, Application, ExcludedTest, AuthorityConflict, StrongestOpposition, TestExpressionSchema, TestResult,
   AnswerBlock, FindingResponse, PacketCursor, PrepareReasoningReview, SubmitReasoningReview, reasoningInstructions, expressionDefinitions } from './reasoningContracts.js';
+import { compactPublishedSchema } from './schemaCompact.js';
 export { Citation } from './reasoningContracts.js';
 
 const text = (max: number) => z.string().min(1).max(max).refine(v => v.trim().length > 0, 'Must not be blank');
@@ -120,7 +121,7 @@ export const researchSchemas = {
   run_required_legal_research: z.object({ ...ref, request_id: uuid, max_steps: z.number().int().min(1).max(4).default(4) }).strict(),
   review_legal_reasoning: z.object({ ...ref, expected_state_version: z.number().int().positive(), draft_answer: text(50_000),
     analysis: z.array(IssueAnalysis).min(1).max(12), scope_assessments: z.array(ScopeAssessment).max(64).optional(),
-    correction_needed: z.boolean(), reasoning_contract_version: z.union([z.literal(1), z.literal(2)]).optional(),
+    correction_needed: z.boolean().optional().default(false), reasoning_contract_version: z.union([z.literal(1), z.literal(2)]).optional(),
     answer_blocks: z.array(AnswerBlock).min(1).max(64).optional(), finding_responses: z.array(FindingResponse).max(96).optional() }).strict()
     .superRefine((v, ctx) => {
       if (v.reasoning_contract_version === 2) {
@@ -189,7 +190,70 @@ export const researchTools: Tool[] = (Object.keys(researchSchemas) as ResearchTo
     ] } : {}) } as Tool['inputSchema'],
     annotations: { readOnlyHint: name === 'get_legal_research', destructiveHint: false, idempotentHint: name === 'get_legal_research' || name === 'run_required_legal_research', openWorldHint: name === 'research_legal_sources' || name === 'run_required_legal_research' } };
 });
-export const researchActionPaths = Object.fromEntries(researchTools.map(tool => ['/api/research/' + researchRoutes[tool.name as ResearchTool], { post: {
+const publishedDescriptions: Record<ResearchTool, string> = {
+  start_legal_research: '사건 판단 연구를 시작하고 쟁점·필수 사실·기준일을 등록합니다. 응답의 next_step_guide를 따르세요.',
+  update_legal_research: '계획 교체, 요건 필요성 평가(requirement_assessments), 또는 독립 안내 승격 중 하나를 반영합니다.',
+  get_legal_research: '현재 연구 요약, 페이지별 목록(worklist/requirements/evidence_index 등), 또는 선택 원문(evidence_ids)을 조회합니다.',
+  reuse_legal_evidence: '계획 revision 변경 후 보관 중인 기존 원문을 현재 쟁점에 다시 연결합니다.',
+  answer_legal_question: 'interview.next_question에 대한 사용자 답변(사실·날짜·미확인) 1건을 기록합니다.',
+  research_legal_sources: '공식 법령·판례·예규 도구를 호출해 연구에 귀속된 evidence_id와 원문을 확보합니다.',
+  run_required_legal_research: '확보된 법령 조문 앵커로 필수 판례·예규·후속 검색을 최대 4단계 자동 진행합니다.',
+  review_legal_reasoning: '최종 초안의 주장·원문 인용·반론·적용 시점·범위 연결 구조를 검사합니다.',
+  prepare_reasoning_review: '저장된 v2 분석과 답변으로 재검토 자료 묶음(review_packet)을 생성합니다.',
+  submit_reasoning_review: 'review_packet 전체를 검토한 결과(revise/qualified/no_detected_issue)를 제출합니다.',
+};
+
+const { $schema: _cs, ...citationJsonSchema } = z.toJSONSchema(Citation, { io: 'input' }) as Record<string, unknown>;
+const { $schema: _ts, ...checkTargetJsonSchema } = z.toJSONSchema(CheckTarget, { io: 'input' }) as Record<string, unknown>;
+
+function stripV2ReviewFields(schema: Record<string, unknown>): Record<string, unknown> {
+  const copy = structuredClone(schema) as Record<string, any>;
+  delete copy.$defs;
+  if (copy.properties) {
+    for (const key of ['reasoning_contract_version', 'answer_blocks', 'finding_responses', 'correction_needed']) {
+      delete copy.properties[key];
+    }
+    const analysisProps = copy.properties.analysis?.items?.properties;
+    if (analysisProps) {
+      for (const key of ['legal_tests', 'excluded_tests', 'authority_conflicts', 'strongest_opposition']) {
+        delete analysisProps[key];
+      }
+      const claimProps = analysisProps.claims?.items?.properties;
+      if (claimProps) {
+        for (const key of ['test_expression', 'test_result', 'application']) delete claimProps[key];
+      }
+    }
+  }
+  if (Array.isArray(copy.required)) {
+    copy.required = copy.required.filter((k: string) => k !== 'correction_needed');
+  }
+  return copy;
+}
+
+export function publishedResearchTools(reasoningV2Enabled: boolean): Tool[] {
+  return researchTools
+    .filter(tool => reasoningV2Enabled || !['prepare_reasoning_review', 'submit_reasoning_review'].includes(tool.name))
+    .map(tool => {
+      let rawSchema = structuredClone(tool.inputSchema) as Record<string, any>;
+      if (tool.name === 'review_legal_reasoning') {
+        if (!reasoningV2Enabled) rawSchema = stripV2ReviewFields(rawSchema);
+        else {
+          delete rawSchema.properties?.correction_needed;
+          if (Array.isArray(rawSchema.required)) rawSchema.required = rawSchema.required.filter((k: string) => k !== 'correction_needed');
+        }
+      }
+      const defs: Record<string, Record<string, unknown>> = { Citation: citationJsonSchema };
+      if (reasoningV2Enabled) defs.CheckTarget = checkTargetJsonSchema;
+      const inputSchema = compactPublishedSchema(rawSchema, defs) as Tool['inputSchema'];
+      return {
+        ...tool,
+        description: publishedDescriptions[tool.name as ResearchTool],
+        inputSchema,
+      };
+    });
+}
+
+export const researchActionPaths = Object.fromEntries(publishedResearchTools(false).map(tool => ['/api/research/' + researchRoutes[tool.name as ResearchTool], { post: {
   operationId: tool.name, description: tool.description, 'x-openai-isConsequential': false,
   requestBody: { required: true, content: { 'application/json': { schema: tool.inputSchema } } },
   responses: { '200': { description: 'Research state or structural review. Inspect failed attempts and gaps. Never legal approval.', content: { 'application/json': { schema: {
