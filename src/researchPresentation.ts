@@ -73,6 +73,8 @@ export function presentResearch(
       ? buildStageGuide({
         tool: name,
         nextAction: 'assess_requirements',
+        pending: Boolean(state.pending),
+        retrievalAllowed: (state.recovery?.available_actions ?? []).includes('retrieve'),
         hasMore,
         evidenceCount: currentEvidenceCount,
         priorRevisionEvidenceCount,
@@ -110,6 +112,8 @@ export function presentResearch(
     tool: name,
     nextAction: interview.next_action,
     profiles,
+    pending: Boolean(state.pending),
+    reviewCurrent: Boolean(state.last_review?.current),
     retrievalAllowed: available.includes('retrieve'),
     hasNextStep: Boolean(progress.next_step),
     anchorPending,

@@ -117,13 +117,14 @@ export class TaxLawClient {
 }
 
 const ASCII_WORD = /^[a-z0-9_]+$/;
+const TAX_GUIDANCE_KEYWORDS = ['집행기준', '기본통칙', '통칙', '세법가이드', '세법고시', '국세고시', '세법훈령', '국세훈령', 'guidance'];
 const FOLDED_TOOL_SPECS: Record<string, { provider: 'law' | 'taxlaw'; keywords: string[] }> = {
   get_annexes: { provider: 'law', keywords: ['별표', '서식', '별지', '세액표', '첨부표', '양식', '신고서', 'annex', 'annexes', 'table', 'tables', 'form', 'forms'] },
   ordinance_radar: { provider: 'law', keywords: ['조례', '자치법규', '지방자치', 'ordinance', 'ordinances'] },
   legal_research: { provider: 'law', keywords: ['법령리서치', '종합리서치', '법령종합'] },
   legal_analysis: { provider: 'law', keywords: ['법령분석', '조문분석', '비교분석'] },
-  search_tax_guidance: { provider: 'taxlaw', keywords: ['집행기준', '기본통칙', '통칙', '세법가이드', '세법고시', '국세고시', '세법훈령', '국세훈령', 'guidance'] },
-  get_tax_guidance: { provider: 'taxlaw', keywords: ['집행기준', '기본통칙', '통칙', '세법가이드', '세법고시', '국세고시', '세법훈령', '국세훈령', 'guidance'] },
+  search_tax_guidance: { provider: 'taxlaw', keywords: TAX_GUIDANCE_KEYWORDS },
+  get_tax_guidance: { provider: 'taxlaw', keywords: TAX_GUIDANCE_KEYWORDS },
   search_tax_forms: { provider: 'taxlaw', keywords: ['서식', '신고서', '양식', '별지', '세법서식', 'form', 'forms'] },
   search_taxlaw: { provider: 'taxlaw', keywords: ['국세통합', '세법통합', '세법검색', '국세통합검색', '세법통합검색', 'taxlaw'] },
   tax_research: { provider: 'taxlaw', keywords: ['세법리서치', '세법종합', '국세리서치'] },
@@ -147,7 +148,23 @@ const META_DESCRIPTIONS: Record<string, string> = {
 const isPlainObject = (v: unknown): v is Record<string, unknown> =>
   Boolean(v && typeof v === 'object' && !Array.isArray(v));
 
-const toFoldedEntry = (t: Tool) => ({ name: t.name, description: t.description ?? '', inputSchema: t.inputSchema });
+const hasBlockedOutputPath = (obj: unknown): boolean =>
+  isPlainObject(obj) && Object.keys(obj).some(k => k.toLowerCase() === 'outputpath');
+
+function stripServerOnlyParams(schema: Tool['inputSchema']): Tool['inputSchema'] {
+  if (!isPlainObject(schema) || !isPlainObject(schema.properties)) return schema;
+  const props = schema.properties as Record<string, unknown>;
+  if (!Object.keys(props).some(k => k.toLowerCase() === 'outputpath')) return schema;
+  const cleanProps = Object.fromEntries(Object.entries(props).filter(([k]) => k.toLowerCase() !== 'outputpath'));
+  const cleanReq = Array.isArray(schema.required) ? schema.required.filter(k => String(k).toLowerCase() !== 'outputpath') : undefined;
+  return { ...schema, properties: cleanProps, ...(cleanReq ? { required: cleanReq } : {}) } as Tool['inputSchema'];
+}
+
+const toFoldedEntry = (t: Tool) => ({
+  name: t.name,
+  description: (t.description ?? '').replace(/\s*로컬 실행에서는\s+outputPath[^\n]*/g, ''),
+  inputSchema: stripServerOnlyParams(t.inputSchema),
+});
 
 export class LegalRetrievalClient {
   private readonly foldedLawDefs = new Map<string, Tool>();
@@ -161,17 +178,24 @@ export class LegalRetrievalClient {
   async listTools() {
     const base = await this.law.listTools();
     const visibleLaw: Tool[] = [];
+    const nextFolded = new Map<string, Tool>();
     for (const tool of base.tools) {
       if (FOLDED_LAW_TOOLS.has(tool.name)) {
-        this.foldedLawDefs.set(tool.name, tool);
+        nextFolded.set(tool.name, tool);
         continue;
       }
       visibleLaw.push(META_DESCRIPTIONS[tool.name] ? { ...tool, description: META_DESCRIPTIONS[tool.name] } : tool);
     }
+    this.foldedLawDefs.clear();
+    for (const [k, v] of nextFolded) this.foldedLawDefs.set(k, v);
     const visibleTax = this.taxlaw ? taxLawTools.filter(t => !FOLDED_TAXLAW_TOOLS.has(t.name)) : [];
     return { ...base, tools: [...visibleLaw, ...visibleTax, ...(this.attachments ? [attachmentTool] : [])] };
   }
   async callTool(name: string, args: Record<string, unknown>): Promise<Awaited<ReturnType<ManagedClient['callTool']>>> {
+    // Defense-in-depth (C3): never allow STDIO child-process local HWPX file writes from remote requests.
+    if (hasBlockedOutputPath(args) || (isPlainObject(args) && hasBlockedOutputPath(args.params))) {
+      throw new LawMcpError(400, 'INVALID_INPUT', 'Local file output (outputPath) is disabled on the remote server.');
+    }
     if (name === 'execute_tool') {
       const toolName = typeof args.tool_name === 'string' ? args.tool_name.trim() : '';
       const params = args.params;

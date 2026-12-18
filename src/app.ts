@@ -14,7 +14,7 @@ import { createAuthenticator } from './auth.js';
 import { retrievalEnvelope, rawStatuteNavigation, sourceReadingGuide } from './evidence.js';
 import { type SourceVerifier } from './sourceVerifier.js';
 import { safeToolDiagnostic } from './errorDiagnostics.js';
-import { withUsageFailureCode } from './usageFailures.js';
+import { usageFailureCode, withUsageFailureCode } from './usageFailures.js';
 import { landingHeaders, landingHtml } from './landing.js';
 import { actionsSchema, antigravityConfig, desktopConfig, geminiConfig, gptInstructions, setupMarkdown } from './setup.js';
 import { ResearchService, researchPolicyVersion, type ResearchOptions } from './research.js';
@@ -60,7 +60,9 @@ export function createApp(options: Options) {
   const auth = options.authenticate ?? createAuthenticator(env, fetch, publicAccess);
   const gates = options.gates ?? new GateEngine();
   const reasoningV2Enabled = options.researchOptions?.reasoningV2Enabled ?? env.REASONING_REVIEW_V2_ENABLED === 'true';
-  const enabledResearchTools = publishedResearchTools(reasoningV2Enabled, publicAccess.enabled);
+  const publicResearchTools = publishedResearchTools(reasoningV2Enabled, true);
+  const authResearchTools = publishedResearchTools(reasoningV2Enabled, false);
+  const researchToolsFor = (actor: Actor) => (publicAccess.enabled && actor.kind === 'anonymous' ? publicResearchTools : authResearchTools);
   const research = new ResearchService(law, options.sources ? input => options.sources!.check(input) : undefined, {
     ...options.researchOptions, reasoningV2Enabled, limits: { ...options.researchOptions?.limits, yieldMs: Math.max(1, Math.min(40_000, budgets.limits.responseMs - 1000)) },
     beforeSourceCall: actor => { budgets.consume(actor, 'lookup'); options.researchOptions?.beforeSourceCall?.(actor); },
@@ -108,12 +110,13 @@ export function createApp(options: Options) {
   const protectedRoute = (handler: (req: Request, res: Response, actor: Actor) => Promise<unknown>) => (req: Request, res: Response) => {
     // The Express route template is server-owned; never use user paths or identifiers as metric labels.
     const route = String(req.route?.path ?? '');
+    let restFinish: ((success: boolean, code?: string) => void) | undefined;
     if (options.usage && route.startsWith('/api/')) {
       const name = route.slice(5).replace(/[^a-z0-9]+/g, '_');
       options.usage.registerTools([name]);
-      const finish = options.usage.start('rest', name);
-      res.once('finish', () => finish(res.statusCode < 400));
-      res.once('close', () => finish(false));
+      restFinish = options.usage.start('rest', name);
+      res.once('finish', () => restFinish?.(res.statusCode < 400));
+      res.once('close', () => restFinish?.(false));
     }
     void (async () => {
       if (stopping) throw new ServiceError(503, 'SHUTTING_DOWN');
@@ -128,7 +131,10 @@ export function createApp(options: Options) {
       budgets.consume(actor, 'request');
       dispatchActive++;
       try { await handler(req, res, actor); } finally { dispatchActive--; }
-    })().catch(error => fail(res, error));
+    })().catch(error => {
+      restFinish?.(false, usageFailureCode(error, true));
+      fail(res, error);
+    });
   };
   const validate = (input: unknown) => gates.validate(DraftSchema.parse(input), version);
   const retrieve = async (actor: Actor, name: string, args: Record<string, unknown>, dates: Record<string, string> = {}) => {
@@ -151,9 +157,10 @@ export function createApp(options: Options) {
     const scoped = publicAccess.scope(actor, input, name === 'start_legal_research');
     assertNoPublicSession(scoped.input);
     // Bind request errors to this tool's public contract, before any provider or service execution.
-    if (name === 'review_legal_reasoning') {
+    const toolSchema = researchToolsFor(actor).find(t => t.name === name)?.inputSchema;
+    if (toolSchema) {
       const parsed = researchSchemas[name].safeParse(scoped.input);
-      if (!parsed.success) throw new ToolInputError(inputDiagnostics(parsed.error, enabledResearchTools.find(t => t.name === name)!.inputSchema));
+      if (!parsed.success) throw new ToolInputError(inputDiagnostics(parsed.error, toolSchema, name === 'review_legal_reasoning'));
     }
     const presentOpts = { firstSession: name === 'start_legal_research' && Boolean(scoped.token), reasoningV2Enabled };
     const present = (state: Record<string, unknown>) => publicAccess.result(presentResearch(name, scoped.input, state, presentOpts), scoped.token);
@@ -197,7 +204,7 @@ export function createApp(options: Options) {
     retrieval_outcomes: law.retrievalOutcomeMode ?? { enabled: false },
     access_mode: publicAccess.enabled ? 'public' : 'authenticated',
     active_authentications: authActive, active_dispatches: dispatchActive, release_commit: env.TAXLAB_RELEASE_COMMIT ?? null,
-    research_harness: { policy: researchPolicyVersion, tools: enabledResearchTools.length, storage: 'ephemeral',
+    research_harness: { policy: researchPolicyVersion, tools: authResearchTools.length, storage: 'ephemeral',
       reasoning_review: { enabled: reasoningV2Enabled, contract: 2, policy: reasoningPolicy } },
     mcp_transport: { endpoint: '/mcp', mode: 'stateless', protocol: '2025-11-25', legacy_endpoint: '/sse',
       active: transportActive, max_transports: maxTransports, max_per_actor: maxTransportsPerActor, max_work: maxActive,
@@ -229,25 +236,23 @@ export function createApp(options: Options) {
   }));
   app.post('/api/evolve', protectedRoute(async () => { throw new ServiceError(410, 'USE_SUBMIT_FAILURE'); }));
 
-  const custom: Tool[] = [
-    ...enabledResearchTools,
-    { name:'check_legal_sources',description:'새 upstream 프로세스로 공식 법령 원문과 역할별 사건일 연혁을 다시 조회합니다. 부칙 해석과 예규 유효성은 별도 미검수입니다.',inputSchema:{type:'object',properties:{law_name:{type:'string'},law_id:{type:'string'},article:{type:'string'},event_dates:{type:'object'}},required:['law_name','law_id'],additionalProperties:false}},
-    { name: 'submit_failure', description: '실패를 영속 접수합니다. 접수는 AI 승인이나 PR 생성을 뜻하지 않습니다. 공유 key로는 사전 정의된 합성 사례만 접수할 수 있습니다.', inputSchema: { type: 'object', properties: {
-      request_id: { type: 'string', format: 'uuid' }, case_id: { type: 'string' }, category: { type: 'string', enum: ['retrieval', 'validation', 'transport'] }, expected: { type: 'string', enum: ['needs_info', 'retrieval', 'reject_invalid_input'] }, actual: { type: 'string', enum: ['passed', 'empty', 'error', 'accepted_invalid_input'] }
-    }, required: ['request_id', 'case_id', 'category', 'expected', 'actual'], additionalProperties: false } },
-  ];
+  const checkLegalSourcesTool: Tool = { name:'check_legal_sources',description:'새 upstream 프로세스로 공식 법령 원문과 역할별 사건일 연혁을 다시 조회합니다. 부칙 해석과 예규 유효성은 별도 미검수입니다.',inputSchema:{type:'object',properties:{law_name:{type:'string'},law_id:{type:'string'},article:{type:'string'},event_dates:{type:'object'}},required:['law_name','law_id'],additionalProperties:false}};
+  const submitFailureTool: Tool = { name: 'submit_failure', description: '실패를 영속 접수합니다. 접수는 AI 승인이나 PR 생성을 뜻하지 않습니다. 공유 key로는 사전 정의된 합성 사례만 접수할 수 있습니다.', inputSchema: { type: 'object', properties: {
+    request_id: { type: 'string', format: 'uuid' }, case_id: { type: 'string' }, category: { type: 'string', enum: ['retrieval', 'validation', 'transport'] }, expected: { type: 'string', enum: ['needs_info', 'retrieval', 'reject_invalid_input'] }, actual: { type: 'string', enum: ['passed', 'empty', 'error', 'accepted_invalid_input'] }
+  }, required: ['request_id', 'case_id', 'category', 'expected', 'actual'], additionalProperties: false } };
+  const customNames = new Set([...authResearchTools.map(tool => tool.name), checkLegalSourcesTool.name, submitFailureTool.name]);
   const removedMcpTools = new Set([
     'validate_tax_draft', 'validate_legal_draft',
     'prepare_correction_pr', 'create_correction_pr', 'get_correction_pr', 'find_legal_corrections',
   ]);
-  options.usage?.registerTools([...custom.map(tool => tool.name), ...FOLDED_LAW_TOOLS, ...FOLDED_TAXLAW_TOOLS]);
+  options.usage?.registerTools([...customNames, ...FOLDED_LAW_TOOLS, ...FOLDED_TAXLAW_TOOLS]);
   function mcpServer(actor: Actor, guard: RequestGuard = operation => operation()) {
     const mcpWork = <T>(operation: () => Promise<T>, mayWait = false, signal?: AbortSignal) =>
       guard(() => work(() => guard(operation), mayWait, signal));
     const server = new Server({ name: 'taxlab-legal-harness', version: '2.5.0' }, { capabilities: { tools: {} },
       instructions: globalInstructions });
-    const visible = actor.kind === 'anonymous' ? custom.filter(tool => tool.name !== 'submit_failure') : custom;
-    server.setRequestHandler(ListToolsRequestSchema, () => mcpWork(async () => ({ tools: [...(await law.listTools()).tools.filter(t => !custom.some(c => c.name === t.name)), ...visible] })));
+    const visible: Tool[] = [...researchToolsFor(actor), checkLegalSourcesTool, ...(actor.kind === 'anonymous' ? [] : [submitFailureTool])];
+    server.setRequestHandler(ListToolsRequestSchema, () => mcpWork(async () => ({ tools: [...(await law.listTools()).tools.filter(t => !customNames.has(t.name)), ...visible] })));
     const measured = <T>(name: string, operation: () => Promise<T>) => options.usage ? options.usage.measure('mcp', name, operation) : operation();
     server.setRequestHandler(CallToolRequestSchema, (request, extra) => measured(request.params.name, async () => {
       try {

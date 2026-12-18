@@ -27,23 +27,35 @@ export class ToolInputError extends ServiceError {
   constructor(public readonly body: ReturnType<typeof inputDiagnostics>) { super(400, 'INVALID_INPUT'); }
 }
 
+const DYNAMIC_RECORD_ROOTS = new Set(['event_dates', 'facts', 'arguments', 'params']);
+
 /** Explain the contract without echoing submitted values, unknown keys, or custom error messages. */
-export function inputDiagnostics(error: ZodError, publicSchema?: unknown) {
+export function inputDiagnostics(error: ZodError, publicSchema?: unknown, includeHints = Boolean(publicSchema)) {
   const schema = object(publicSchema) ? publicSchema : undefined;
+  const sanitizeSegment = (path: PropertyKey[]) =>
+    path.map((part, idx) => (idx === 1 && DYNAMIC_RECORD_ROOTS.has(String(path[0])) ? '[key]' : String(part))).join('.').slice(0, 192);
   const safePath = (path: PropertyKey[]) => path.some(part => typeof part === 'symbol') || (schema && !locate(schema, path).length)
-    ? '[schema-path-unavailable]' : path.map(String).join('.').slice(0, 192);
+    ? '[schema-path-unavailable]' : sanitizeSegment(path);
+  const publicEnum = (path: PropertyKey[]): unknown[] | undefined => {
+    if (!schema) return undefined;
+    const vals = locate(schema, path).flatMap(n => (Array.isArray(n.enum) ? n.enum : []));
+    return vals.length ? [...new Set(vals)] : undefined;
+  };
   const selected = error.issues.slice(0, 24);
   const out = { code: 'INVALID_INPUT', fields: [] as string[],
-    issues: selected.map(i => ({ path: safePath(i.path),
-      code: i.code === 'invalid_value' ? 'invalid_enum_value' : i.code === 'invalid_format' ? 'invalid_string' : i.code,
-      ...(i.code === 'invalid_value' ? { allowed_values: i.values } : {}),
-      ...(i.code === 'invalid_type' ? { expected_type: i.expected } : {}),
-      ...(i.code === 'invalid_format' ? { format: i.format === 'guid' ? 'uuid' : i.format } : {}),
-      ...(i.code === 'too_small' ? { minimum: i.minimum, inclusive: i.inclusive } : {}),
-      ...(i.code === 'too_big' ? { maximum: i.maximum, inclusive: i.inclusive } : {}),
-      ...(i.code === 'unrecognized_keys' ? { hint: 'Remove fields not declared in this tool input schema.' } : {}),
-    })), issues_truncated: error.issues.length > 24,
-    ...(schema ? { recovery: { ...reviewRecoveryGuide, review_performed: false },
+    issues: selected.map(i => {
+      const allowed = i.code === 'invalid_value' ? (publicEnum(i.path) ?? i.values) : undefined;
+      return { path: safePath(i.path),
+        code: i.code === 'invalid_value' ? 'invalid_enum_value' : i.code === 'invalid_format' ? 'invalid_string' : i.code,
+        ...(allowed ? { allowed_values: allowed } : {}),
+        ...(i.code === 'invalid_type' ? { expected_type: i.expected } : {}),
+        ...(i.code === 'invalid_format' ? { format: i.format === 'guid' ? 'uuid' : i.format } : {}),
+        ...(i.code === 'too_small' ? { minimum: i.minimum, inclusive: i.inclusive } : {}),
+        ...(i.code === 'too_big' ? { maximum: i.maximum, inclusive: i.inclusive } : {}),
+        ...(i.code === 'unrecognized_keys' ? { hint: 'Remove fields not declared in this tool input schema.' } : {}),
+      };
+    }), issues_truncated: error.issues.length > 24,
+    ...(schema && includeHints ? { recovery: { ...reviewRecoveryGuide, review_performed: false },
       ...(schema.$defs ? { schema_definitions: schema.$defs } : {}),
       schema_hints: [] as { paths: string[]; schema: Schema }[], schema_hints_truncated: false,
       schema_note: '공개 입력 스키마의 해당 부분입니다. refine 등 추가 검증이나 법적 정확성을 보장하지 않습니다. 실제 입력 검증과 현재 근거 검사가 최종 기준입니다.' } : {}) };
@@ -53,7 +65,7 @@ export function inputDiagnostics(error: ZodError, publicSchema?: unknown) {
   while (size() > 16_000 && out.issues.length) {
     out.issues.pop(); out.fields = [...new Set(out.issues.map(i => i.path))]; out.issues_truncated = true;
   }
-  if (schema) {
+  if (schema && includeHints) {
     const hints = new Map<string, { paths: string[]; schema: Schema }>();
     for (const issue of selected) {
       const path = issue.code === 'unrecognized_keys' ? issue.path : issue.path.slice(0, -1);

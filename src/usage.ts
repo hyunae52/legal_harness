@@ -183,11 +183,17 @@ export function meterSourceClient<T extends SourceClient>(source: T, usage?: Usa
   const catalog = async () => { const result = await source.listTools(); usage.registerTools(result.tools.map(t => t.name)); return result; };
   return new Proxy(source, { get(target, key) {
     if (key === 'listTools') return catalog;
-    if (key === 'callTool') return (name: string, args: Record<string, unknown>) => usage.measure('source', name, async () => {
-      // Do not add discovery I/O or make tax retrieval depend on law-provider availability.
-      // A returned result comes from an adapter that validates its own tool catalog.
-      const result = await source.callTool(name, args); usage.registerTools([name]); return result;
-    });
+    if (key === 'callTool') return (name: string, args: Record<string, unknown>) => {
+      const label = name === 'execute_tool' && typeof args?.tool_name === 'string' && args.tool_name.trim()
+        ? args.tool_name.trim() : name;
+      return usage.measure('source', label, async () => {
+        // Do not add discovery I/O or make tax retrieval depend on law-provider availability.
+        // A returned result comes from an adapter that validates its own tool catalog.
+        const result = await source.callTool(name, args);
+        if (label === name) usage.registerTools([name]);
+        return result;
+      });
+    };
     const value = Reflect.get(target, key, target);
     return typeof value === 'function' ? value.bind(target) : value;
   } });

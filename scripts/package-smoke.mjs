@@ -19,6 +19,7 @@ const work=await mkdtemp(join(root,'.runtime','package-review-'));
 const command=async args=>(await exec(process.execPath,[npm,...args],{cwd:root,env,windowsHide:true,timeout:180000,maxBuffer:4*1024*1024})).stdout;
 const [packed]=JSON.parse(await command(['pack','--ignore-scripts','--json','--pack-destination',work]));
 assert.ok(packed.files.every(f=>!/(^|\/)(?:\.env(?:\.|$)|docs|tests|\.git|\.runtime)/.test(f.path)),'Private files in package');
+assert.ok(packed.files.every(f=>!/^dist\/correction/.test(f.path)),'Deleted correction PR build artifacts must not ship in package');
 assert.ok(packed.files.some(f=>f.path==='rules/manifest.json'));
 assert.ok(packed.files.some(f=>f.path==='dist/landing.js'),'The public connection guide must ship with the app');
 for(const path of ['dist/setup.js','dist/downloads/taxlab-law.mcpb'])assert.ok(packed.files.some(f=>f.path===path),'Missing setup artifact: '+path);
@@ -69,6 +70,7 @@ try {
   const httpClient = new Client({name:'clean-package-http-check',version:'1'});
   try {
     await httpClient.connect(new StreamableHTTPClientTransport(new URL(childEnv.TAXLAB_SERVER_URL + '/mcp')));
+    assert.equal(client.getInstructions(), httpClient.getInstructions(), 'STDIO bridge must forward exact server instructions');
     const tools = await httpClient.listTools(); assert.ok(tools.tools.some(t => t.name === 'answer_legal_question'));
     const state = await httpClient.callTool({name:'get_legal_research',arguments:{research_id:research.structuredContent.research_id,client_session:research.structuredContent.client_session}});
     assert.equal(state.structuredContent.interview.next_action,'research_sources_and_review');

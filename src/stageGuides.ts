@@ -1,5 +1,5 @@
 export interface StageGuide {
-  stage: 'interview' | 'requirements' | 'retrieve' | 'review' | 'page' | 'session';
+  stage: 'wait' | 'interview' | 'requirements' | 'retrieve' | 'review' | 'page' | 'session';
   rules: string[];
   profile_note?: string;
 }
@@ -8,6 +8,8 @@ export interface StageGuideContext {
   tool: string;
   nextAction?: string;
   profiles?: string[];
+  pending?: boolean;
+  reviewCurrent?: boolean;
   retrievalAllowed?: boolean;
   hasNextStep?: boolean;
   anchorPending?: boolean;
@@ -49,6 +51,16 @@ export function buildStageGuide(ctx: StageGuideContext): StageGuide | undefined 
     return { stage: 'page', rules: addons };
   }
 
+  if (ctx.pending) {
+    return {
+      stage: 'wait',
+      rules: [
+        '현재 조회 작업이 진행 중(pending)입니다. 새 변경·검수 호출은 409 RESEARCH_BUSY가 되므로 잠시 후 get_legal_research로 완료 상태를 확인하세요.',
+        ...addons,
+      ],
+    };
+  }
+
   if (ctx.nextAction === 'ask_user') {
     const hasTwoHomes = ctx.profiles?.includes('temporary_two_homes');
     return {
@@ -62,16 +74,20 @@ export function buildStageGuide(ctx: StageGuideContext): StageGuide | undefined 
     };
   }
 
-  const priorReuseHint = (ctx.evidenceCount ?? 0) === 0 && (ctx.priorRevisionEvidenceCount ?? 0) > 0
-    ? '이전 revision에서 확보한 완전한 원문은 재조회 대신 reuse_legal_evidence로 현재 쟁점에 재연결할 수 있습니다.'
-    : undefined;
+  const hasPriorBody = (ctx.evidenceCount ?? 0) === 0 && (ctx.priorRevisionEvidenceCount ?? 0) > 0;
+  const canRetrieve = ctx.retrievalAllowed !== false;
 
   if (ctx.nextAction === 'assess_requirements') {
     const reqRules = [];
     if ((ctx.evidenceCount ?? 0) === 0) {
-      reqRules.push('아직 원문이 없으므로 먼저 research_legal_sources(get_law_text)로 관련 조문 원문을 확보한 뒤 요건 필요성을 평가하세요.');
+      if (!canRetrieve) {
+        reqRules.push('조회 예산이 소진되어 추가 원문 조회는 불가합니다. 보관 중인 원문과 공백(blocking_conditions)으로 조건부·유보 답변을 정리하세요.');
+      } else if (hasPriorBody) {
+        reqRules.push('이전 revision에서 확보한 완전한 원문이 있으므로 재조회 대신 reuse_legal_evidence로 현재 쟁점에 재연결한 뒤 요건 필요성을 평가하세요.');
+      } else {
+        reqRules.push('아직 원문이 없으므로 먼저 research_legal_sources(get_law_text)로 관련 조문 원문을 확보한 뒤 요건 필요성을 평가하세요.');
+      }
     }
-    if (priorReuseHint) reqRules.push(priorReuseHint);
     if (ctx.hasUnmappedRequirements) {
       reqRules.push('scope_status가 unmapped인 과거 요건은 status:"not_required_for_question"과 현재 scope_issue_id를 지정해 철회하세요.');
     }
@@ -87,15 +103,24 @@ export function buildStageGuide(ctx: StageGuideContext): StageGuide | undefined 
     ctx.retrievalAllowed && ((ctx.evidenceCount ?? 0) === 0 || ctx.anchorPending || ctx.hasNextStep),
   );
   if (needsRetrieval) {
+    const needsAnchor = Boolean(ctx.anchorPending || (ctx.evidenceCount ?? 0) === 0);
+    const primaryRule = !needsAnchor
+      ? '조문 앵커는 이미 확보되었으므로 run_required_legal_research(새 UUID)로 남은 필수 판례·예규·후속 검색(retrieval_progress.next_step)을 이어 진행하세요.'
+      : hasPriorBody
+        ? '이전 revision 원문은 reuse_legal_evidence로 재연결하고, 새 쟁점 조문 앵커가 필요하면 research_legal_sources(get_law_text: mst/lawId와 구체적 jo 지정)로 확보한 뒤 run_required_legal_research(새 UUID)를 진행하세요.'
+        : '먼저 research_legal_sources(get_law_text: mst/lawId와 구체적 jo 지정)로 쟁점 조문 앵커를 확보한 뒤, run_required_legal_research(새 UUID)로 필수 판례·예규·후속 검색을 진행하세요. (check_legal_sources는 앵커 생성이 아닌 보조 재확인용입니다.)';
     return {
       stage: 'retrieve',
       rules: [
-        '먼저 research_legal_sources(get_law_text/check_legal_sources)로 쟁점 조문 앵커를 확보한 뒤, run_required_legal_research(새 UUID)로 필수 판례·예규·후속 검색을 진행하세요.',
+        primaryRule,
         '사건 이후 선고·발행된 판례·해석례도 당시 적용 법령을 해석했다면 검토 대상이므로 사건일을 검색 상한으로 자르지 말고, 조회 실패·0건·부분 본문은 근거 부재나 제외(excluded)로 처리하지 마세요.',
-        ...(priorReuseHint ? [priorReuseHint] : []),
         ...addons,
       ],
     };
+  }
+
+  if (ctx.reviewCurrent) {
+    return addons.length ? { stage: 'session', rules: addons } : undefined;
   }
 
   if (ctx.nextAction === 'research_sources_and_review' || ctx.nextAction === 'conditional_or_withheld') {

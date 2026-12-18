@@ -9,6 +9,7 @@ import JSZip from 'jszip';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { createApp } from '../dist/app.js';
+import { globalInstructions } from '../dist/stageGuides.js';
 
 test('PA-08: Claude bundle needs no key and runs from a clean directory without installing dependencies',async t=>{
   const archive=await readFile(new URL('../dist/downloads/taxlab-law.mcpb',import.meta.url));
@@ -43,6 +44,7 @@ test('PA-08: Claude bundle needs no key and runs from a clean directory without 
   const client=new Client({name:'desktop-bundle-check',version:'1'});
   try {
     await client.connect(transport,{timeout:15000});
+    assert.equal(client.getInstructions(), globalInstructions, 'desktop STDIO bridge must forward globalInstructions');
     const tools=await client.listTools(undefined,{timeout:5000});assert.ok(tools.tools.some(tool=>tool.name==='search_law'));
     const result=await client.callTool({name:'search_law',arguments:{query:'synthetic'}},undefined,{timeout:5000});
     assert.equal(result.content[0].text,'bundle-fixture-result');assert.deepEqual(calls,[{name:'search_law',args:{query:'synthetic'}}]);

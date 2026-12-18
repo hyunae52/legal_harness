@@ -22,7 +22,7 @@
     "README.md"
   ],
   "scripts": {
-    "build": "tsc && node scripts/build-desktop-bundle.mjs",
+    "build": "node -e \"import('node:fs').then(fs=>fs.rmSync('dist',{recursive:true,force:true}))\" && tsc && node scripts/build-desktop-bundle.mjs",
     "review": "npm run build && node --test --test-concurrency=1 tests/*.test.mjs",
     "review:package": "npm run build && node scripts/package-smoke.mjs",
     "review:search": "node --test --test-concurrency=1 tests/integration/nts-proof.test.mjs",

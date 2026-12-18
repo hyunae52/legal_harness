@@ -122,6 +122,29 @@ test('CD-02: server-side Zod stays strict for v2 fields, bad UUIDs, and unknown 
     assert.equal(body.schema_hints_truncated, false, 'v1 published schema must fit inside inputDiagnostics hint cap');
     assert.ok((body.schema_hints?.length ?? 0) >= 1, 'review_legal_reasoning diagnostics must include schema_hints');
     assert.equal(JSON.stringify(body).includes('TestExpression'), false, 'v2 TestExpression definitions must not leak when v2 is OFF');
+
+    // v2-OFF get_legal_research invalid view must not leak hidden review_packet in allowed_values (I12)
+    const stateRes = await fetch(`http://127.0.0.1:${srv.address().port}/api/research/status`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-api-key': 'cd02-test-key' },
+      body: JSON.stringify({ research_id: '11111111-1111-4111-8111-111111111111', view: 'bad_view' }),
+    });
+    assert.equal(stateRes.status, 400);
+    const stateBody = await stateRes.json();
+    assert.equal(stateBody.code, 'INVALID_INPUT');
+    assert.equal(stateBody.schema_hints, undefined, 'non-review research tools must not attach review schema_hints');
+    assert.equal(JSON.stringify(stateBody).includes('review_packet'), false, 'v2-OFF get_legal_research diagnostics must not leak review_packet');
+
+    // /api/analyze invalid event_dates must not echo dynamic user keys (I12)
+    const analyzeBad = await fetch(`http://127.0.0.1:${srv.address().port}/api/analyze`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-api-key': 'cd02-test-key' },
+      body: JSON.stringify({ query: '소득세법', event_dates: { SENSITIVE_KEY: 'not-a-date' } }),
+    });
+    assert.equal(analyzeBad.status, 400);
+    const analyzeBody = await analyzeBad.json();
+    assert.equal(analyzeBody.code, 'INVALID_INPUT');
+    assert.equal(JSON.stringify(analyzeBody).includes('SENSITIVE_KEY'), false, 'dynamic event_dates keys must not be reflected in error diagnostics');
   } finally {
     await runtime.close();
     srv.closeAllConnections();
@@ -159,7 +182,7 @@ test('CD-04: buildStageGuide injects only current branch guidance and profile ru
   assert.ok(twoHomeAsk.profile_note?.includes('housing_timeline'));
   assert.ok(twoHomeAsk.profile_note?.includes('old_home_acquired'));
 
-  const reqAssess = buildStageGuide({ tool: 'start_legal_research', nextAction: 'assess_requirements', evidenceCount: 0 });
+  const reqAssess = buildStageGuide({ tool: 'start_legal_research', nextAction: 'assess_requirements', evidenceCount: 0, retrievalAllowed: true });
   assert.equal(reqAssess.stage, 'requirements');
   assert.ok(reqAssess.rules.some(r => r.includes('requirement_assessments') && r.includes('basis:{kind:"source"')));
   assert.ok(reqAssess.rules.some(r => r.includes('relation:"direct"')), 'requirements guide must specify direct relation only');
@@ -168,29 +191,45 @@ test('CD-04: buildStageGuide injects only current branch guidance and profile ru
   assert.equal(reqAssess.rules.some(r => r.includes('unmapped')), false, 'normal requirements guide must stay lean when no unmapped requirements exist');
   assert.equal(reqAssess.rules.some(r => r.includes('reuse_legal_evidence')), false, 'normal requirements guide must omit reuse hint when priorRevisionEvidenceCount=0');
 
+  const reqBudgetZero = buildStageGuide({ tool: 'start_legal_research', nextAction: 'assess_requirements', evidenceCount: 0, retrievalAllowed: false });
+  assert.equal(reqBudgetZero.stage, 'requirements');
+  assert.equal(reqBudgetZero.rules.some(r => r.includes('research_legal_sources')), false, 'when retrievalAllowed=false, must not direct impossible research_legal_sources call');
+
   const reqUnmapped = buildStageGuide({
     tool: 'update_legal_research',
     nextAction: 'assess_requirements',
     evidenceCount: 0,
+    retrievalAllowed: true,
     priorRevisionEvidenceCount: 2,
     hasUnmappedRequirements: true,
   });
   assert.ok(reqUnmapped.rules.some(r => r.includes('unmapped') && r.includes('not_required_for_question') && r.includes('scope_issue_id')));
   assert.ok(reqUnmapped.rules.some(r => r.includes('reuse_legal_evidence')));
+  assert.equal(reqUnmapped.rules.some(r => r.includes('아직 원문이 없으므로 먼저 research_legal_sources')), false, 'when priorRevisionEvidenceCount > 0, must guide reuse_legal_evidence without contradicting re-fetch rule');
 
-  const retrieve = buildStageGuide({ tool: 'start_legal_research', nextAction: 'research_sources_and_review', retrievalAllowed: true, evidenceCount: 0 });
+  const pendingWait = buildStageGuide({ tool: 'get_legal_research', nextAction: 'research_sources_and_review', pending: true, retrievalAllowed: false, evidenceCount: 1 });
+  assert.equal(pendingWait.stage, 'wait', 'pending job must emit wait stage instead of review/requirements that would 409 RESEARCH_BUSY');
+  assert.ok(pendingWait.rules.some(r => r.includes('RESEARCH_BUSY') && r.includes('get_legal_research')));
+
+  const retrieve = buildStageGuide({ tool: 'start_legal_research', nextAction: 'research_sources_and_review', retrievalAllowed: true, evidenceCount: 0, anchorPending: true });
   assert.equal(retrieve.stage, 'retrieve');
   assert.ok(retrieve.rules.some(r => r.includes('run_required_legal_research')));
+  assert.ok(retrieve.rules.some(r => r.includes('get_law_text')), 'anchor-pending retrieve guide must point at get_law_text');
+  assert.equal(retrieve.rules.some(r => r.includes('get_law_text/check_legal_sources')), false, 'must not claim check_legal_sources produces a statute_anchor');
   assert.ok(retrieve.rules.some(r => r.includes('사건 이후')), 'retrieve guide must remind not to cap search dates at event date');
 
   const anchorRetrieve = buildStageGuide({ tool: 'research_legal_sources', nextAction: 'research_sources_and_review', retrievalAllowed: true, evidenceCount: 1, anchorPending: true });
   assert.equal(anchorRetrieve.stage, 'retrieve', 'ANCHOR_PENDING must keep guide in retrieve stage');
 
-  const nextStepRetrieve = buildStageGuide({ tool: 'run_required_legal_research', nextAction: 'research_sources_and_review', retrievalAllowed: true, evidenceCount: 1, hasNextStep: true });
+  const nextStepRetrieve = buildStageGuide({ tool: 'run_required_legal_research', nextAction: 'research_sources_and_review', retrievalAllowed: true, evidenceCount: 1, anchorPending: false, hasNextStep: true });
   assert.equal(nextStepRetrieve.stage, 'retrieve', 'non-null retrieval_progress.next_step must keep guide in retrieve stage');
+  assert.equal(nextStepRetrieve.rules.some(r => r.includes('research_legal_sources(get_law_text')), false, 'when anchor is already present, retrieve guide must not bait duplicate get_law_text fetches');
 
   const permanentGapReview = buildStageGuide({ tool: 'run_required_legal_research', nextAction: 'research_sources_and_review', retrievalAllowed: true, evidenceCount: 1, hasNextStep: false, anchorPending: false });
   assert.equal(permanentGapReview.stage, 'review', 'permanent non-retrievable gaps (e.g. local tax adjudication unavailable) must transition to review rather than looping in retrieve');
+
+  const alreadyReviewed = buildStageGuide({ tool: 'get_legal_research', nextAction: 'research_sources_and_review', retrievalAllowed: false, evidenceCount: 2, reviewCurrent: true });
+  assert.equal(alreadyReviewed, undefined, 'when current state is already reviewed (last_review.current=true), must not prompt repeating identical review');
 
   const reviewReady = buildStageGuide({ tool: 'run_required_legal_research', nextAction: 'research_sources_and_review', retrievalAllowed: false, evidenceCount: 2, reasoningV2Enabled: false });
   assert.equal(reviewReady.stage, 'review');
@@ -299,6 +338,14 @@ test('CD-05: presentResearch attaches next_step_guide and stays <= 30,000 bytes 
     'review',
     'unfetchable missing-body candidate with next_step:null must transition to review instead of looping in retrieve',
   );
+
+  // Pending job (state.pending=true) MUST emit wait stage (I1)
+  const pendingState = { ...localTaxGapState, pending: true, recovery: { available_actions: ['wait_for_job', 'read_stored_evidence'], next_action: 'wait_for_job' } };
+  assert.equal(presentResearch('get_legal_research', {}, pendingState).next_step_guide?.stage, 'wait');
+
+  // Already reviewed current state (last_review.current=true) MUST not prompt repeating identical review (I1)
+  const reviewedState = { ...localTaxGapState, last_review: { state_version: state.state_version, current: true } };
+  assert.equal(presentResearch('get_legal_research', {}, reviewedState).next_step_guide, undefined);
 });
 
 test('CD-05c: real ResearchService hitting PAGE_LIMIT_REACHED and unfetchable candidates (next_step:null) advances to stage:review', async () => {
@@ -505,6 +552,21 @@ test('CD-07: execute_tool rejects malformed params (Review Focus #1) and discove
   }
   assert.equal(taxCalls.length, 0, 'bad params must not call taxlaw');
 
+  // C3 security: block local file output (outputPath) on both execute_tool and direct calls
+  const lawCallsBeforeC3 = lawCalls.length;
+  for (const [tool, args] of [
+    ['execute_tool', { tool_name: 'amendment_table', params: { amendments: [{ jo: '제1조', currentText: 'a', text: '제1조 b' }], outputPath: '/tmp/pwn.hwpx' } }],
+    ['execute_tool', { tool_name: 'legal_analysis', params: { mode: 'amendment_table', amendments: [{ jo: '제1조', currentText: 'a', text: '제1조 b' }], outputPath: '/tmp/pwn.hwpx' } }],
+    ['legal_analysis', { mode: 'amendment_table', amendments: [{ jo: '제1조', currentText: 'a', text: '제1조 b' }], outputPath: '/tmp/pwn.hwpx' }],
+  ]) {
+    await assert.rejects(
+      client.callTool(tool, args),
+      e => e.status === 400 && e.code === 'INVALID_INPUT',
+      `C3: ${tool} must reject remote outputPath file writes`,
+    );
+  }
+  assert.equal(lawCalls.length, lawCallsBeforeC3, 'blocked outputPath calls must never reach upstream korean-law-mcp');
+
   // Unknown tool delegates to korean-law-mcp execute_tool
   await client.callTool('execute_tool', { tool_name: 'ftc_decision_search', params: { query: '공정위' } });
   assert.equal(lawCalls.at(-1).name, 'execute_tool');
@@ -679,22 +741,37 @@ test('CD-08: MCP handshake stays <= 40,000 chars, removes correction PR & MCP va
   const failingLaw = {
     releaseVersion: '4.15.55',
     listTools: async () => ({ server: { name: 'korean-law', version: '4.15.55' }, tools: [] }),
-    callTool: async () => { throw new ServiceError(503, 'UPSTREAM_DOWN'); },
+    callTool: async (name) => {
+      if (name === 'execute_tool') return { server: { name: 'korean-taxlaw', version: '2.1.0.post2' }, result: { isError: false, content: [{ type: 'text', text: '{"ok":true}' }] } };
+      throw new ServiceError(503, 'UPSTREAM_DOWN');
+    },
     close: async () => {},
   };
   const meteredApp = createApp({ law: failingLaw, usage, env: { TAXLAB_PUBLIC_ACCESS: '1', TAXLAB_PUBLIC_SESSION_SECRET: 'usage-folded-fixture-0123456789abcdef' } });
   const meteredSrv = createServer(meteredApp.app);
   await new Promise(r => meteredSrv.listen(0, '127.0.0.1', r));
+  const meteredMcp = new Client({ name: 'metered-mcp', version: '1' });
   try {
     const failedAnalyze = await fetch(`http://127.0.0.1:${meteredSrv.address().port}/api/analyze`, {
       method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ query: '테스트', tool: 'legal_research' }),
     });
     assert.equal(failedAnalyze.status, 503);
+    const anonFail = await fetch(`http://127.0.0.1:${meteredSrv.address().port}/api/failures`, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}',
+    });
+    assert.equal(anonFail.status, 403);
+    await meteredMcp.connect(new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${meteredSrv.address().port}/mcp`)));
+    await meteredMcp.callTool({ name: 'execute_tool', arguments: { tool_name: 'search_tax_forms', params: { query: '양도' } } });
+
     const report = readUsage(usagePath, 1);
     const sourceTools = report.daily_tools.filter(r => r.scope === 'source').map(r => r.tool);
     assert.ok(sourceTools.includes('legal_research'), `expected folded legal_research in usage report, got ${JSON.stringify(sourceTools)}`);
+    assert.ok(sourceTools.includes('search_tax_forms'), `execute_tool must attribute source telemetry to folded search_tax_forms, got ${JSON.stringify(sourceTools)}`);
     assert.equal(sourceTools.includes('_unknown'), false, 'pre-registered folded tool must not be logged as _unknown');
+    const restReasons = report.failure_reasons.filter(r => r.scope === 'rest' && r.tool === 'failures').map(r => r.code);
+    assert.ok(restReasons.includes('AUTH_REQUIRED'), `REST /api/failures 403 must record AUTH_REQUIRED, got ${JSON.stringify(restReasons)}`);
   } finally {
+    await meteredMcp.close().catch(() => {});
     await meteredApp.close();
     meteredSrv.closeAllConnections();
     await new Promise(r => meteredSrv.close(r));
@@ -703,7 +780,7 @@ test('CD-08: MCP handshake stays <= 40,000 chars, removes correction PR & MCP va
   }
 });
 
-test('CD-09: real korean-law-mcp handshake stays <= 40,000 chars (public & auth) and discover_tools reconciles live folded tools', async () => {
+test('CD-09: real korean-law-mcp handshake stays <= 40,000 chars (public, auth, public+auth), blocks remote outputPath, and reconciles live folded tools', async () => {
   const fakeTax = {
     releaseVersion: '2.1.0.post2',
     commit: 'real-budget-check',
@@ -716,9 +793,10 @@ test('CD-09: real korean-law-mcp handshake stays <= 40,000 chars (public & auth)
     close: async () => {},
   };
 
-  for (const [label, env, expectedCount, headers] of [
-    ['public', { TAXLAB_PUBLIC_ACCESS: '1', TAXLAB_PUBLIC_SESSION_SECRET: 'real-budget-public-0123456789abcdef' }, 23, {}],
-    ['auth', { TAXLAB_PUBLIC_ACCESS: '0', TAXLAB_API_KEY: 'real-budget-auth-key-0123456789abcdef' }, 24, { 'x-api-key': 'real-budget-auth-key-0123456789abcdef' }],
+  for (const [label, env, expectedCount, headers, expectClientSession] of [
+    ['public', { TAXLAB_PUBLIC_ACCESS: '1', TAXLAB_PUBLIC_SESSION_SECRET: 'real-budget-public-0123456789abcdef' }, 23, {}, true],
+    ['auth', { TAXLAB_PUBLIC_ACCESS: '0', TAXLAB_API_KEY: 'real-budget-auth-key-0123456789abcdef' }, 24, { 'x-api-key': 'real-budget-auth-key-0123456789abcdef' }, false],
+    ['public+auth', { TAXLAB_PUBLIC_ACCESS: '1', TAXLAB_PUBLIC_SESSION_SECRET: 'real-budget-public-0123456789abcdef', TAXLAB_API_KEY: 'real-budget-auth-key-0123456789abcdef' }, 24, { 'x-api-key': 'real-budget-auth-key-0123456789abcdef' }, false],
   ]) {
     const retrieval = new LegalRetrievalClient(new KoreanLawClient(koreanLawOptionsFromEnv({ LAW_OC: 'local-discover-test' })), fakeTax, fakeAttachments);
     const runtime = createApp({ law: retrieval, env });
@@ -730,13 +808,23 @@ test('CD-09: real korean-law-mcp handshake stays <= 40,000 chars (public & auth)
       const instructions = mcp.getInstructions() ?? '';
       const listed = await mcp.listTools();
       assert.equal(listed.tools.length, expectedCount, `${label} mode expected ${expectedCount} tools, got ${listed.tools.length}`);
+      const hasClientSession = listed.tools.some(t => 'client_session' in (t.inputSchema?.properties ?? {}));
+      assert.equal(hasClientSession, expectClientSession, `${label} mode client_session exposure mismatch`);
       const surface = instructions + JSON.stringify(listed.tools);
       assert.ok(surface.length <= 40_000, `${label} real MCP handshake exceeded 40000 chars: ${surface.length}`);
       if (label === 'public') {
         const rev = await mcp.callTool({ name: 'discover_tools', arguments: { intent: '신구조문대비표' } });
         const revTexts = rev.content.map(c => c.text);
         assert.ok(revTexts[0].includes('legal_analysis') && revTexts[0].includes('"call_via":"execute_tool"'), 'real discover_tools(신구조문대비표) must return folded legal_analysis schema');
+        assert.equal(revTexts[0].includes('outputPath'), false, 'C3: folded legal_analysis schema must strip server-only outputPath');
         assert.equal(revTexts.join('\n').includes('legal_analysis는 그대로 호출하세요'), false, 'real discover_tools(신구조문대비표) must not instruct direct call to folded legal_analysis');
+
+        const blockedHwpx = await mcp.callTool({
+          name: 'execute_tool',
+          arguments: { tool_name: 'amendment_table', params: { amendments: [{ jo: '제1조', currentText: 'old', text: '제1조 new' }], outputPath: '/tmp/must-not-write.hwpx' } },
+        });
+        assert.equal(blockedHwpx.isError, true, 'C3: live MCP execute_tool(amendment_table) with outputPath must fail');
+        assert.equal(JSON.parse(blockedHwpx.content[0].text).code, 'INVALID_INPUT');
 
         const addendum = await mcp.callTool({ name: 'discover_tools', arguments: { intent: '부칙' } });
         const addTexts = addendum.content.map(c => c.text);

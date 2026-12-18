@@ -40,17 +40,22 @@ async function getRemote() {
   })();
   try{return await connecting;}finally{connecting=undefined;}
 }
-const local=new Server({name:'taxlab-legal-bridge',version:'2.4.0'},{capabilities:{tools:{}}});
-local.setRequestHandler(ListToolsRequestSchema,async()=>await(await getRemote()).listTools(undefined,{timeout:20000}));
-// A lost response may already have committed a failure receipt. Do not replay.
-local.setRequestHandler(CallToolRequestSchema,async request=>{
-  // Server retrieval: <=45s including child connection, then <=4s SDK cleanup;
-  // allow authentication/network margin without automatically replaying writes.
-  try{return await(await getRemote()).callTool(request.params,undefined,{timeout:60000,maxTotalTimeout:60000,resetTimeoutOnProgress:false});}
-  catch{await remote?.close();remote=undefined;return {isError:true,content:[{type:'text',text:'Remote request failed. Check connection; for writes, query the existing receipt before retrying.'}]};}
-});
-async function close(){if(stopped)return;stopped=true;await remote?.close();await local.close();}
-local.onclose=()=>void close();
+const defaultInstructions = '요청을 먼저 구분하세요. 1) 단순 조회(법령·판례·해석례 원문, 문서번호, 시행일, 링크): 조회 도구만 바로 호출하고 사건 연구를 시작하지 마세요. 원문 인용은 괄호 예외·단서까지 보존하고 요약과 구분하세요. 2) 조회 주의: 법제처 일련번호와 국세청 ntstDcmId를 혼용하지 말고, 감사원 심사청구 첨부는 read_tax_attachment로 읽으세요. 별표·조례·서식·집행기준 등 접힌 도구는 discover_tools/execute_tool을 사용하세요. 3) 사건 적용 판단: start_legal_research로 시작하고 각 응답의 next_step_guide를 따르세요. 조회·구조 검사는 법률 정답 인증이 아닙니다.';
+let local;
+function createLocalServer(instructions) {
+  const server=new Server({name:'taxlab-legal-bridge',version:'2.5.0'},{capabilities:{tools:{}},instructions});
+  server.setRequestHandler(ListToolsRequestSchema,async()=>await(await getRemote()).listTools(undefined,{timeout:20000}));
+  // A lost response may already have committed a failure receipt. Do not replay.
+  server.setRequestHandler(CallToolRequestSchema,async request=>{
+    // Server retrieval: <=45s including child connection, then <=4s SDK cleanup;
+    // allow authentication/network margin without automatically replaying writes.
+    try{return await(await getRemote()).callTool(request.params,undefined,{timeout:60000,maxTotalTimeout:60000,resetTimeoutOnProgress:false});}
+    catch{await remote?.close();remote=undefined;return {isError:true,content:[{type:'text',text:'Remote request failed. Check connection; for writes, query the existing receipt before retrying.'}]};}
+  });
+  server.onclose=()=>void close();
+  return server;
+}
+async function close(){if(stopped)return;stopped=true;await remote?.close();await local?.close();}
 process.once('SIGINT',()=>void close());process.once('SIGTERM',()=>void close());
 try {
   if(process.argv.includes('--doctor')) {
@@ -59,5 +64,9 @@ try {
     const tools=await(await getRemote()).listTools(undefined,{timeout:15000});
     if(!tools.tools.some(t=>t.name==='search_law')) throw new Error('Catalog missing law tools');
     console.log(JSON.stringify({status:'ok',origin:origin.origin,tools:tools.tools.length}));await close();
-  } else {await local.connect(new StdioServerTransport());}
+  } else {
+    const instructions=(await getRemote().then(c=>c.getInstructions()).catch(()=>undefined))||defaultInstructions;
+    local=createLocalServer(instructions);
+    await local.connect(new StdioServerTransport());
+  }
 } catch {console.error('Legal MCP connection failed. Verify HTTPS, authentication and installed package; no request was automatically replayed.');await close();process.exitCode=1;}
