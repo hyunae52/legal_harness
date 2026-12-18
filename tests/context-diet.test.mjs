@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { publishedResearchTools, researchSchemas, researchTools } from '../dist/researchContracts.js';
 import { inputDiagnostics } from '../dist/inputDiagnostics.js';
+import { buildStageGuide, globalInstructions } from '../dist/stageGuides.js';
+import { presentResearch } from '../dist/researchPresentation.js';
 
 test('CD-01: published research tools deduplicate Citation into $defs, strip regex noise, and hide v2 fields when OFF', () => {
   const v1Tools = publishedResearchTools(false);
@@ -59,4 +61,71 @@ test('CD-02: server-side Zod stays strict for v2 fields, bad UUIDs, and unknown 
   assert.equal(JSON.stringify(diag).includes('do-not-echo-secret'), false);
   assert.ok(diag.issues.some(i => i.path === 'research_id' && i.format === 'uuid'));
   assert.ok(diag.issues.some(i => i.code === 'unrecognized_keys'));
+});
+
+test('CD-03: globalInstructions stays <= 600 chars and contains routing without stage/profile/PR bloat', () => {
+  assert.ok(globalInstructions.length <= 600, `globalInstructions too long: ${globalInstructions.length}`);
+  assert.equal(globalInstructions.includes('temporary_two_homes'), false);
+  assert.equal(globalInstructions.includes('prepare_correction_pr'), false);
+  assert.equal(globalInstructions.includes('validate_legal_draft'), false);
+  assert.equal(globalInstructions.includes('research-response-v3'), false);
+  assert.equal(globalInstructions.includes('next_step_guide'), true);
+});
+
+test('CD-04: buildStageGuide injects only current branch guidance and profile rules only when matched', () => {
+  const generalAsk = buildStageGuide({
+    tool: 'start_legal_research',
+    nextAction: 'ask_user',
+    profiles: ['general'],
+    firstSession: true,
+  });
+  assert.equal(generalAsk.stage, 'interview');
+  assert.equal(generalAsk.profile_note, undefined);
+  assert.ok(generalAsk.rules.some(r => r.includes('answer_legal_question')));
+  assert.ok(generalAsk.rules.some(r => r.includes('client_session')));
+
+  const twoHomeAsk = buildStageGuide({
+    tool: 'start_legal_research',
+    nextAction: 'ask_user',
+    profiles: ['temporary_two_homes'],
+  });
+  assert.equal(twoHomeAsk.stage, 'interview');
+  assert.ok(twoHomeAsk.profile_note?.includes('housing_timeline'));
+  assert.ok(twoHomeAsk.profile_note?.includes('old_home_acquired'));
+
+  const reqAssess = buildStageGuide({ tool: 'start_legal_research', nextAction: 'assess_requirements' });
+  assert.equal(reqAssess.stage, 'requirements');
+  assert.ok(reqAssess.rules.some(r => r.includes('requirement_assessments')));
+
+  const retrieve = buildStageGuide({ tool: 'start_legal_research', nextAction: 'research_sources_and_review', retrievalAllowed: true, evidenceCount: 0 });
+  assert.equal(retrieve.stage, 'retrieve');
+  assert.ok(retrieve.rules.some(r => r.includes('run_required_legal_research')));
+
+  const reviewReady = buildStageGuide({ tool: 'run_required_legal_research', nextAction: 'research_sources_and_review', retrievalAllowed: false, evidenceCount: 2, reasoningV2Enabled: false });
+  assert.equal(reviewReady.stage, 'review');
+  assert.ok(reviewReady.rules.some(r => r.includes('review_legal_reasoning')));
+  assert.equal(reviewReady.rules.some(r => r.includes('prepare_reasoning_review')), false);
+
+  const reviewReadyV2 = buildStageGuide({ tool: 'run_required_legal_research', nextAction: 'research_sources_and_review', retrievalAllowed: false, evidenceCount: 2, reasoningV2Enabled: true });
+  assert.ok(reviewReadyV2.rules.some(r => r.includes('prepare_reasoning_review')));
+});
+
+test('CD-05: presentResearch attaches next_step_guide and stays <= 30,000 bytes even under heavy previews (Review Focus #3)', () => {
+  const big = '가'.repeat(3_500);
+  const state = {
+    status: 'in_progress', research_id: '11111111-1111-4111-8111-111111111111', revision: 1, state_version: 1,
+    expires_at: '2099-01-01T00:00:00Z', policy_version: 'test', pending: false, remaining_attempts: 30,
+    legal_verification: 'unverified',
+    plan: { issues: [{ id: 'i1', profile: 'temporary_two_homes' }] },
+    interview: { next_action: 'ask_user', next_question: { question_id: 'q1', question: '취득일?' }, unresolved_count: 1, assessment_pending_count: 0 },
+    retrieval_progress: { state: 'ready', pending_search_count: 0, source_gap_count: 0 },
+    recovery: { available_actions: ['answer_question'] },
+    review_worklist: Array.from({ length: 10 }, (_, i) => ({ candidate_id: 'c' + i, title: big })),
+    requirements: Array.from({ length: 10 }, (_, i) => ({ requirement_id: 'r' + i, missing: true, status: 'required', reason: big })),
+    evidence_index: Array.from({ length: 10 }, (_, i) => ({ evidence_id: 'e' + i, document_id: big })),
+  };
+  const out = presentResearch('start_legal_research', {}, state, { firstSession: true });
+  assert.equal(out.next_step_guide.stage, 'interview');
+  assert.ok(out.next_step_guide.profile_note?.includes('housing_timeline'));
+  assert.ok(Buffer.byteLength(JSON.stringify(out), 'utf8') <= 30_000);
 });

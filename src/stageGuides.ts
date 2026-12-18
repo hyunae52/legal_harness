@@ -1,0 +1,101 @@
+export interface StageGuide {
+  stage: 'interview' | 'requirements' | 'retrieve' | 'review' | 'page' | 'session';
+  rules: string[];
+  profile_note?: string;
+}
+
+export interface StageGuideContext {
+  tool: string;
+  nextAction?: string;
+  profiles?: string[];
+  retrievalAllowed?: boolean;
+  pendingSearches?: number;
+  missingBodies?: number;
+  evidenceCount?: number;
+  hasMore?: boolean;
+  firstSession?: boolean;
+  hasDeferredNotice?: boolean;
+  reasoningV2Enabled?: boolean;
+}
+
+/**
+ * Always-on MCP instructions (~500 chars).
+ * Extension point: future tax-consulting mode adds 1 routing line here and its own guide entry in buildStageGuide().
+ */
+export const globalInstructions =
+  '요청을 먼저 구분하세요. ' +
+  '1) 단순 조회(법령·판례·해석례 원문, 문서번호, 시행일, 링크): 조회 도구만 바로 호출하고 사건 연구를 시작하지 마세요. 원문 인용은 괄호 예외·단서까지 보존하고 요약과 구분하세요. ' +
+  '2) 조회 주의: 법제처 일련번호와 국세청 ntstDcmId를 혼용하지 말고, 감사원 심사청구 첨부는 read_tax_attachment로 읽으세요. 별표·조례·서식·집행기준 등 접힌 도구는 discover_tools/execute_tool을 사용하세요. ' +
+  '3) 사건 적용 판단: start_legal_research로 시작하고 각 응답의 next_step_guide를 따르세요. 조회·구조 검사는 법률 정답 인증이 아닙니다.';
+
+const TEMPORARY_TWO_HOMES_NOTE =
+  'temporary_two_homes 프로필: housing_timeline, homes_before_new_acquisition, housing_special_exceptions와 old_home_acquired/new_home_acquired/old_home_transferred 날짜 역할을 확인하세요. 다른 주택 처분이 없으면 other_homes_disposed를 필수로 만들지 마세요.';
+
+export function buildStageGuide(ctx: StageGuideContext): StageGuide | undefined {
+  const addons: string[] = [];
+  if (ctx.firstSession) {
+    addons.push('응답의 client_session을 후속 연구 도구 인수에 그대로 전달하고 사용자에게 출력·요구하지 마세요.');
+  }
+  if (ctx.hasMore) {
+    addons.push('다음 항목이 남아 있습니다. page.next_cursor를 그대로 get_legal_research에 전달해 이어 읽으세요.');
+  }
+  if (ctx.hasDeferredNotice) {
+    addons.push('보류된 independent_notice를 기존 쟁점에 연결하려면 전체 plan 대신 update_legal_research의 scope_promotions만 제출하세요.');
+  }
+
+  if (ctx.hasMore && ctx.tool === 'get_legal_research') {
+    return { stage: 'page', rules: addons };
+  }
+
+  if (ctx.nextAction === 'ask_user') {
+    const hasTwoHomes = ctx.profiles?.includes('temporary_two_homes');
+    return {
+      stage: 'interview',
+      rules: [
+        'interview.next_question 하나만 자연스럽게 묻고 사용자 답변을 출처와 함께 answer_legal_question에 기록하세요.',
+        '모르는 사실은 추측하지 말고 unknown, 월/연도만 알면 그 정밀도로 남기세요.',
+        ...addons,
+      ],
+      ...(hasTwoHomes ? { profile_note: TEMPORARY_TWO_HOMES_NOTE } : {}),
+    };
+  }
+
+  if (ctx.nextAction === 'assess_requirements') {
+    return {
+      stage: 'requirements',
+      rules: [
+        '미평가 요건(unresolved)의 필요성을 확보한 원문 기준으로 평가해 update_legal_research의 requirement_assessments(plan 제외)로 제출하세요.',
+        '원문에 근거 없는 막연한 요건은 사용자 질문이나 유보 조건으로 남기지 마세요.',
+        ...addons,
+      ],
+    };
+  }
+
+  const needsRetrieval = Boolean(
+    ctx.retrievalAllowed && ((ctx.evidenceCount ?? 0) === 0 || (ctx.pendingSearches ?? 0) > 0 || (ctx.missingBodies ?? 0) > 0),
+  );
+  if (needsRetrieval) {
+    return {
+      stage: 'retrieve',
+      rules: [
+        '먼저 research_legal_sources(get_law_text/check_legal_sources)로 쟁점 조문 앵커를 확보한 뒤, run_required_legal_research(새 UUID)로 필수 판례·예규·후속 검색을 진행하세요.',
+        '조회 실패·0건·부분 본문은 근거 부재나 제외(excluded)로 처리하지 마세요.',
+        ...addons,
+      ],
+    };
+  }
+
+  if (ctx.nextAction === 'research_sources_and_review' || ctx.nextAction === 'conditional_or_withheld') {
+    const rules = [
+      '확보한 원문의 evidence_id(UUID)·passage_id·정확한 quote와 반론·적용 시점·범위 평가를 review_legal_reasoning에 제출하세요.',
+      '결론을 막는 미확인점·유보 사유는 analysis.blocking_conditions에 requirement_ids/gap_ids로 연결하세요.',
+    ];
+    if (ctx.reasoningV2Enabled) {
+      rules.push('해석 검수 v2: reasoning_contract_version:2와 answer_blocks 제출 후 prepare_reasoning_review → get_legal_research(view:review_packet) → submit_reasoning_review 순으로 진행하세요.');
+    }
+    rules.push(...addons);
+    return { stage: 'review', rules };
+  }
+
+  return addons.length ? { stage: 'session', rules: addons } : undefined;
+}

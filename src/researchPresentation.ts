@@ -4,6 +4,7 @@ import type { ResearchEvidence } from './researchEvidence.js';
 import { storedBytes } from './researchStorage.js';
 import { answerWritingGuide, researchReadingGuide } from './evidence.js';
 import { reviewRecoveryGuide } from './inputDiagnostics.js';
+import { buildStageGuide } from './stageGuides.js';
 
 type RecordValue = Record<string, any>;
 export const researchResponseContract = 'research-response-v3-fidelity-20261002';
@@ -19,7 +20,12 @@ function collections(state: RecordValue): Record<string, any[]> {
 }
 
 /** Public presentation only: the deterministic reviewer still consumes the entire server state. */
-export function presentResearch(name: ResearchTool, raw: unknown, state: RecordValue): RecordValue {
+export function presentResearch(
+  name: ResearchTool,
+  raw: unknown,
+  state: RecordValue,
+  opts: { firstSession?: boolean; reasoningV2Enabled?: boolean } = {},
+): RecordValue {
   const input = raw as RecordValue;
   if (name === 'prepare_reasoning_review' || name === 'submit_reasoning_review' || name === 'get_legal_research' && input.view === 'review_packet')
     return { ...state, response_contract: researchResponseContract };
@@ -52,7 +58,9 @@ export function presentResearch(name: ResearchTool, raw: unknown, state: RecordV
       items.push(item);
     }
     const end = start + items.length, hasMore = end < all.length;
+    const pageGuide = hasMore ? buildStageGuide({ tool: name, hasMore: true }) : undefined;
     return { ...head, response_mode: 'page', collection: input.view, items,
+      ...(pageGuide ? { next_step_guide: pageGuide } : {}),
       page: { total: all.length, offset: start, has_more: hasMore, next_cursor: hasMore ? { research_id: state.research_id,
         revision: state.revision, state_version: state.state_version, view: input.view, offset: end } : null } };
   }
@@ -73,6 +81,23 @@ export function presentResearch(name: ResearchTool, raw: unknown, state: RecordV
       read: { research_id: state.research_id, view, limit: 10 } }])),
     plan_read: { research_id: state.research_id, view: 'plan' },
     note: '진행 요약입니다. 전체 후보·조회 이력·요건 평가는 collections의 페이지로 모두 확인하세요. 원문은 evidence_ids로 읽으세요. job.completed는 한 작업의 종료이며 법률 판단 완료가 아닙니다.' };
+  const profiles = (state.plan?.issues ?? []).map((i: RecordValue) => i.profile).filter(Boolean);
+  const hasDeferredNotice = (state.plan?.scope_review?.tracks ?? []).some(
+    (t: RecordValue) => t.relation === 'independent_notice' && t.lifecycle === 'deferred' && t.issue_id === null,
+  );
+  const guide = buildStageGuide({
+    tool: name,
+    nextAction: interview.next_action,
+    profiles,
+    retrievalAllowed: available.includes('retrieve'),
+    pendingSearches: progress.pending_search_count ?? 0,
+    missingBodies: progress.missing_body_candidate_ids?.length ?? 0,
+    evidenceCount: lists.evidence_index.length,
+    firstSession: opts.firstSession,
+    hasDeferredNotice,
+    reasoningV2Enabled: opts.reasoningV2Enabled,
+  });
+  if (guide) out.next_step_guide = guide;
   // A small preview helps clients find the exact source handle; totals/pages always expose omissions.
   out.evidence_index = lists.evidence_index.slice(-4);
   out.review_worklist = lists.worklist.slice(0, 2);
