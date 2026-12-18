@@ -4,6 +4,7 @@ import { publishedResearchTools, researchSchemas, researchTools } from '../dist/
 import { inputDiagnostics } from '../dist/inputDiagnostics.js';
 import { buildStageGuide, globalInstructions } from '../dist/stageGuides.js';
 import { presentResearch } from '../dist/researchPresentation.js';
+import { LegalRetrievalClient, FOLDED_LAW_TOOLS, FOLDED_TAXLAW_TOOLS, taxLawTools } from '../dist/taxLawClient.js';
 
 test('CD-01: published research tools deduplicate Citation into $defs, strip regex noise, and hide v2 fields when OFF', () => {
   const v1Tools = publishedResearchTools(false);
@@ -128,4 +129,92 @@ test('CD-05: presentResearch attaches next_step_guide and stays <= 30,000 bytes 
   assert.equal(out.next_step_guide.stage, 'interview');
   assert.ok(out.next_step_guide.profile_note?.includes('housing_timeline'));
   assert.ok(Buffer.byteLength(JSON.stringify(out), 'utf8') <= 30_000);
+});
+
+function retrievalFixture({ lawFailsDiscover = false } = {}) {
+  const lawCalls = [];
+  const taxCalls = [];
+  const fakeLawTools = [
+    { name: 'search_law', description: '법령 검색', inputSchema: { type: 'object' } },
+    { name: 'get_law_text', description: '법령 원문', inputSchema: { type: 'object' } },
+    { name: 'get_annexes', description: '별표·서식 조회', inputSchema: { type: 'object', properties: { mst: { type: 'string' } } } },
+    { name: 'ordinance_radar', description: '자치법규 조례', inputSchema: { type: 'object' } },
+    { name: 'legal_research', description: '법령 리서치', inputSchema: { type: 'object' } },
+    { name: 'legal_analysis', description: '법령 분석', inputSchema: { type: 'object' } },
+    { name: 'discover_tools', description: '전문도구 검색', inputSchema: { type: 'object', properties: { intent: { type: 'string' } }, required: ['intent'] } },
+    { name: 'execute_tool', description: '전문도구 실행', inputSchema: { type: 'object', properties: { tool_name: { type: 'string' }, params: { type: 'object' } }, required: ['tool_name', 'params'] } },
+  ];
+  const law = {
+    releaseVersion: '4.15.55',
+    listTools: async () => ({ server: { name: 'korean-law', version: '4.15.55' }, tools: fakeLawTools }),
+    callTool: async (name, args) => {
+      lawCalls.push({ name, args });
+      if (lawFailsDiscover && name === 'discover_tools') throw new Error('upstream discover offline');
+      return { server: { name: 'korean-law', version: '4.15.55' }, result: { isError: false, content: [{ type: 'text', text: JSON.stringify({ upstream: name, args }) }] } };
+    },
+    close: async () => {},
+  };
+  const taxlaw = {
+    releaseVersion: '2.1.0.post2',
+    commit: 'fixture',
+    listTools: async () => ({ server: { name: 'korean-taxlaw', version: '2.1.0.post2' }, tools: taxLawTools }),
+    callTool: async (name, args) => {
+      taxCalls.push({ name, args });
+      return { server: { name: 'korean-taxlaw', version: '2.1.0.post2' }, result: { isError: false, content: [{ type: 'text', text: JSON.stringify({ ok: true, taxTool: name, args }) }], structuredContent: { ok: true, taxTool: name, args } } };
+    },
+    close: async () => {},
+  };
+  return { client: new LegalRetrievalClient(law, taxlaw), lawCalls, taxCalls };
+}
+
+test('CD-06: LegalRetrievalClient folds 9 tools, keeps local-tax first-class, and routes folded execute_tool cleanly', async () => {
+  const { client, lawCalls, taxCalls } = retrievalFixture();
+  const listed = (await client.listTools()).tools.map(t => t.name);
+  for (const hidden of [...FOLDED_LAW_TOOLS, ...FOLDED_TAXLAW_TOOLS]) {
+    assert.equal(listed.includes(hidden), false, `${hidden} must be folded out of listTools`);
+  }
+  for (const localTax of ['search_local_tax_interpretations', 'search_local_tax_decisions', 'lookup_local_tax_document']) {
+    assert.equal(listed.includes(localTax), true, `${localTax} must stay first-class`);
+  }
+
+  const foundForms = await client.callTool('discover_tools', { intent: '서식' });
+  const textForms = foundForms.result.content.map(c => c.text).join('\n');
+  assert.ok(textForms.includes('search_tax_forms'), 'discover_tools must find folded tax form tool');
+  assert.ok(textForms.includes('get_annexes'), 'discover_tools must find folded law annex tool');
+
+  const execTax = await client.callTool('execute_tool', { tool_name: 'search_tax_forms', params: { query: '양도소득세' } });
+  assert.equal(taxCalls.length, 1);
+  assert.equal(taxCalls[0].name, 'search_tax_forms');
+  assert.equal(execTax.result.structuredContent.taxTool, 'search_tax_forms');
+
+  await client.callTool('execute_tool', { tool_name: 'get_annexes', params: { mst: '123' } });
+  assert.equal(lawCalls.at(-1).name, 'get_annexes');
+
+  // Direct call still works for internal research harness / REST /api/analyze
+  await client.callTool('search_tax_guidance', { query: '감가상각' });
+  assert.equal(taxCalls.at(-1).name, 'search_tax_guidance');
+});
+
+test('CD-07: execute_tool rejects malformed params (Review Focus #1) and discover_tools survives upstream outage when folded tools match (Review Focus #2)', async () => {
+  const { client, lawCalls, taxCalls } = retrievalFixture({ lawFailsDiscover: true });
+
+  for (const badParams of [null, 'string', ['array'], 123]) {
+    await assert.rejects(
+      client.callTool('execute_tool', { tool_name: 'search_tax_forms', params: badParams }),
+      e => e.status === 400 && e.code === 'INVALID_INPUT',
+    );
+  }
+  assert.equal(taxCalls.length, 0, 'bad params must not call taxlaw');
+
+  // Unknown tool delegates to korean-law-mcp execute_tool
+  await client.callTool('execute_tool', { tool_name: 'ftc_decision_search', params: { query: '공정위' } });
+  assert.equal(lawCalls.at(-1).name, 'execute_tool');
+
+  // Upstream discover fails, but local folded tool match still returns cleanly
+  const fallback = await client.callTool('discover_tools', { intent: '별표' });
+  const joined = fallback.result.content.map(c => c.text).join('\n');
+  assert.ok(joined.includes('get_annexes'));
+
+  // Upstream discover fails AND nothing local matches -> surfaces error
+  await assert.rejects(client.callTool('discover_tools', { intent: 'zzz-no-local-match-999' }), /upstream discover offline/);
 });

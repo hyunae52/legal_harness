@@ -81,7 +81,7 @@ export class TaxLawClient {
   constructor(private readonly client: ManagedClient, private readonly normalizeThrown = false) {}
   get releaseVersion() { return this.client.releaseVersion; }
   async listTools() { return { server: { name: 'korean-taxlaw', version: pin.version }, tools: taxLawTools }; }
-  async callTool(name: string, args: Record<string, unknown>) {
+  async callTool(name: string, args: Record<string, unknown>): Promise<Awaited<ReturnType<ManagedClient['callTool']>>> {
     if (!taxLawToolNames.has(name)) throw new LawMcpError(400, 'MCP_UNKNOWN_TOOL', 'Unknown tax-law tool.');
     let response;
     try { response = await this.client.callTool(name, args); }
@@ -116,7 +116,35 @@ export class TaxLawClient {
   close() { return this.client.close(); }
 }
 
+export const FOLDED_LAW_TOOLS: ReadonlySet<string> = new Set([
+  'legal_analysis', 'legal_research', 'get_annexes', 'ordinance_radar',
+]);
+export const FOLDED_TAXLAW_TOOLS: ReadonlySet<string> = new Set([
+  'search_tax_guidance', 'get_tax_guidance', 'search_tax_forms', 'search_taxlaw', 'tax_research',
+]);
+
+const FOLDED_KEYWORDS: Record<string, string[]> = {
+  get_annexes: ['별표', '서식', '첨부', 'annex', 'table', 'form'],
+  ordinance_radar: ['조례', '자치법규', '지자체', 'ordinance'],
+  legal_research: ['법령', '리서치', '종합', 'research'],
+  legal_analysis: ['법령', '분석', 'analysis'],
+  search_tax_guidance: ['집행기준', '훈령', '고시', '가이드', 'guidance'],
+  get_tax_guidance: ['집행기준', '본문', '원문', 'guidance'],
+  search_tax_forms: ['서식', '신고서', '양식', 'form', '별지'],
+  search_taxlaw: ['국세', '통합검색', '세법', 'taxlaw'],
+  tax_research: ['세법', '리서치', '종합', 'tax_research'],
+};
+
+const DISCOVER_DESCRIPTION =
+  '접힌 법령·세법 도구(별표 get_annexes, 조례 ordinance_radar, 세법 서식 search_tax_forms, 집행기준, 통합검색)와 법제처 전문도구 80+개를 의도(intent)로 검색합니다.';
+const EXECUTE_DESCRIPTION =
+  'discover_tools로 찾은 접힌 법령·세법 도구 또는 법제처 전문도구를 tool_name과 params로 실행합니다.';
+
+const isPlainObject = (v: unknown): v is Record<string, unknown> =>
+  Boolean(v && typeof v === 'object' && !Array.isArray(v));
+
 export class LegalRetrievalClient {
+  private readonly foldedLawDefs = new Map<string, Tool>();
   constructor(private readonly law: ManagedClient, private readonly taxlaw?: TaxLawClient, private readonly attachments?: TaxAttachmentClient,
     private readonly outcomes: { enabled?: boolean; record?: (event: OutcomeEvent) => void } = {}) {}
   get releaseVersion() { return this.law.releaseVersion; }
@@ -126,9 +154,34 @@ export class LegalRetrievalClient {
   get documentParserRelease() { return this.attachments ? { name: parserPin.package, version: parserPin.version, commit: parserPin.commit } : null; }
   async listTools() {
     const base = await this.law.listTools();
-    return { ...base, tools: [...base.tools, ...(this.taxlaw ? taxLawTools : []), ...(this.attachments ? [attachmentTool] : [])] };
+    const visibleLaw: Tool[] = [];
+    for (const tool of base.tools) {
+      if (FOLDED_LAW_TOOLS.has(tool.name)) {
+        this.foldedLawDefs.set(tool.name, tool);
+        continue;
+      }
+      if (tool.name === 'discover_tools') {
+        visibleLaw.push({ ...tool, description: DISCOVER_DESCRIPTION });
+      } else if (tool.name === 'execute_tool') {
+        visibleLaw.push({ ...tool, description: EXECUTE_DESCRIPTION });
+      } else {
+        visibleLaw.push(tool);
+      }
+    }
+    const visibleTax = this.taxlaw ? taxLawTools.filter(t => !FOLDED_TAXLAW_TOOLS.has(t.name)) : [];
+    return { ...base, tools: [...visibleLaw, ...visibleTax, ...(this.attachments ? [attachmentTool] : [])] };
   }
-  async callTool(name: string, args: Record<string, unknown>) {
+  async callTool(name: string, args: Record<string, unknown>): Promise<Awaited<ReturnType<ManagedClient['callTool']>>> {
+    if (name === 'execute_tool') {
+      const toolName = typeof args.tool_name === 'string' ? args.tool_name.trim() : '';
+      const params = args.params;
+      if (!toolName || !isPlainObject(params)) {
+        throw new LawMcpError(400, 'INVALID_INPUT', 'execute_tool requires string tool_name and object params.');
+      }
+      if (FOLDED_TAXLAW_TOOLS.has(toolName) || FOLDED_LAW_TOOLS.has(toolName)) {
+        return this.callTool(toolName, params);
+      }
+    }
     if (!this.outcomes.enabled) return this.dispatch(name, args);
     const native = taxLawToolNames.has(name) || (name === 'get_decision_text' && args.domain === 'nts' && !!this.taxlaw);
     const provider: ProviderIdentity = name === attachmentTool.name ? { name: 'attachment' }
@@ -150,6 +203,40 @@ export class LegalRetrievalClient {
     }
   }
   private async dispatch(name: string, args: Record<string, unknown>) {
+    if (name === 'discover_tools') {
+      const intent = typeof args.intent === 'string' ? args.intent.toLowerCase() : '';
+      if (!this.foldedLawDefs.size) {
+        try { await this.listTools(); } catch { /* Law provider may be offline; still match folded taxlaw tools. */ }
+      }
+      const foldedCandidates: Tool[] = [
+        ...[...this.foldedLawDefs.values()],
+        ...(this.taxlaw ? taxLawTools.filter(t => FOLDED_TAXLAW_TOOLS.has(t.name)) : []),
+      ];
+      const localMatches = foldedCandidates
+        .filter(t => {
+          if (!intent) return true;
+          const tokens = intent.split(/\s+/).filter(Boolean);
+          const haystack = [t.name, t.description ?? '', ...(FOLDED_KEYWORDS[t.name] ?? [])].join(' ').toLowerCase();
+          return tokens.some(tok => haystack.includes(tok));
+        })
+        .map(t => ({ name: t.name, description: t.description ?? '', inputSchema: t.inputSchema }));
+      try {
+        const upstream = await this.law.callTool(name, args);
+        if (!localMatches.length) return upstream;
+        const localBlock = { type: 'text' as const, text: JSON.stringify({ folded_tools: localMatches }) };
+        return { ...upstream, result: { ...upstream.result, content: [localBlock, ...upstream.result.content] } };
+      } catch (error) {
+        if (localMatches.length) {
+          const payload = { folded_tools: localMatches, upstream_discover_unavailable: true };
+          return {
+            kind: 'retrieval' as const, tool: name, server: { name: 'legal-harness', version: '2.5.0' },
+            retrieved_at: new Date().toISOString(),
+            result: { isError: false, content: [{ type: 'text' as const, text: JSON.stringify(payload) }], structuredContent: payload },
+          };
+        }
+        throw error;
+      }
+    }
     if (name === attachmentTool.name) {
       if (!this.attachments) throw new LawMcpError(503, 'DOCUMENT_PARSER_NOT_CONFIGURED', 'Enable the document parser and install the pinned tax-law provider first.');
       return this.attachments.callTool(args);

@@ -7,7 +7,7 @@ import { join, dirname, basename } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { SSEClientTransport } from '@modelcontextprotocol/sdk/client/sse.js';
 import { KoreanLawClient, koreanLawOptionsFromEnv } from '../dist/koreanLawClient.js';
-import { TaxLawClient, LegalRetrievalClient, normalizeTaxLawResult, taxLawOptionsFromEnv, taxLawTools } from '../dist/taxLawClient.js';
+import { TaxLawClient, LegalRetrievalClient, FOLDED_TAXLAW_TOOLS, normalizeTaxLawResult, taxLawOptionsFromEnv, taxLawTools } from '../dist/taxLawClient.js';
 import { createApp } from '../dist/app.js';
 
 const fixturePath = fileURLToPath(new URL('./fixtures/taxlaw-mcp-server.mjs', import.meta.url));
@@ -100,7 +100,7 @@ test('provider routing never treats a MOLEG serial number as an NTS document ID'
   let statuteCalls = 0;
   const law = { releaseVersion: '4.13.0', listTools: async () => ({ tools: [{ name: 'search_law' }] }), callTool: async () => { statuteCalls++; return 'law result'; }, close: async () => {} };
   const all = new LegalRetrievalClient(law, client);
-  assert.equal((await all.listTools()).tools.length, 13);
+  assert.equal((await all.listTools()).tools.length, 8);
   await assert.rejects(all.callTool('get_decision_text', { domain: 'nts', id: '212174' }), e => e.status === 400 && JSON.stringify(e.result).includes('NTS_ID_REQUIRED'));
   const doc = await all.callTool('get_decision_text', { domain: 'nts', id: '010000000000575140' });
   assert.equal(doc.result.structuredContent.document.ntstDcmId, '010000000000575140');
@@ -150,7 +150,9 @@ test('authenticated REST and SSE expose NTS tools and actual provider provenance
   await mcp.connect(new SSEClientTransport(new URL(origin + '/sse'), { requestInit: { headers } }));
   const listedTools = (await mcp.listTools()).tools;
   const names = listedTools.map(t => t.name);
-  for (const tool of taxLawTools) assert.ok(names.includes(tool.name));
+  for (const tool of taxLawTools) {
+    assert.equal(names.includes(tool.name), !FOLDED_TAXLAW_TOOLS.has(tool.name), tool.name);
+  }
   for (const [tool, type] of [['search_tax_interpretations', 'curated_issue'], ['search_tax_decisions', 'audit_appeal'], ['search_tax_decisions', 'taxpayer_protection']]) {
     assert.ok(listedTools.find(t => t.name === tool).inputSchema.properties.type.enum.includes(type), `discovery must expose ${type}`);
     const args = { query: 'special fixture', type, limit: 1, ...(type === 'audit_appeal' ? { attachment_status: true } : {}) };
