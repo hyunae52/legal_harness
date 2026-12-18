@@ -206,14 +206,13 @@ const publishedDescriptions: Record<ResearchTool, string> = {
 const { $schema: _cs, ...citationJsonSchema } = z.toJSONSchema(Citation, { io: 'input' }) as Record<string, unknown>;
 const { $schema: _ts, ...checkTargetJsonSchema } = z.toJSONSchema(CheckTarget, { io: 'input' }) as Record<string, unknown>;
 
-function stripV2ReviewFields(schema: Record<string, unknown>): Record<string, unknown> {
-  const copy = structuredClone(schema) as Record<string, any>;
-  delete copy.$defs;
-  if (copy.properties) {
-    for (const key of ['reasoning_contract_version', 'answer_blocks', 'finding_responses', 'correction_needed']) {
-      delete copy.properties[key];
+function stripV2ReviewFields(schema: Record<string, any>): Record<string, any> {
+  delete schema.$defs;
+  if (schema.properties) {
+    for (const key of ['reasoning_contract_version', 'answer_blocks', 'finding_responses']) {
+      delete schema.properties[key];
     }
-    const analysisProps = copy.properties.analysis?.items?.properties;
+    const analysisProps = schema.properties.analysis?.items?.properties;
     if (analysisProps) {
       for (const key of ['legal_tests', 'excluded_tests', 'authority_conflicts', 'strongest_opposition']) {
         delete analysisProps[key];
@@ -224,10 +223,7 @@ function stripV2ReviewFields(schema: Record<string, unknown>): Record<string, un
       }
     }
   }
-  if (Array.isArray(copy.required)) {
-    copy.required = copy.required.filter((k: string) => k !== 'correction_needed');
-  }
-  return copy;
+  return schema;
 }
 
 export function publishedResearchTools(reasoningV2Enabled: boolean, publicAccessEnabled = true): Tool[] {
@@ -248,11 +244,9 @@ export function publishedResearchTools(reasoningV2Enabled: boolean, publicAccess
         }
       }
       if (tool.name === 'review_legal_reasoning') {
+        delete rawSchema.properties?.correction_needed;
+        if (Array.isArray(rawSchema.required)) rawSchema.required = rawSchema.required.filter((k: string) => k !== 'correction_needed');
         if (!reasoningV2Enabled) rawSchema = stripV2ReviewFields(rawSchema);
-        else {
-          delete rawSchema.properties?.correction_needed;
-          if (Array.isArray(rawSchema.required)) rawSchema.required = rawSchema.required.filter((k: string) => k !== 'correction_needed');
-        }
       }
       // Keep v1 published schemas $ref-free so OpenAI/Codex/Qwen tool-schema sanitizers never drop Citation fields.
       const defs: Record<string, Record<string, unknown>> = reasoningV2Enabled

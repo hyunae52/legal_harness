@@ -11,6 +11,8 @@ import { buildStageGuide, globalInstructions } from '../dist/stageGuides.js';
 import { presentResearch } from '../dist/researchPresentation.js';
 import { LegalRetrievalClient, FOLDED_LAW_TOOLS, FOLDED_TAXLAW_TOOLS, taxLawTools } from '../dist/taxLawClient.js';
 import { attachmentTool } from '../dist/taxAttachment.js';
+import { ServiceError } from '../dist/contracts.js';
+import { failureCategory, usageFailureCode } from '../dist/usageFailures.js';
 
 test('CD-01: published research tools keep v1 Citation inline without $ref, strip regex noise, and hide v2 fields when OFF', () => {
   const v1Tools = publishedResearchTools(false);
@@ -154,11 +156,16 @@ test('CD-04: buildStageGuide injects only current branch guidance and profile ru
   const reqAssess = buildStageGuide({ tool: 'start_legal_research', nextAction: 'assess_requirements', evidenceCount: 0 });
   assert.equal(reqAssess.stage, 'requirements');
   assert.ok(reqAssess.rules.some(r => r.includes('requirement_assessments') && r.includes('basis:{kind:"source"')));
+  assert.ok(reqAssess.rules.some(r => r.includes('relation:"direct"')), 'requirements guide must specify direct relation only');
+  assert.equal(reqAssess.rules.some(r => r.includes('relation:"direct"|"analogy"')), false, 'requirements guide must not advertise server-rejected analogy/background relations');
   assert.ok(reqAssess.rules.some(r => r.includes('research_legal_sources')), 'must remind to fetch source before source-backed necessity assessment when evidenceCount=0');
 
   const retrieve = buildStageGuide({ tool: 'start_legal_research', nextAction: 'research_sources_and_review', retrievalAllowed: true, evidenceCount: 0 });
   assert.equal(retrieve.stage, 'retrieve');
   assert.ok(retrieve.rules.some(r => r.includes('run_required_legal_research')));
+
+  const gapRetrieve = buildStageGuide({ tool: 'research_legal_sources', nextAction: 'research_sources_and_review', retrievalAllowed: true, evidenceCount: 1, pendingSearches: 0, missingBodies: 0, sourceGaps: 1 });
+  assert.equal(gapRetrieve.stage, 'retrieve', 'sourceGaps > 0 must keep guide in retrieve stage rather than jumping prematurely to review');
 
   const reviewReady = buildStageGuide({ tool: 'run_required_legal_research', nextAction: 'research_sources_and_review', retrievalAllowed: false, evidenceCount: 2, reasoningV2Enabled: false });
   assert.equal(reviewReady.stage, 'review');
@@ -196,6 +203,23 @@ test('CD-05: presentResearch attaches next_step_guide and stays <= 30,000 bytes 
   const resolvedState = { ...state, requirements: [{ requirement_id: 'r0', missing: false, status: 'required', reason: '확인' }] };
   const resolvedPage = presentResearch('get_legal_research', { research_id: state.research_id, view: 'requirements', limit: 10 }, resolvedState);
   assert.equal(resolvedPage.next_step_guide, undefined, 'resolved requirements page must not emit noisy assess_requirements guide');
+
+  const providedOnlyState = { ...state, requirements: [{ requirement_id: 'r0', missing: false, status: 'unresolved', reason: '제공됨' }] };
+  const providedPage = presentResearch('get_legal_research', { research_id: state.research_id, view: 'requirements', limit: 10 }, providedOnlyState);
+  assert.equal(providedPage.next_step_guide, undefined, 'already-provided (missing:false) requirements must not trigger assess_requirements guide');
+
+  const staleRevState = {
+    ...state,
+    revision: 2,
+    interview: { next_action: 'research_sources_and_review', unresolved_count: 0, assessment_pending_count: 0 },
+    retrieval_progress: { state: 'source_gaps', pending_search_count: 0, source_gap_count: 1 },
+    recovery: { available_actions: ['retrieve', 'review'] },
+    evidence_index: [{ evidence_id: 'e-old', revision: 1, document_id: 'old-doc' }],
+    requirements: [],
+    review_worklist: [],
+  };
+  const staleOut = presentResearch('research_legal_sources', {}, staleRevState);
+  assert.equal(staleOut.next_step_guide?.stage, 'retrieve', 'stale prior-revision evidence and source_gap_count must keep stage in retrieve');
 });
 
 function retrievalFixture({ lawFailsDiscover = false } = {}) {
@@ -208,8 +232,8 @@ function retrievalFixture({ lawFailsDiscover = false } = {}) {
     { name: 'get_decision_text', description: '판례·결정례 본문', inputSchema: { type: 'object', properties: { id: { type: 'string' }, domain: { type: 'string' } } } },
     { name: 'get_annexes', description: '별표·서식 조회', inputSchema: { type: 'object', properties: { mst: { type: 'string' } } } },
     { name: 'ordinance_radar', description: '자치법규 조례', inputSchema: { type: 'object' } },
-    { name: 'legal_research', description: '법령 리서치', inputSchema: { type: 'object' } },
-    { name: 'legal_analysis', description: '법령 분석', inputSchema: { type: 'object' } },
+    { name: 'legal_research', description: '법령 종합 리서치: 관세·헌재·노동위 조회, 개인정보위 결정, 특허 판례까지 검색합니다.', inputSchema: { type: 'object' } },
+    { name: 'legal_analysis', description: '법령 상세 분석: 헌재·판례·결정·조회 등 모든 법률 분석을 수행합니다.', inputSchema: { type: 'object' } },
     { name: 'discover_tools', description: '전문도구 검색', inputSchema: { type: 'object', properties: { intent: { type: 'string' } }, required: ['intent'] } },
     { name: 'execute_tool', description: '전문도구 실행', inputSchema: { type: 'object', properties: { tool_name: { type: 'string' }, params: { type: 'object' } }, required: ['tool_name', 'params'] } },
   ];
@@ -290,10 +314,22 @@ test('CD-07: execute_tool rejects malformed params (Review Focus #1) and discove
     ['양도소득세 신고서식', 'search_tax_forms'],
     ['기본통칙을', 'search_tax_guidance'],
     ['관세법 별표4', 'get_annexes'],
+    ['세액표', 'get_annexes'],
+    ['세법 집행기준', 'search_tax_guidance'],
+    ['법령 종합 리서치', 'legal_research'],
   ]) {
     const fallback = await client.callTool('discover_tools', { intent });
     const joined = fallback.result.content.map(c => c.text).join('\n');
     assert.ok(joined.includes(expectedTool), `discover_tools(${intent}) must match ${expectedTool}`);
+  }
+
+  // Unrelated queries must NOT false-match prose descriptions or mask upstream korean-law-mcp outages
+  for (const unrelated of ['노동위 조회', '개인정보위 결정', '특허 판례', '관세', '헌재']) {
+    await assert.rejects(
+      client.callTool('discover_tools', { intent: unrelated }),
+      /upstream discover offline/,
+      `discover_tools(${unrelated}) must not false-match folded tools or mask upstream outage`,
+    );
   }
 
   // Empty or whitespace intent must reject with 400 INVALID_INPUT (never mask as upstream outage)
@@ -350,6 +386,8 @@ test('CD-08: MCP handshake stays <= 40,000 chars, removes correction PR & MCP va
   const failRes = await fetch(base + '/api/failures', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
   assert.equal(failRes.status, 403);
   assert.equal((await failRes.json()).code, 'AUTH_REQUIRED');
+  assert.equal(usageFailureCode(new ServiceError(403, 'AUTH_REQUIRED'), true), 'AUTH_REQUIRED');
+  assert.equal(failureCategory('AUTH_REQUIRED'), 'access');
   const health = await (await fetch(base + '/health')).json();
   assert.equal('correction_pr' in health, false);
 

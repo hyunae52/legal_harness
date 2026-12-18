@@ -22,11 +22,7 @@ function stripNoise(value: unknown): unknown {
   const out: JsonObj = {};
   for (const [key, child] of Object.entries(value)) {
     if (key === 'properties' && isObj(child)) {
-      const props: JsonObj = {};
-      for (const [propName, propSchema] of Object.entries(child)) {
-        props[propName] = stripNoise(propSchema);
-      }
-      out.properties = props;
+      out.properties = Object.fromEntries(Object.entries(child).map(([k, v]) => [k, stripNoise(v)]));
       continue;
     }
     if (STRIP_KEYS.has(key)) continue;

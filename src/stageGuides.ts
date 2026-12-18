@@ -11,6 +11,7 @@ export interface StageGuideContext {
   retrievalAllowed?: boolean;
   pendingSearches?: number;
   missingBodies?: number;
+  sourceGaps?: number;
   evidenceCount?: number;
   hasMore?: boolean;
   firstSession?: boolean;
@@ -66,7 +67,7 @@ export function buildStageGuide(ctx: StageGuideContext): StageGuide | undefined 
       reqRules.push('아직 원문이 없으므로 먼저 research_legal_sources(get_law_text)로 관련 조문 원문을 확보한 뒤 요건 필요성을 평가하세요.');
     }
     reqRules.push(
-      '미평가 요건(unresolved)은 plan 없이 update_legal_research({research_id,expected_revision,expected_state_version,requirement_assessments:[{requirement_id,status:"required"|"not_required_for_question"|"unresolved",reason,basis:{kind:"source",version:"원문document_version",citation:{evidence_id,passage_id,quote,relation:"direct"|"analogy"|"background",reason}},scope_issue_id?}]})로 제출하세요. status가 required/not_required_for_question이면 basis가 필수입니다.',
+      '미평가 요건(unresolved)은 plan 없이 update_legal_research({research_id,expected_revision,expected_state_version,requirement_assessments:[{requirement_id,status:"required"|"not_required_for_question"|"unresolved",reason,basis:{kind:"source",version:"원문document_version",citation:{evidence_id,passage_id,quote,relation:"direct",reason}},scope_issue_id?}]})로 제출하세요. status가 required/not_required_for_question이면 basis(relation:"direct")가 필수입니다.',
       '원문에 근거 없는 막연한 요건은 사용자 질문이나 유보 조건으로 남기지 마세요.',
       ...addons,
     );
@@ -74,7 +75,7 @@ export function buildStageGuide(ctx: StageGuideContext): StageGuide | undefined 
   }
 
   const needsRetrieval = Boolean(
-    ctx.retrievalAllowed && ((ctx.evidenceCount ?? 0) === 0 || (ctx.pendingSearches ?? 0) > 0 || (ctx.missingBodies ?? 0) > 0),
+    ctx.retrievalAllowed && ((ctx.evidenceCount ?? 0) === 0 || (ctx.pendingSearches ?? 0) > 0 || (ctx.missingBodies ?? 0) > 0 || (ctx.sourceGaps ?? 0) > 0),
   );
   if (needsRetrieval) {
     return {

@@ -58,10 +58,12 @@ export function presentResearch(
       items.push(item);
     }
     const end = start + items.length, hasMore = end < all.length;
+    const currentEvidenceCount = lists.evidence_index.filter((e: RecordValue) => e.revision === undefined || e.revision === state.revision).length;
     const hasPendingRequirements = input.view === 'requirements'
-      && ((state.interview?.assessment_pending_count ?? 0) > 0 || lists.requirements.some((r: RecordValue) => r.status === 'unresolved'));
+      && ((state.interview?.assessment_pending_count ?? 0) > 0
+        || lists.requirements.some((r: RecordValue) => r.status === 'unresolved' && r.missing !== false));
     const pageGuide = hasPendingRequirements
-      ? buildStageGuide({ tool: name, nextAction: 'assess_requirements', hasMore, evidenceCount: lists.evidence_index.length })
+      ? buildStageGuide({ tool: name, nextAction: 'assess_requirements', hasMore, evidenceCount: currentEvidenceCount })
       : hasMore ? buildStageGuide({ tool: name, hasMore: true }) : undefined;
     return { ...head, response_mode: 'page', collection: input.view, items,
       ...(pageGuide ? { next_step_guide: pageGuide } : {}),
@@ -89,6 +91,7 @@ export function presentResearch(
   const hasDeferredNotice = (state.plan?.scope_review?.tracks ?? []).some(
     (t: RecordValue) => t.relation === 'independent_notice' && t.lifecycle === 'deferred' && t.issue_id === null,
   );
+  const currentEvidenceCount = lists.evidence_index.filter((e: RecordValue) => e.revision === undefined || e.revision === state.revision).length;
   const guide = buildStageGuide({
     tool: name,
     nextAction: interview.next_action,
@@ -96,7 +99,8 @@ export function presentResearch(
     retrievalAllowed: available.includes('retrieve'),
     pendingSearches: progress.pending_search_count ?? 0,
     missingBodies: progress.missing_body_candidate_ids?.length ?? 0,
-    evidenceCount: lists.evidence_index.length,
+    sourceGaps: progress.source_gap_count ?? 0,
+    evidenceCount: currentEvidenceCount,
     firstSession: opts.firstSession,
     hasDeferredNotice,
     reasoningV2Enabled: opts.reasoningV2Enabled,

@@ -116,24 +116,24 @@ export class TaxLawClient {
   close() { return this.client.close(); }
 }
 
-export const FOLDED_LAW_TOOLS: ReadonlySet<string> = new Set([
-  'legal_analysis', 'legal_research', 'get_annexes', 'ordinance_radar',
-]);
-export const FOLDED_TAXLAW_TOOLS: ReadonlySet<string> = new Set([
-  'search_tax_guidance', 'get_tax_guidance', 'search_tax_forms', 'search_taxlaw', 'tax_research',
-]);
-
-const FOLDED_KEYWORDS: Record<string, string[]> = {
-  get_annexes: ['별표', '서식', '첨부', 'annex', 'table', 'form'],
-  ordinance_radar: ['조례', '자치법규', '지자체', 'ordinance'],
-  legal_research: ['법령', '리서치', '종합', 'research'],
-  legal_analysis: ['법령', '분석', 'analysis'],
-  search_tax_guidance: ['집행기준', '기본통칙', '훈령', '고시', '가이드', 'guidance'],
-  get_tax_guidance: ['집행기준', '기본통칙', '본문', '원문', 'guidance'],
-  search_tax_forms: ['서식', '신고서', '양식', 'form', '별지'],
-  search_taxlaw: ['국세', '통합검색', '세법', 'taxlaw'],
-  tax_research: ['세법', '리서치', '종합', 'tax_research'],
+const FOLDED_TOOL_SPECS: Record<string, { provider: 'law' | 'taxlaw'; keywords: string[] }> = {
+  get_annexes: { provider: 'law', keywords: ['별표', '서식', '별지', '세액표', '첨부표', 'annex', 'table', 'form'] },
+  ordinance_radar: { provider: 'law', keywords: ['조례', '자치법규', '지자체', '지방자치', 'ordinance'] },
+  legal_research: { provider: 'law', keywords: ['법령리서치', '종합리서치', '법령종합', '리서치', 'legal_research'] },
+  legal_analysis: { provider: 'law', keywords: ['법령분석', '조문분석', '비교분석', 'legal_analysis'] },
+  search_tax_guidance: { provider: 'taxlaw', keywords: ['집행기준', '기본통칙', '통칙', '훈령', '고시', '세법가이드', 'guidance'] },
+  get_tax_guidance: { provider: 'taxlaw', keywords: ['집행기준', '기본통칙', '통칙', '훈령', '고시', 'guidance'] },
+  search_tax_forms: { provider: 'taxlaw', keywords: ['서식', '신고서', '양식', '별지', '세법서식', 'form'] },
+  search_taxlaw: { provider: 'taxlaw', keywords: ['국세통합', '통합검색', '세법검색', '세법통합', 'taxlaw'] },
+  tax_research: { provider: 'taxlaw', keywords: ['세법리서치', '세법종합', '국세리서치', 'tax_research'] },
 };
+
+export const FOLDED_LAW_TOOLS: ReadonlySet<string> = new Set(
+  Object.entries(FOLDED_TOOL_SPECS).filter(([, s]) => s.provider === 'law').map(([name]) => name),
+);
+export const FOLDED_TAXLAW_TOOLS: ReadonlySet<string> = new Set(
+  Object.entries(FOLDED_TOOL_SPECS).filter(([, s]) => s.provider === 'taxlaw').map(([name]) => name),
+);
 
 const DISCOVER_DESCRIPTION =
   '접힌 법령·세법 도구(별표 get_annexes, 조례 ordinance_radar, 세법 서식 search_tax_forms, 집행기준, 통합검색)와 법제처 전문도구 80+개를 의도(intent)로 검색합니다.';
@@ -212,15 +212,17 @@ export class LegalRetrievalClient {
         try { await this.listTools(); } catch { /* Law provider may be offline; still match folded taxlaw tools. */ }
       }
       const foldedCandidates: Tool[] = [
-        ...[...this.foldedLawDefs.values()],
+        ...this.foldedLawDefs.values(),
         ...(this.taxlaw ? taxLawTools.filter(t => FOLDED_TAXLAW_TOOLS.has(t.name)) : []),
       ];
-      const tokens = intent.split(/\s+/).filter(Boolean);
+      const tokens = intent.split(/\s+/).filter(tok => tok.length >= 2);
+      const compactIntent = intent.replace(/\s+/g, '');
       const localMatches = foldedCandidates
         .filter(t => {
-          const keywords = FOLDED_KEYWORDS[t.name] ?? [];
-          const haystack = [t.name, t.description ?? '', ...keywords].join(' ').toLowerCase();
-          return tokens.some(tok => haystack.includes(tok)) || keywords.some(kw => intent.includes(kw.toLowerCase()));
+          const keywords = FOLDED_TOOL_SPECS[t.name]?.keywords ?? [];
+          const nameLower = t.name.toLowerCase();
+          return tokens.some(tok => nameLower.includes(tok) || keywords.some(kw => kw.toLowerCase().includes(tok)))
+            || keywords.some(kw => compactIntent.includes(kw.toLowerCase()));
         })
         .map(t => ({ name: t.name, description: t.description ?? '', inputSchema: t.inputSchema }));
       try {
