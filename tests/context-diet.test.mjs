@@ -22,10 +22,15 @@ test('CD-01: published research tools keep v1 Citation inline without $ref, stri
   const review = v1Tools.find(t => t.name === 'review_legal_reasoning');
   assert.ok(review);
   const raw = JSON.stringify(review);
-  assert.ok(raw.length <= 8_500, `v1 review_legal_reasoning expected <= 8500 chars, got ${raw.length}`);
-  assert.equal(JSON.stringify(v1Tools).includes('"$ref"'), false, 'v1 published schemas must avoid $ref for cross-client (Codex/OpenAI/Qwen) parser compatibility');
+  const allV1Raw = JSON.stringify(v1Tools);
+  assert.ok(raw.length <= 8_800, `v1 review_legal_reasoning expected <= 8800 chars, got ${raw.length}`);
+  assert.equal(allV1Raw.includes('"$ref"'), false, 'v1 published schemas must avoid $ref for cross-client (Codex/OpenAI/Qwen) parser compatibility');
+  assert.equal(allV1Raw.includes('"oneOf"'), false, 'v1 published schemas must normalize oneOf to anyOf so OpenAI/Codex does not drop basis/answer');
   assert.equal(raw.includes('bridge_reason'), true, 'Citation properties must be inline and visible');
-  assert.equal(raw.includes('"pattern"'), false, 'published schema must omit verbose regex patterns');
+  assert.equal(allV1Raw.includes('[0-9a-fA-F]{8}'), false, 'published schema must omit verbose UUID regex patterns');
+  assert.equal(allV1Raw.includes('^[a-zA-Z]'), true, 'published schema must keep short ASCII ID patterns so models do not send Korean slugs');
+  const runReq = v1Tools.find(t => t.name === 'run_required_legal_research');
+  assert.equal(runReq.inputSchema.properties.max_steps.maximum, 4, 'published schema must preserve integer bounds like max_steps <= 4');
   assert.equal(raw.includes('"maxLength"'), false, 'published schema must omit maxLength noise');
   assert.equal(raw.includes('answer_blocks'), false, 'v2 fields must be omitted when reasoningV2Enabled=false');
   assert.equal(raw.includes('legal_tests'), false, 'v2 legal_tests must be omitted when reasoningV2Enabled=false');
@@ -38,7 +43,7 @@ test('CD-01: published research tools keep v1 Citation inline without $ref, stri
   assert.ok(JSON.stringify(reviewV2).length <= 18_000, `v2 review_legal_reasoning expected <= 18000 chars, got ${JSON.stringify(reviewV2).length}`);
 
   const totalV1 = JSON.stringify(v1Tools).length;
-  assert.ok(totalV1 <= 22_000, `8 v1 research tools expected <= 22000 chars, got ${totalV1}`);
+  assert.ok(totalV1 <= 23_000, `8 v1 research tools expected <= 23000 chars, got ${totalV1}`);
 });
 
 test('CD-02: server-side Zod stays strict for v2 fields, bad UUIDs, and unknown keys despite compact published schema', () => {
@@ -134,6 +139,10 @@ test('CD-05: presentResearch attaches next_step_guide and stays <= 30,000 bytes 
   assert.equal(out.next_step_guide.stage, 'interview');
   assert.ok(out.next_step_guide.profile_note?.includes('housing_timeline'));
   assert.ok(Buffer.byteLength(JSON.stringify(out), 'utf8') <= 30_000);
+
+  const reqPage = presentResearch('get_legal_research', { research_id: state.research_id, view: 'requirements', limit: 10 }, state);
+  assert.equal(reqPage.next_step_guide?.stage, 'requirements');
+  assert.ok(reqPage.next_step_guide?.rules.some(r => r.includes('basis:{kind:"source"')));
 });
 
 function retrievalFixture({ lawFailsDiscover = false } = {}) {

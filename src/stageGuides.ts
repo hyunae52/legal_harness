@@ -43,7 +43,7 @@ export function buildStageGuide(ctx: StageGuideContext): StageGuide | undefined 
     addons.push('보류된 independent_notice를 기존 쟁점에 연결하려면 전체 plan 대신 update_legal_research의 scope_promotions만 제출하세요.');
   }
 
-  if (ctx.hasMore && ctx.tool === 'get_legal_research') {
+  if (ctx.hasMore && ctx.tool === 'get_legal_research' && !ctx.nextAction) {
     return { stage: 'page', rules: addons };
   }
 

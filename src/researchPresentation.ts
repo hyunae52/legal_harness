@@ -58,7 +58,9 @@ export function presentResearch(
       items.push(item);
     }
     const end = start + items.length, hasMore = end < all.length;
-    const pageGuide = hasMore ? buildStageGuide({ tool: name, hasMore: true }) : undefined;
+    const pageGuide = input.view === 'requirements'
+      ? buildStageGuide({ tool: name, nextAction: 'assess_requirements', hasMore, evidenceCount: lists.evidence_index.length })
+      : hasMore ? buildStageGuide({ tool: name, hasMore: true }) : undefined;
     return { ...head, response_mode: 'page', collection: input.view, items,
       ...(pageGuide ? { next_step_guide: pageGuide } : {}),
       page: { total: all.length, offset: start, has_more: hasMore, next_cursor: hasMore ? { research_id: state.research_id,

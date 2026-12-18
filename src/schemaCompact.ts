@@ -1,10 +1,10 @@
 type JsonObj = Record<string, unknown>;
 
 const STRIP_KEYS = new Set([
-  'pattern', 'maxLength', 'maxItems',
-  'minimum', 'maximum', 'exclusiveMinimum', 'exclusiveMaximum',
-  '$id',
+  'maxLength', 'maxItems', '$id',
 ]);
+
+const MAX_KEPT_PATTERN_LENGTH = 40;
 
 function isObj(value: unknown): value is JsonObj {
   return Boolean(value && typeof value === 'object' && !Array.isArray(value));
@@ -22,7 +22,11 @@ function stripNoise(value: unknown): unknown {
   const out: JsonObj = {};
   for (const [key, child] of Object.entries(value)) {
     if (STRIP_KEYS.has(key)) continue;
-    out[key] = stripNoise(child);
+    // Drop verbose Zod UUID regexes (format:"uuid" suffices) while keeping short ID slug patterns.
+    if (key === 'pattern' && typeof child === 'string' && child.length > MAX_KEPT_PATTERN_LENGTH) continue;
+    // Normalize oneOf -> anyOf so OpenAI/Codex/Gemini MCP schema converters do not drop union properties (e.g. basis, answer).
+    const targetKey = key === 'oneOf' ? 'anyOf' : key;
+    out[targetKey] = stripNoise(child);
   }
   return out;
 }
