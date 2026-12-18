@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { adaptResearchEvidence } from '../dist/researchEvidence.js';
 import { inspectResearch } from '../dist/researchReview.js';
-import { researchSchemas, researchTools } from '../dist/researchContracts.js';
+import { publishedResearchTools, researchSchemas } from '../dist/researchContracts.js';
+import { buildStageGuide } from '../dist/stageGuides.js';
 
 import { genericSearchAttempts } from './fixtures/generic-searches.mjs';
 
@@ -110,11 +111,13 @@ test('AP-05: real provider colon sections and exact HTML text remain usable with
   const partial = adaptResearchEvidence('get_decision_text', { domain: 'precedent', id: '1', full: false }, { result: { content: [{ type: 'text', text }] } });
   assert.equal(partial.body_scope, 'partial');
 });
-test('AP-06: MCP contract teaches applicability, subsequent rulings and explicit uncertainty', () => {
-  const t = researchTools.find(t => t.name === 'review_legal_reasoning');
+test('AP-06: live MCP contract teaches applicability, subsequent rulings and transitional provisions', () => {
+  const t = publishedResearchTools(false).find(t => t.name === 'review_legal_reasoning');
   assert.ok(t.inputSchema.properties.analysis.items.properties.legal_basis);
-  assert.match(t.description, /사건 이후/);
-  assert.match(t.description, /경과조치/);
+  const retrieveGuide = buildStageGuide({ tool: 'start_legal_research', nextAction: 'research_sources_and_review', retrievalAllowed: true, evidenceCount: 0 });
+  const reviewGuide = buildStageGuide({ tool: 'run_required_legal_research', nextAction: 'research_sources_and_review', retrievalAllowed: false, evidenceCount: 2 });
+  assert.match(retrieveGuide.rules.join('\n'), /사건 이후/);
+  assert.match(reviewGuide.rules.join('\n'), /경과조치/);
 });
 
 for (const location of ['temporal', 'counter_resolution', 'subsequent']) test('AP-07: ancillary ' + location + ' authorities need applicability review', () => {

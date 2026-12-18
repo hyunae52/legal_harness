@@ -25,6 +25,7 @@ import { PublicAccess, actorBudgetKey, assertNoPublicSession } from './publicAcc
 import { inputDiagnostics, ToolInputError } from './inputDiagnostics.js';
 import { reasoningPolicy } from './reasoningContracts.js';
 import { globalInstructions } from './stageGuides.js';
+import { FOLDED_LAW_TOOLS, FOLDED_TAXLAW_TOOLS } from './taxLawClient.js';
 import { meterSourceClient, type UsageRecorder } from './usage.js';
 import { WorkAdmission, type WorkQueueOptions } from './workAdmission.js';
 
@@ -239,7 +240,7 @@ export function createApp(options: Options) {
     'validate_tax_draft', 'validate_legal_draft',
     'prepare_correction_pr', 'create_correction_pr', 'get_correction_pr', 'find_legal_corrections',
   ]);
-  options.usage?.registerTools(custom.map(tool => tool.name));
+  options.usage?.registerTools([...custom.map(tool => tool.name), ...FOLDED_LAW_TOOLS, ...FOLDED_TAXLAW_TOOLS]);
   function mcpServer(actor: Actor, guard: RequestGuard = operation => operation()) {
     const mcpWork = <T>(operation: () => Promise<T>, mayWait = false, signal?: AbortSignal) =>
       guard(() => work(() => guard(operation), mayWait, signal));

@@ -1,3 +1,5 @@
+import { stableJson } from './contracts.js';
+
 type JsonObj = Record<string, unknown>;
 
 const STRIP_KEYS = new Set([
@@ -8,12 +10,6 @@ const MAX_KEPT_PATTERN_LENGTH = 40;
 
 function isObj(value: unknown): value is JsonObj {
   return Boolean(value && typeof value === 'object' && !Array.isArray(value));
-}
-
-function stableStringify(value: unknown): string {
-  if (Array.isArray(value)) return '[' + value.map(stableStringify).join(',') + ']';
-  if (!isObj(value)) return JSON.stringify(value);
-  return '{' + Object.keys(value).sort().map(k => JSON.stringify(k) + ':' + stableStringify(value[k])).join(',') + '}';
 }
 
 function stripNoise(value: unknown): unknown {
@@ -41,7 +37,7 @@ function countMatches(value: unknown, signatures: Map<string, string>, counts: M
     return;
   }
   if (!isObj(value)) return;
-  const hit = signatures.get(stableStringify(value));
+  const hit = signatures.get(stableJson(value));
   if (hit) {
     counts.set(hit, (counts.get(hit) ?? 0) + 1);
     return;
@@ -52,7 +48,7 @@ function countMatches(value: unknown, signatures: Map<string, string>, counts: M
 function replaceMatches(value: unknown, signatures: Map<string, string>, eligible: Set<string>, used: Set<string>): unknown {
   if (Array.isArray(value)) return value.map(item => replaceMatches(item, signatures, eligible, used));
   if (!isObj(value)) return value;
-  const hit = signatures.get(stableStringify(value));
+  const hit = signatures.get(stableJson(value));
   if (hit && eligible.has(hit)) {
     used.add(hit);
     return { $ref: '#/$defs/' + hit };
@@ -79,7 +75,7 @@ export function compactPublishedSchema(
   for (const [name, rawDef] of Object.entries(defs)) {
     const cleanDef = stripNoise(rawDef) as JsonObj;
     cleanedDefs[name] = cleanDef;
-    signatures.set(stableStringify(cleanDef), name);
+    signatures.set(stableJson(cleanDef), name);
   }
 
   const counts = new Map<string, number>();

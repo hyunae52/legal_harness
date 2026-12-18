@@ -116,16 +116,17 @@ export class TaxLawClient {
   close() { return this.client.close(); }
 }
 
+const ASCII_WORD = /^[a-z0-9_]+$/;
 const FOLDED_TOOL_SPECS: Record<string, { provider: 'law' | 'taxlaw'; keywords: string[] }> = {
-  get_annexes: { provider: 'law', keywords: ['별표', '서식', '별지', '세액표', '첨부표', 'annex', 'table', 'form'] },
-  ordinance_radar: { provider: 'law', keywords: ['조례', '자치법규', '지자체', '지방자치', 'ordinance'] },
-  legal_research: { provider: 'law', keywords: ['법령리서치', '종합리서치', '법령종합', '리서치', 'legal_research'] },
-  legal_analysis: { provider: 'law', keywords: ['법령분석', '조문분석', '비교분석', 'legal_analysis'] },
-  search_tax_guidance: { provider: 'taxlaw', keywords: ['집행기준', '기본통칙', '통칙', '훈령', '고시', '세법가이드', 'guidance'] },
-  get_tax_guidance: { provider: 'taxlaw', keywords: ['집행기준', '기본통칙', '통칙', '훈령', '고시', 'guidance'] },
-  search_tax_forms: { provider: 'taxlaw', keywords: ['서식', '신고서', '양식', '별지', '세법서식', 'form'] },
-  search_taxlaw: { provider: 'taxlaw', keywords: ['국세통합', '통합검색', '세법검색', '세법통합', 'taxlaw'] },
-  tax_research: { provider: 'taxlaw', keywords: ['세법리서치', '세법종합', '국세리서치', 'tax_research'] },
+  get_annexes: { provider: 'law', keywords: ['별표', '서식', '별지', '세액표', '첨부표', '양식', '신고서', 'annex', 'annexes', 'table', 'tables', 'form', 'forms'] },
+  ordinance_radar: { provider: 'law', keywords: ['조례', '자치법규', '지방자치', 'ordinance', 'ordinances'] },
+  legal_research: { provider: 'law', keywords: ['법령리서치', '종합리서치', '법령종합'] },
+  legal_analysis: { provider: 'law', keywords: ['법령분석', '조문분석', '비교분석'] },
+  search_tax_guidance: { provider: 'taxlaw', keywords: ['집행기준', '기본통칙', '통칙', '세법가이드', '세법고시', '국세고시', '세법훈령', '국세훈령', 'guidance'] },
+  get_tax_guidance: { provider: 'taxlaw', keywords: ['집행기준', '기본통칙', '통칙', '세법가이드', '세법고시', '국세고시', '세법훈령', '국세훈령', 'guidance'] },
+  search_tax_forms: { provider: 'taxlaw', keywords: ['서식', '신고서', '양식', '별지', '세법서식', 'form', 'forms'] },
+  search_taxlaw: { provider: 'taxlaw', keywords: ['국세통합', '세법통합', '세법검색', '국세통합검색', '세법통합검색', 'taxlaw'] },
+  tax_research: { provider: 'taxlaw', keywords: ['세법리서치', '세법종합', '국세리서치'] },
 };
 
 export const FOLDED_LAW_TOOLS: ReadonlySet<string> = new Set(
@@ -135,13 +136,18 @@ export const FOLDED_TAXLAW_TOOLS: ReadonlySet<string> = new Set(
   Object.entries(FOLDED_TOOL_SPECS).filter(([, s]) => s.provider === 'taxlaw').map(([name]) => name),
 );
 
-const DISCOVER_DESCRIPTION =
-  '접힌 법령·세법 도구(별표 get_annexes, 조례 ordinance_radar, 세법 서식 search_tax_forms, 집행기준, 통합검색)와 법제처 전문도구 80+개를 의도(intent)로 검색합니다.';
-const EXECUTE_DESCRIPTION =
-  'discover_tools로 찾은 접힌 법령·세법 도구 또는 법제처 전문도구를 tool_name과 params로 실행합니다.';
+const FOLDED_EXPOSED_LINE = new RegExp(`^(\\s*-\\s*)(${[...FOLDED_LAW_TOOLS].join('|')})(:\\s*)노출 도구[^\\n]*`, 'gm');
+const DIRECT_CALL_FOOTER = /(^|\n)([a-z0-9_,\s]+)는 그대로 호출하세요\.(\s*나머지는 execute_tool 경유입니다\.)?/g;
+
+const META_DESCRIPTIONS: Record<string, string> = {
+  discover_tools: '접힌 법령·세법 도구(별표 get_annexes, 조례 ordinance_radar, 세법 서식 search_tax_forms, 집행기준, 통합검색)와 법제처 전문도구 80+개를 의도(intent)로 검색합니다.',
+  execute_tool: 'discover_tools로 찾은 접힌 법령·세법 도구 또는 법제처 전문도구를 tool_name과 params로 실행합니다.',
+};
 
 const isPlainObject = (v: unknown): v is Record<string, unknown> =>
   Boolean(v && typeof v === 'object' && !Array.isArray(v));
+
+const toFoldedEntry = (t: Tool) => ({ name: t.name, description: t.description ?? '', inputSchema: t.inputSchema });
 
 export class LegalRetrievalClient {
   private readonly foldedLawDefs = new Map<string, Tool>();
@@ -160,13 +166,7 @@ export class LegalRetrievalClient {
         this.foldedLawDefs.set(tool.name, tool);
         continue;
       }
-      if (tool.name === 'discover_tools') {
-        visibleLaw.push({ ...tool, description: DISCOVER_DESCRIPTION });
-      } else if (tool.name === 'execute_tool') {
-        visibleLaw.push({ ...tool, description: EXECUTE_DESCRIPTION });
-      } else {
-        visibleLaw.push(tool);
-      }
+      visibleLaw.push(META_DESCRIPTIONS[tool.name] ? { ...tool, description: META_DESCRIPTIONS[tool.name] } : tool);
     }
     const visibleTax = this.taxlaw ? taxLawTools.filter(t => !FOLDED_TAXLAW_TOOLS.has(t.name)) : [];
     return { ...base, tools: [...visibleLaw, ...visibleTax, ...(this.attachments ? [attachmentTool] : [])] };
@@ -215,24 +215,56 @@ export class LegalRetrievalClient {
         ...this.foldedLawDefs.values(),
         ...(this.taxlaw ? taxLawTools.filter(t => FOLDED_TAXLAW_TOOLS.has(t.name)) : []),
       ];
-      const tokens = intent.split(/\s+/).filter(tok => tok.length >= 2);
+      const tokens = new Set(intent.split(/[\s,./()[\]·-]+/).filter(Boolean));
       const compactIntent = intent.replace(/\s+/g, '');
       const localMatches = foldedCandidates
         .filter(t => {
-          const keywords = FOLDED_TOOL_SPECS[t.name]?.keywords ?? [];
           const nameLower = t.name.toLowerCase();
-          return tokens.some(tok => nameLower.includes(tok) || keywords.some(kw => kw.toLowerCase().includes(tok)))
-            || keywords.some(kw => compactIntent.includes(kw.toLowerCase()));
+          if (tokens.has(nameLower)) return true;
+          const keywords = FOLDED_TOOL_SPECS[t.name]?.keywords ?? [];
+          return keywords.some(kw => {
+            const lower = kw.toLowerCase();
+            return ASCII_WORD.test(lower) ? tokens.has(lower) : compactIntent.includes(lower);
+          });
         })
-        .map(t => ({ name: t.name, description: t.description ?? '', inputSchema: t.inputSchema }));
+        .map(toFoldedEntry);
       try {
         const upstream = await this.law.callTool(name, args);
-        if (!localMatches.length) return upstream;
-        const localBlock = { type: 'text' as const, text: JSON.stringify({ folded_tools: localMatches }) };
-        return { ...upstream, result: { ...upstream.result, content: [localBlock, ...upstream.result.content] } };
+        const mentionedFolded = new Set<string>();
+        const rewrittenContent = upstream.result.content.map(block => {
+          if (block.type !== 'text' || typeof block.text !== 'string') return block;
+          let text = block.text.replace(FOLDED_EXPOSED_LINE, (_m, lead: string, toolName: string, sep: string) => {
+            mentionedFolded.add(toolName);
+            return `${lead}${toolName}${sep}접힌 도구 — execute_tool(tool_name="${toolName}", params={...})로 실행 (상단 folded_tools 스키마 참조)`;
+          });
+          text = text.replace(DIRECT_CALL_FOOTER, (match, lead: string, rawNames: string) => {
+            const names = rawNames.split(',').map(s => s.trim()).filter(Boolean);
+            const folded = names.filter(n => FOLDED_LAW_TOOLS.has(n));
+            if (!folded.length) return match;
+            for (const n of folded) mentionedFolded.add(n);
+            const direct = names.filter(n => !FOLDED_LAW_TOOLS.has(n));
+            return direct.length
+              ? `${lead}${direct.join(', ')}는 그대로 호출하세요. 나머지는 execute_tool 경유입니다.`
+              : `${lead}execute_tool로 실행하세요.`;
+          });
+          return text === block.text ? block : { ...block, text };
+        });
+        const merged = [...localMatches];
+        const seenNames = new Set(merged.map(m => m.name));
+        for (const toolName of mentionedFolded) {
+          if (seenNames.has(toolName)) continue;
+          const def = this.foldedLawDefs.get(toolName);
+          if (def) {
+            merged.push(toFoldedEntry(def));
+            seenNames.add(toolName);
+          }
+        }
+        if (!merged.length) return { ...upstream, result: { ...upstream.result, content: rewrittenContent } };
+        const localBlock = { type: 'text' as const, text: JSON.stringify({ call_via: 'execute_tool', folded_tools: merged }) };
+        return { ...upstream, result: { ...upstream.result, content: [localBlock, ...rewrittenContent] } };
       } catch (error) {
         if (localMatches.length && !(error instanceof LawMcpError && error.status === 400)) {
-          const payload = { folded_tools: localMatches, upstream_discover_unavailable: true };
+          const payload = { call_via: 'execute_tool', folded_tools: localMatches, upstream_discover_unavailable: true };
           return {
             kind: 'retrieval' as const, tool: name, server: { name: 'legal-harness', version: '2.5.0' },
             retrieved_at: new Date().toISOString(),

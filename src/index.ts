@@ -27,7 +27,7 @@ async function shutdown() {
     usage?.close();
     outcomes?.close();
   } catch {
-    // Keep ingress closed; do not interrupt an in-flight public PR publication.
+    // Keep ingress closed; do not interrupt in-flight work during drain timeout.
     // The operator must investigate a drain timeout instead of declaring readiness.
     console.error('Legal Harness drain did not complete; ingress remains closed.');
     closing = false;

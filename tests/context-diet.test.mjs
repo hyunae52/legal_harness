@@ -3,16 +3,22 @@ import test from 'node:test';
 import { createServer } from 'node:http';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { createApp } from '../dist/app.js';
 import { compactPublishedSchema } from '../dist/schemaCompact.js';
 import { publishedResearchTools, researchSchemas, researchTools } from '../dist/researchContracts.js';
 import { inputDiagnostics } from '../dist/inputDiagnostics.js';
 import { buildStageGuide, globalInstructions } from '../dist/stageGuides.js';
 import { presentResearch } from '../dist/researchPresentation.js';
+import { ResearchService } from '../dist/research.js';
+import { KoreanLawClient, koreanLawOptionsFromEnv } from '../dist/koreanLawClient.js';
 import { LegalRetrievalClient, FOLDED_LAW_TOOLS, FOLDED_TAXLAW_TOOLS, taxLawTools } from '../dist/taxLawClient.js';
 import { attachmentTool } from '../dist/taxAttachment.js';
 import { ServiceError } from '../dist/contracts.js';
 import { failureCategory, usageFailureCode } from '../dist/usageFailures.js';
+import { UsageStore, readUsage } from '../dist/usage.js';
 
 test('CD-01: published research tools keep v1 Citation inline without $ref, strip regex noise, and hide v2 fields when OFF', () => {
   const v1Tools = publishedResearchTools(false);
@@ -159,17 +165,37 @@ test('CD-04: buildStageGuide injects only current branch guidance and profile ru
   assert.ok(reqAssess.rules.some(r => r.includes('relation:"direct"')), 'requirements guide must specify direct relation only');
   assert.equal(reqAssess.rules.some(r => r.includes('relation:"direct"|"analogy"')), false, 'requirements guide must not advertise server-rejected analogy/background relations');
   assert.ok(reqAssess.rules.some(r => r.includes('research_legal_sources')), 'must remind to fetch source before source-backed necessity assessment when evidenceCount=0');
+  assert.equal(reqAssess.rules.some(r => r.includes('unmapped')), false, 'normal requirements guide must stay lean when no unmapped requirements exist');
+  assert.equal(reqAssess.rules.some(r => r.includes('reuse_legal_evidence')), false, 'normal requirements guide must omit reuse hint when priorRevisionEvidenceCount=0');
+
+  const reqUnmapped = buildStageGuide({
+    tool: 'update_legal_research',
+    nextAction: 'assess_requirements',
+    evidenceCount: 0,
+    priorRevisionEvidenceCount: 2,
+    hasUnmappedRequirements: true,
+  });
+  assert.ok(reqUnmapped.rules.some(r => r.includes('unmapped') && r.includes('not_required_for_question') && r.includes('scope_issue_id')));
+  assert.ok(reqUnmapped.rules.some(r => r.includes('reuse_legal_evidence')));
 
   const retrieve = buildStageGuide({ tool: 'start_legal_research', nextAction: 'research_sources_and_review', retrievalAllowed: true, evidenceCount: 0 });
   assert.equal(retrieve.stage, 'retrieve');
   assert.ok(retrieve.rules.some(r => r.includes('run_required_legal_research')));
+  assert.ok(retrieve.rules.some(r => r.includes('사건 이후')), 'retrieve guide must remind not to cap search dates at event date');
 
-  const gapRetrieve = buildStageGuide({ tool: 'research_legal_sources', nextAction: 'research_sources_and_review', retrievalAllowed: true, evidenceCount: 1, pendingSearches: 0, missingBodies: 0, sourceGaps: 1 });
-  assert.equal(gapRetrieve.stage, 'retrieve', 'sourceGaps > 0 must keep guide in retrieve stage rather than jumping prematurely to review');
+  const anchorRetrieve = buildStageGuide({ tool: 'research_legal_sources', nextAction: 'research_sources_and_review', retrievalAllowed: true, evidenceCount: 1, pendingSearches: 0, missingBodies: 0, anchorPending: true });
+  assert.equal(anchorRetrieve.stage, 'retrieve', 'ANCHOR_PENDING must keep guide in retrieve stage');
+
+  const nextStepRetrieve = buildStageGuide({ tool: 'run_required_legal_research', nextAction: 'research_sources_and_review', retrievalAllowed: true, evidenceCount: 1, pendingSearches: 0, missingBodies: 0, hasNextStep: true });
+  assert.equal(nextStepRetrieve.stage, 'retrieve', 'non-null retrieval_progress.next_step must keep guide in retrieve stage');
+
+  const permanentGapReview = buildStageGuide({ tool: 'run_required_legal_research', nextAction: 'research_sources_and_review', retrievalAllowed: true, evidenceCount: 1, pendingSearches: 0, missingBodies: 0, hasNextStep: false, anchorPending: false });
+  assert.equal(permanentGapReview.stage, 'review', 'permanent non-retrievable gaps (e.g. local tax adjudication unavailable) must transition to review rather than looping in retrieve');
 
   const reviewReady = buildStageGuide({ tool: 'run_required_legal_research', nextAction: 'research_sources_and_review', retrievalAllowed: false, evidenceCount: 2, reasoningV2Enabled: false });
   assert.equal(reviewReady.stage, 'review');
   assert.ok(reviewReady.rules.some(r => r.includes('review_legal_reasoning') && r.includes('draft_answer')));
+  assert.ok(reviewReady.rules.some(r => r.includes('경과조치')), 'review guide must remind about addendum/transitional provisions in temporal_application');
   assert.ok(reviewReady.rules.some(r => r.includes('relation') && r.includes('passage_id') && r.includes('quote')));
   assert.equal(reviewReady.rules.some(r => r.includes('prepare_reasoning_review')), false);
 
@@ -212,14 +238,103 @@ test('CD-05: presentResearch attaches next_step_guide and stays <= 30,000 bytes 
     ...state,
     revision: 2,
     interview: { next_action: 'research_sources_and_review', unresolved_count: 0, assessment_pending_count: 0 },
-    retrieval_progress: { state: 'source_gaps', pending_search_count: 0, source_gap_count: 1 },
+    retrieval_progress: { state: 'source_gaps', pending_search_count: 0, source_gap_count: 1, next_step: null },
+    coverage: { preparation_gaps: [{ issue_id: 'i1', code: 'ANCHOR_PENDING' }] },
     recovery: { available_actions: ['retrieve', 'review'] },
-    evidence_index: [{ evidence_id: 'e-old', revision: 1, document_id: 'old-doc' }],
+    evidence_index: [{ evidence_id: 'e-old', revision: 1, body_scope: 'body_returned', document_id: 'old-doc' }],
     requirements: [],
     review_worklist: [],
   };
   const staleOut = presentResearch('research_legal_sources', {}, staleRevState);
-  assert.equal(staleOut.next_step_guide?.stage, 'retrieve', 'stale prior-revision evidence and source_gap_count must keep stage in retrieve');
+  assert.equal(staleOut.next_step_guide?.stage, 'retrieve', 'stale prior-revision evidence and ANCHOR_PENDING must keep stage in retrieve');
+  assert.ok(staleOut.next_step_guide?.rules.some(r => r.includes('reuse_legal_evidence')), 'prior revision body evidence must trigger reuse_legal_evidence hint');
+
+  // Discovery-only evidence (e.g. TOC without body_returned) must NOT satisfy body-evidence requirement
+  const discoveryOnlyState = {
+    ...state,
+    interview: { next_action: 'assess_requirements', unresolved_count: 1, assessment_pending_count: 1 },
+    retrieval_progress: { state: 'source_gaps', pending_search_count: 0, source_gap_count: 1, next_step: null },
+    recovery: { available_actions: ['retrieve', 'review'] },
+    evidence_index: [{ evidence_id: 'e-toc', revision: 1, body_scope: 'discovery_only', document_id: 'toc-doc' }],
+    requirements: [{ requirement_id: 'r0', missing: true, status: 'unresolved', reason: '확인' }],
+    review_worklist: [],
+  };
+  const tocReqPage = presentResearch('get_legal_research', { research_id: state.research_id, view: 'requirements', limit: 10 }, discoveryOnlyState);
+  assert.equal(tocReqPage.next_step_guide?.stage, 'requirements');
+  assert.ok(tocReqPage.next_step_guide?.rules.some(r => r.includes('research_legal_sources')), 'discovery_only evidence must still remind to fetch full body before requirement assessment');
+
+  // Permanent non-retrievable gap (local tax adjudication unavailable) with real body and next_step:null MUST reach review stage
+  const localTaxGapState = {
+    ...state,
+    interview: { next_action: 'research_sources_and_review', unresolved_count: 0, assessment_pending_count: 0 },
+    retrieval_progress: { state: 'source_gaps', pending_search_count: 0, source_gap_count: 1, next_step: null },
+    coverage: { preparation_gaps: [{ issue_id: 'i1', code: 'RECIPE_UNAVAILABLE_LOCAL_ADJUDICATION' }] },
+    recovery: { available_actions: ['retrieve', 'review'] },
+    evidence_index: [{ evidence_id: 'e-body', revision: 1, body_scope: 'body_returned', document_id: 'local-tax-law' }],
+    requirements: [],
+    review_worklist: [],
+  };
+  const localTaxOut = presentResearch('run_required_legal_research', {}, localTaxGapState);
+  assert.equal(localTaxOut.next_step_guide?.stage, 'review', 'permanent local-tax gap with next_step:null must advance to review instead of looping in retrieve');
+});
+
+test('CD-05b: real ResearchService local-tax session transitions to stage:review despite permanent RECIPE_UNAVAILABLE_LOCAL_ADJUDICATION gap', async () => {
+  const localLawBody = '법령명: 지방세법\n시행일: 20260101\n제11조(부동산 취득의 세율)\n부동산을 유상거래로 취득하는 경우의 표준세율을 규정한다.';
+  const provider = {
+    callTool: async (name, args = {}) => {
+      if (name === 'get_law_text') {
+        return { server: { name: 'korean-law', version: '1' }, result: { isError: false, content: [{ type: 'text', text: localLawBody }] } };
+      }
+      if (name === 'search_local_tax_interpretations') {
+        const payload = { total: 0, page: args.page ?? 1, limit: args.limit ?? 10, items: [] };
+        return { server: { name: 'korean-taxlaw', version: '1' }, result: { isError: false, content: [{ type: 'text', text: JSON.stringify(payload) }], structuredContent: payload } };
+      }
+      if (name === 'search_law') {
+        return { server: { name: 'korean-law', version: '1' }, result: { isError: false, content: [{ type: 'text', text: '검색 결과 (총 0건)' }] } };
+      }
+      return { server: { name: 'korean-law', version: '1' }, result: { isError: false, content: [{ type: 'text', text: `판례 검색 결과 (총 0건, ${args.page ?? 1}페이지)` }] } };
+    },
+  };
+  const service = new ResearchService(provider);
+  const actor = { kind: 'api_key', id: 'local-tax-test' };
+  const started = await service.run('start_legal_research', actor, {
+    plan: {
+      query: '지방세법 제11조 취득세율 적용 여부',
+      issues: [{ id: 'acq', question: '취득세율 적용', required_fact_ids: ['tx'], required_date_roles: ['acquire'] }],
+      facts: [{ id: 'tx', description: '유상취득 여부', status: 'provided', value: '유상매매', source: '질문' }],
+      event_dates: [{ role: 'acquire', value: '2026-02-01', precision: 'day', basis: 'provided', source: '질문' }],
+    },
+  });
+  await service.run('research_legal_sources', actor, {
+    research_id: started.research_id,
+    expected_revision: started.revision,
+    tool: 'get_law_text',
+    arguments: { mst: '260001', jo: '001100' },
+    issue_ids: ['acq'],
+    purpose: 'support',
+  });
+  let state = await service.run('run_required_legal_research', actor, {
+    research_id: started.research_id,
+    expected_revision: started.revision,
+    request_id: '11111111-1111-4111-8111-111111111101',
+    max_steps: 4,
+  });
+  let rounds = 0;
+  while (state.retrieval_progress.next_step && rounds < 5) {
+    rounds += 1;
+    state = await service.run('run_required_legal_research', actor, {
+      research_id: started.research_id,
+      expected_revision: started.revision,
+      request_id: `11111111-1111-4111-8111-11111111110${rounds + 1}`,
+      max_steps: 4,
+    });
+  }
+  assert.equal(state.retrieval_progress.next_step, null, 'all retrievable local-tax obligations should finish');
+  assert.ok(state.coverage.preparation_gaps.some(g => g.code === 'RECIPE_UNAVAILABLE_LOCAL_ADJUDICATION'));
+  assert.ok(state.retrieval_progress.source_gap_count >= 1);
+  const presented = presentResearch('run_required_legal_research', {}, state);
+  assert.equal(presented.next_step_guide?.stage, 'review', 'real local-tax ResearchService must reach stage:review once retrievable steps finish');
+  service.close();
 });
 
 function retrievalFixture({ lawFailsDiscover = false } = {}) {
@@ -323,8 +438,25 @@ test('CD-07: execute_tool rejects malformed params (Review Focus #1) and discove
     assert.ok(joined.includes(expectedTool), `discover_tools(${intent}) must match ${expectedTool}`);
   }
 
-  // Unrelated queries must NOT false-match prose descriptions or mask upstream korean-law-mcp outages
-  for (const unrelated of ['노동위 조회', '개인정보위 결정', '특허 판례', '관세', '헌재']) {
+  // Unrelated queries must NOT false-match prose descriptions, reverse substrings, or mask upstream outages
+  for (const unrelated of [
+    '노동위 조회',
+    '노동위 판정 검색',
+    '특허 판례 검색',
+    '공정위 의결 검색',
+    '산재 인정 기준',
+    '근로기준법 조문',
+    '환경 법령',
+    '고용노동부 고시',
+    '특허 리서치',
+    '개인정보위 결정',
+    '특허 판례',
+    '관세',
+    '헌재',
+    'patent search',
+    'decisions in labor',
+    'personal information privacy',
+  ]) {
     await assert.rejects(
       client.callTool('discover_tools', { intent: unrelated }),
       /upstream discover offline/,
@@ -342,6 +474,62 @@ test('CD-07: execute_tool rejects malformed params (Review Focus #1) and discove
 
   // Upstream discover fails AND nothing local matches -> surfaces error
   await assert.rejects(client.callTool('discover_tools', { intent: 'zzz-no-local-match-999' }), /upstream discover offline/);
+});
+
+test('CD-07b: discover_tools reconciles upstream V3_EXPOSED folded law tools (injects schema + rewrites direct-call text)', async () => {
+  const fakeLawTools = [
+    { name: 'search_law', description: '법령 검색', inputSchema: { type: 'object', properties: { query: { type: 'string' } } } },
+    { name: 'get_annexes', description: '별표 조회', inputSchema: { type: 'object', properties: { lawName: { type: 'string' } }, required: ['lawName'] } },
+    { name: 'legal_analysis', description: '법령 정밀 분석', inputSchema: { type: 'object', properties: { mode: { type: 'string' } }, required: ['mode'] } },
+    { name: 'discover_tools', description: '도구 찾기', inputSchema: { type: 'object', properties: { intent: { type: 'string' } }, required: ['intent'] } },
+    { name: 'execute_tool', description: '도구 실행', inputSchema: { type: 'object', properties: { tool_name: { type: 'string' }, params: { type: 'object' } }, required: ['tool_name', 'params'] } },
+  ];
+  const law = {
+    releaseVersion: '4.15.55',
+    listTools: async () => ({ server: { name: 'korean-law', version: '4.15.55' }, tools: fakeLawTools }),
+    callTool: async (_name, args) => {
+      if (args.intent === '신구조문대비표') {
+        return {
+          server: { name: 'korean-law', version: '4.15.55' },
+          result: {
+            isError: false,
+            content: [{
+              type: 'text',
+              text: '"신구조문대비표" 관련 도구:\n\n[개정입안]\n  - legal_analysis: 노출 도구 — 직접 호출 (설명은 도구 목록 참조)\n  - amendment_table: 신구조문대비표 생성\n\nlegal_analysis는 그대로 호출하세요. 나머지는 execute_tool 경유입니다.',
+            }],
+          },
+        };
+      }
+      return {
+        server: { name: 'korean-law', version: '4.15.55' },
+        result: {
+          isError: false,
+          content: [{
+            type: 'text',
+            text: '"혼합" 관련 도구:\n\n[혼합]\n  - search_law: 노출 도구 — 직접 호출 (설명은 도구 목록 참조)\n  - legal_analysis: 노출 도구 — 직접 호출 (설명은 도구 목록 참조)\n\nsearch_law, legal_analysis는 그대로 호출하세요.',
+          }],
+        },
+      };
+    },
+    close: async () => {},
+  };
+  const client = new LegalRetrievalClient(law);
+
+  // Even without prior listTools() call, discover_tools must populate foldedLawDefs and reconcile V3_EXPOSED alias categories
+  const revTable = await client.callTool('discover_tools', { intent: '신구조문대비표' });
+  const localBlock = JSON.parse(revTable.result.content[0].text);
+  assert.equal(localBlock.call_via, 'execute_tool');
+  assert.ok(localBlock.folded_tools.some(t => t.name === 'legal_analysis' && t.inputSchema?.properties?.mode));
+  const upstreamText = revTable.result.content[1].text;
+  assert.equal(upstreamText.includes('노출 도구 — 직접 호출'), false, 'folded legal_analysis must not be labeled directly exposed');
+  assert.equal(upstreamText.includes('legal_analysis는 그대로 호출하세요'), false, 'folded legal_analysis must not tell clients to call it directly');
+  assert.ok(upstreamText.includes('execute_tool로 실행하세요.'), 'footer must route folded-only results via execute_tool');
+
+  // Mixed real-exposed (search_law) + folded (legal_analysis) preserves direct-call hint for search_law only
+  const mixed = await client.callTool('discover_tools', { intent: '혼합' });
+  const mixedUpstream = mixed.result.content[1].text;
+  assert.ok(mixedUpstream.includes('- search_law: 노출 도구 — 직접 호출'), 'actually exposed search_law line must remain intact');
+  assert.ok(mixedUpstream.includes('search_law는 그대로 호출하세요. 나머지는 execute_tool 경유입니다.'), 'footer must keep search_law direct and move legal_analysis to execute_tool');
 });
 
 test('CD-08: MCP handshake stays <= 40,000 chars, removes correction PR & MCP validate_*, and keeps REST /api/validate working (Review Focus #5)', async t => {
@@ -396,4 +584,88 @@ test('CD-08: MCP handshake stays <= 40,000 chars, removes correction PR & MCP va
   assert.equal(valRes.status, 200);
   const anRes = await fetch(base + '/api/analyze', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ query: '소득세법', tool: 'search_law' }) });
   assert.equal(anRes.status, 200);
+
+  // UsageStore pre-registers folded 9 tools so first-call failures never bucket under _unknown
+  const dir = mkdtempSync(join(tmpdir(), 'legal-harness-usage-'));
+  const usagePath = join(dir, 'usage.sqlite');
+  const usage = new UsageStore(usagePath);
+  const failingLaw = {
+    releaseVersion: '4.15.55',
+    listTools: async () => ({ server: { name: 'korean-law', version: '4.15.55' }, tools: [] }),
+    callTool: async () => { throw new ServiceError(503, 'UPSTREAM_DOWN'); },
+    close: async () => {},
+  };
+  const meteredApp = createApp({ law: failingLaw, usage, env: { TAXLAB_PUBLIC_ACCESS: '1', TAXLAB_PUBLIC_SESSION_SECRET: 'usage-folded-fixture-0123456789abcdef' } });
+  const meteredSrv = createServer(meteredApp.app);
+  await new Promise(r => meteredSrv.listen(0, '127.0.0.1', r));
+  try {
+    const failedAnalyze = await fetch(`http://127.0.0.1:${meteredSrv.address().port}/api/analyze`, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ query: '테스트', tool: 'legal_research' }),
+    });
+    assert.equal(failedAnalyze.status, 503);
+    const report = readUsage(usagePath, 1);
+    const sourceTools = report.daily_tools.filter(r => r.scope === 'source').map(r => r.tool);
+    assert.ok(sourceTools.includes('legal_research'), `expected folded legal_research in usage report, got ${JSON.stringify(sourceTools)}`);
+    assert.equal(sourceTools.includes('_unknown'), false, 'pre-registered folded tool must not be logged as _unknown');
+  } finally {
+    await meteredApp.close();
+    meteredSrv.closeAllConnections();
+    await new Promise(r => meteredSrv.close(r));
+    usage.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('CD-09: real korean-law-mcp handshake stays <= 40,000 chars (public & auth) and discover_tools reconciles live folded tools', async () => {
+  const fakeTax = {
+    releaseVersion: '2.1.0.post2',
+    commit: 'real-budget-check',
+    listTools: async () => ({ server: { name: 'korean-taxlaw', version: '2.1.0.post2' }, tools: taxLawTools }),
+    callTool: async (name, args) => ({ server: { name: 'korean-taxlaw', version: '2.1.0.post2' }, result: { isError: false, content: [{ type: 'text', text: JSON.stringify({ name, args }) }] } }),
+    close: async () => {},
+  };
+  const fakeAttachments = {
+    callTool: async args => ({ server: { name: 'kordoc', version: '4.25.98' }, result: { isError: false, content: [{ type: 'text', text: JSON.stringify(args) }] } }),
+    close: async () => {},
+  };
+
+  for (const [label, env, expectedCount, headers] of [
+    ['public', { TAXLAB_PUBLIC_ACCESS: '1', TAXLAB_PUBLIC_SESSION_SECRET: 'real-budget-public-0123456789abcdef' }, 23, {}],
+    ['auth', { TAXLAB_PUBLIC_ACCESS: '0', TAXLAB_API_KEY: 'real-budget-auth-key-0123456789abcdef' }, 24, { 'x-api-key': 'real-budget-auth-key-0123456789abcdef' }],
+  ]) {
+    const retrieval = new LegalRetrievalClient(new KoreanLawClient(koreanLawOptionsFromEnv({ LAW_OC: 'local-discover-test' })), fakeTax, fakeAttachments);
+    const runtime = createApp({ law: retrieval, env });
+    const srv = createServer(runtime.app);
+    await new Promise(r => srv.listen(0, '127.0.0.1', r));
+    const mcp = new Client({ name: `real-budget-${label}`, version: '1' });
+    try {
+      await mcp.connect(new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${srv.address().port}/mcp`), { requestInit: { headers } }));
+      const instructions = mcp.getInstructions() ?? '';
+      const listed = await mcp.listTools();
+      assert.equal(listed.tools.length, expectedCount, `${label} mode expected ${expectedCount} tools, got ${listed.tools.length}`);
+      const surface = instructions + JSON.stringify(listed.tools);
+      assert.ok(surface.length <= 40_000, `${label} real MCP handshake exceeded 40000 chars: ${surface.length}`);
+      if (label === 'public') {
+        const rev = await mcp.callTool({ name: 'discover_tools', arguments: { intent: '신구조문대비표' } });
+        const revTexts = rev.content.map(c => c.text);
+        assert.ok(revTexts[0].includes('legal_analysis') && revTexts[0].includes('"call_via":"execute_tool"'), 'real discover_tools(신구조문대비표) must return folded legal_analysis schema');
+        assert.equal(revTexts.join('\n').includes('legal_analysis는 그대로 호출하세요'), false, 'real discover_tools(신구조문대비표) must not instruct direct call to folded legal_analysis');
+
+        const addendum = await mcp.callTool({ name: 'discover_tools', arguments: { intent: '부칙' } });
+        const addTexts = addendum.content.map(c => c.text);
+        assert.ok(addTexts[0].includes('legal_analysis'), 'real discover_tools(부칙) must inject folded legal_analysis schema');
+        assert.ok(addTexts[1].includes('get_law_text는 그대로 호출하세요. 나머지는 execute_tool 경유입니다.'), 'real discover_tools(부칙) must keep exposed get_law_text direct while moving legal_analysis to execute_tool');
+
+        const labor = await mcp.callTool({ name: 'discover_tools', arguments: { intent: '노동위 판정 검색' } });
+        const laborText = labor.content.map(c => c.text).join('\n');
+        assert.equal(laborText.includes('folded_tools'), false, 'real discover_tools(노동위 판정 검색) must have zero folded false positives');
+        assert.ok(laborText.includes('search_nlrc_decisions'));
+      }
+    } finally {
+      await mcp.close();
+      await runtime.close();
+      srv.closeAllConnections();
+      await new Promise(r => srv.close(r));
+    }
+  }
 });
