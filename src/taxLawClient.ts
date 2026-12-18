@@ -137,7 +137,7 @@ export const FOLDED_TAXLAW_TOOLS: ReadonlySet<string> = new Set(
 );
 
 const FOLDED_EXPOSED_LINE = new RegExp(`^(\\s*-\\s*)(${[...FOLDED_LAW_TOOLS].join('|')})(:\\s*)노출 도구[^\\n]*`, 'gm');
-const DIRECT_CALL_FOOTER = /(^|\n)([a-z0-9_,\s]+)는 그대로 호출하세요\.(\s*나머지는 execute_tool 경유입니다\.)?/g;
+const DIRECT_CALL_FOOTER = /(^|\n)([a-z0-9_, ]+)는 그대로 호출하세요\.(\s*나머지는 execute_tool 경유입니다\.)?/g;
 
 const META_DESCRIPTIONS: Record<string, string> = {
   discover_tools: '접힌 법령·세법 도구(별표 get_annexes, 조례 ordinance_radar, 세법 서식 search_tax_forms, 집행기준, 통합검색)와 법제처 전문도구 80+개를 의도(intent)로 검색합니다.',

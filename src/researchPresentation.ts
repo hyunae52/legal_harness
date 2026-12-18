@@ -111,8 +111,6 @@ export function presentResearch(
     nextAction: interview.next_action,
     profiles,
     retrievalAllowed: available.includes('retrieve'),
-    pendingSearches: progress.pending_search_count ?? 0,
-    missingBodies: progress.missing_body_candidate_ids?.length ?? 0,
     hasNextStep: Boolean(progress.next_step),
     anchorPending,
     evidenceCount: currentEvidenceCount,

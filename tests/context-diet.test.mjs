@@ -183,13 +183,13 @@ test('CD-04: buildStageGuide injects only current branch guidance and profile ru
   assert.ok(retrieve.rules.some(r => r.includes('run_required_legal_research')));
   assert.ok(retrieve.rules.some(r => r.includes('사건 이후')), 'retrieve guide must remind not to cap search dates at event date');
 
-  const anchorRetrieve = buildStageGuide({ tool: 'research_legal_sources', nextAction: 'research_sources_and_review', retrievalAllowed: true, evidenceCount: 1, pendingSearches: 0, missingBodies: 0, anchorPending: true });
+  const anchorRetrieve = buildStageGuide({ tool: 'research_legal_sources', nextAction: 'research_sources_and_review', retrievalAllowed: true, evidenceCount: 1, anchorPending: true });
   assert.equal(anchorRetrieve.stage, 'retrieve', 'ANCHOR_PENDING must keep guide in retrieve stage');
 
-  const nextStepRetrieve = buildStageGuide({ tool: 'run_required_legal_research', nextAction: 'research_sources_and_review', retrievalAllowed: true, evidenceCount: 1, pendingSearches: 0, missingBodies: 0, hasNextStep: true });
+  const nextStepRetrieve = buildStageGuide({ tool: 'run_required_legal_research', nextAction: 'research_sources_and_review', retrievalAllowed: true, evidenceCount: 1, hasNextStep: true });
   assert.equal(nextStepRetrieve.stage, 'retrieve', 'non-null retrieval_progress.next_step must keep guide in retrieve stage');
 
-  const permanentGapReview = buildStageGuide({ tool: 'run_required_legal_research', nextAction: 'research_sources_and_review', retrievalAllowed: true, evidenceCount: 1, pendingSearches: 0, missingBodies: 0, hasNextStep: false, anchorPending: false });
+  const permanentGapReview = buildStageGuide({ tool: 'run_required_legal_research', nextAction: 'research_sources_and_review', retrievalAllowed: true, evidenceCount: 1, hasNextStep: false, anchorPending: false });
   assert.equal(permanentGapReview.stage, 'review', 'permanent non-retrievable gaps (e.g. local tax adjudication unavailable) must transition to review rather than looping in retrieve');
 
   const reviewReady = buildStageGuide({ tool: 'run_required_legal_research', nextAction: 'research_sources_and_review', retrievalAllowed: false, evidenceCount: 2, reasoningV2Enabled: false });
@@ -276,6 +276,93 @@ test('CD-05: presentResearch attaches next_step_guide and stays <= 30,000 bytes 
   };
   const localTaxOut = presentResearch('run_required_legal_research', {}, localTaxGapState);
   assert.equal(localTaxOut.next_step_guide?.stage, 'review', 'permanent local-tax gap with next_step:null must advance to review instead of looping in retrieve');
+
+  // PAGE_LIMIT_REACHED (pending_search_count > 0 with next_step:null) and unfetchable candidates (missing_body_candidate_ids > 0 with next_step:null) MUST advance to review
+  const pageLimitState = {
+    ...localTaxGapState,
+    retrieval_progress: { state: 'source_gaps', pending_search_count: 1, missing_body_candidate_ids: [], source_gap_count: 0, next_step: null },
+    coverage: { obligations: [{ status: 'partial', gap: 'PAGE_LIMIT_REACHED', next_step: null }], preparation_gaps: [] },
+  };
+  assert.equal(
+    presentResearch('run_required_legal_research', {}, pageLimitState).next_step_guide?.stage,
+    'review',
+    'PAGE_LIMIT_REACHED with next_step:null must transition to review instead of looping in retrieve',
+  );
+
+  const unfetchableBodyState = {
+    ...localTaxGapState,
+    retrieval_progress: { state: 'source_gaps', pending_search_count: 0, missing_body_candidate_ids: ['cand-unknown'], source_gap_count: 0, next_step: null },
+    coverage: { obligations: [], preparation_gaps: [] },
+  };
+  assert.equal(
+    presentResearch('run_required_legal_research', {}, unfetchableBodyState).next_step_guide?.stage,
+    'review',
+    'unfetchable missing-body candidate with next_step:null must transition to review instead of looping in retrieve',
+  );
+});
+
+test('CD-05c: real ResearchService hitting PAGE_LIMIT_REACHED and unfetchable candidates (next_step:null) advances to stage:review', async () => {
+  const localLawBody = '법령명: 지방세법\n시행일: 20260101\n제11조(부동산 취득의 세율)\n부동산을 유상거래로 취득하는 경우의 표준세율을 규정한다.';
+  const provider = {
+    callTool: async (name, args = {}) => {
+      if (name === 'get_law_text') {
+        return { server: { name: 'korean-law', version: '1' }, result: { isError: false, content: [{ type: 'text', text: localLawBody }] } };
+      }
+      if (name === 'search_local_tax_interpretations') {
+        const page = args.page ?? 1;
+        const limit = args.limit ?? 10;
+        // 25 total hits across 2-page cap (10 per page) -> PAGE_LIMIT_REACHED, plus no document_number -> bodyRequest() returns null
+        const items = Array.from({ length: limit }, (_, i) => ({ title: `지방세 해석 ${(page - 1) * limit + i + 1}` }));
+        const payload = { total: 25, page, limit, items };
+        return { server: { name: 'korean-taxlaw', version: '1' }, result: { isError: false, content: [{ type: 'text', text: JSON.stringify(payload) }], structuredContent: payload } };
+      }
+      if (name === 'search_law') {
+        return { server: { name: 'korean-law', version: '1' }, result: { isError: false, content: [{ type: 'text', text: '검색 결과 (총 0건)' }] } };
+      }
+      return { server: { name: 'korean-law', version: '1' }, result: { isError: false, content: [{ type: 'text', text: `판례 검색 결과 (총 0건, ${args.page ?? 1}페이지)` }] } };
+    },
+  };
+  const service = new ResearchService(provider);
+  const actor = { kind: 'api_key', id: 'page-limit-test' };
+  const started = await service.run('start_legal_research', actor, {
+    plan: {
+      query: '지방세법 제11조 취득세율 적용 여부',
+      issues: [{ id: 'acq', question: '취득세율 적용', required_fact_ids: ['tx'], required_date_roles: ['acquire'] }],
+      facts: [{ id: 'tx', description: '유상취득 여부', status: 'provided', value: '유상매매', source: '질문' }],
+      event_dates: [{ role: 'acquire', value: '2026-02-01', precision: 'day', basis: 'provided', source: '질문' }],
+    },
+  });
+  await service.run('research_legal_sources', actor, {
+    research_id: started.research_id,
+    expected_revision: started.revision,
+    tool: 'get_law_text',
+    arguments: { mst: '260001', jo: '001100' },
+    issue_ids: ['acq'],
+    purpose: 'support',
+  });
+  let state = await service.run('run_required_legal_research', actor, {
+    research_id: started.research_id,
+    expected_revision: started.revision,
+    request_id: '22222222-2222-4222-8222-222222222201',
+    max_steps: 4,
+  });
+  let rounds = 0;
+  while (state.retrieval_progress.next_step && rounds < 5) {
+    rounds += 1;
+    state = await service.run('run_required_legal_research', actor, {
+      research_id: started.research_id,
+      expected_revision: started.revision,
+      request_id: `22222222-2222-4222-8222-22222222220${rounds + 1}`,
+      max_steps: 4,
+    });
+  }
+  assert.equal(state.retrieval_progress.next_step, null, 'all executable steps must complete');
+  assert.ok(state.coverage.obligations.some(o => o.gap === 'PAGE_LIMIT_REACHED'), 'must exercise PAGE_LIMIT_REACHED');
+  assert.ok(state.retrieval_progress.pending_search_count >= 1, 'PAGE_LIMIT_REACHED keeps pending_search_count >= 1');
+  assert.ok(state.retrieval_progress.missing_body_candidate_ids.length >= 1, 'unfetchable candidates keep missing_body_candidate_ids non-empty');
+  const presented = presentResearch('run_required_legal_research', {}, state);
+  assert.equal(presented.next_step_guide?.stage, 'review', 'real PAGE_LIMIT_REACHED + unfetchable candidates must advance to stage:review once next_step is null');
+  service.close();
 });
 
 test('CD-05b: real ResearchService local-tax session transitions to stage:review despite permanent RECIPE_UNAVAILABLE_LOCAL_ADJUDICATION gap', async () => {
@@ -523,13 +610,13 @@ test('CD-07b: discover_tools reconciles upstream V3_EXPOSED folded law tools (in
   const upstreamText = revTable.result.content[1].text;
   assert.equal(upstreamText.includes('노출 도구 — 직접 호출'), false, 'folded legal_analysis must not be labeled directly exposed');
   assert.equal(upstreamText.includes('legal_analysis는 그대로 호출하세요'), false, 'folded legal_analysis must not tell clients to call it directly');
-  assert.ok(upstreamText.includes('execute_tool로 실행하세요.'), 'footer must route folded-only results via execute_tool');
+  assert.ok(upstreamText.includes('\n\nexecute_tool로 실행하세요.'), 'footer rewrite must preserve paragraph blank line without swallowing newlines');
 
   // Mixed real-exposed (search_law) + folded (legal_analysis) preserves direct-call hint for search_law only
   const mixed = await client.callTool('discover_tools', { intent: '혼합' });
   const mixedUpstream = mixed.result.content[1].text;
   assert.ok(mixedUpstream.includes('- search_law: 노출 도구 — 직접 호출'), 'actually exposed search_law line must remain intact');
-  assert.ok(mixedUpstream.includes('search_law는 그대로 호출하세요. 나머지는 execute_tool 경유입니다.'), 'footer must keep search_law direct and move legal_analysis to execute_tool');
+  assert.ok(mixedUpstream.includes('\n\nsearch_law는 그대로 호출하세요. 나머지는 execute_tool 경유입니다.'), 'footer must keep search_law direct, preserve blank line, and move legal_analysis to execute_tool');
 });
 
 test('CD-08: MCP handshake stays <= 40,000 chars, removes correction PR & MCP validate_*, and keeps REST /api/validate working (Review Focus #5)', async t => {

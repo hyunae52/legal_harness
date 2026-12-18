@@ -9,8 +9,6 @@ export interface StageGuideContext {
   nextAction?: string;
   profiles?: string[];
   retrievalAllowed?: boolean;
-  pendingSearches?: number;
-  missingBodies?: number;
   hasNextStep?: boolean;
   anchorPending?: boolean;
   evidenceCount?: number;
@@ -86,13 +84,7 @@ export function buildStageGuide(ctx: StageGuideContext): StageGuide | undefined 
   }
 
   const needsRetrieval = Boolean(
-    ctx.retrievalAllowed && (
-      (ctx.evidenceCount ?? 0) === 0
-      || ctx.anchorPending
-      || ctx.hasNextStep
-      || (ctx.pendingSearches ?? 0) > 0
-      || (ctx.missingBodies ?? 0) > 0
-    ),
+    ctx.retrievalAllowed && ((ctx.evidenceCount ?? 0) === 0 || ctx.anchorPending || ctx.hasNextStep),
   );
   if (needsRetrieval) {
     return {
