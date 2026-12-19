@@ -3,7 +3,7 @@ import { isAbsolute } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
-import { KoreanLawClient, LawMcpError, type LawMcpOptions } from './koreanLawClient.js';
+import { assertNoOutputPath, KoreanLawClient, LawMcpError, type LawMcpOptions } from './koreanLawClient.js';
 import { documentParserFromEnv, parserPin } from './documentParser.js';
 import { attachmentTool, TaxAttachmentClient } from './taxAttachment.js';
 import { classifyRetrieval, outcomeEnabled, supportsNtsProof, OUTCOME_VERSION, type OutcomeEvent, type ProviderIdentity } from './retrievalOutcome.js';
@@ -148,8 +148,7 @@ const META_DESCRIPTIONS: Record<string, string> = {
 const isPlainObject = (v: unknown): v is Record<string, unknown> =>
   Boolean(v && typeof v === 'object' && !Array.isArray(v));
 
-const hasBlockedOutputPath = (obj: unknown): boolean =>
-  isPlainObject(obj) && Object.keys(obj).some(k => k.toLowerCase() === 'outputpath');
+const OUTPUT_PATH_HINT = /\s*로컬 실행에서는\s+outputPath[^.\n]*\.?/g;
 
 function stripServerOnlyParams(schema: Tool['inputSchema']): Tool['inputSchema'] {
   if (!isPlainObject(schema) || !isPlainObject(schema.properties)) return schema;
@@ -162,7 +161,7 @@ function stripServerOnlyParams(schema: Tool['inputSchema']): Tool['inputSchema']
 
 const toFoldedEntry = (t: Tool) => ({
   name: t.name,
-  description: (t.description ?? '').replace(/\s*로컬 실행에서는\s+outputPath[^\n]*/g, ''),
+  description: (t.description ?? '').replace(OUTPUT_PATH_HINT, ''),
   inputSchema: stripServerOnlyParams(t.inputSchema),
 });
 
@@ -178,24 +177,20 @@ export class LegalRetrievalClient {
   async listTools() {
     const base = await this.law.listTools();
     const visibleLaw: Tool[] = [];
-    const nextFolded = new Map<string, Tool>();
+    this.foldedLawDefs.clear();
     for (const tool of base.tools) {
       if (FOLDED_LAW_TOOLS.has(tool.name)) {
-        nextFolded.set(tool.name, tool);
+        this.foldedLawDefs.set(tool.name, tool);
         continue;
       }
       visibleLaw.push(META_DESCRIPTIONS[tool.name] ? { ...tool, description: META_DESCRIPTIONS[tool.name] } : tool);
     }
-    this.foldedLawDefs.clear();
-    for (const [k, v] of nextFolded) this.foldedLawDefs.set(k, v);
     const visibleTax = this.taxlaw ? taxLawTools.filter(t => !FOLDED_TAXLAW_TOOLS.has(t.name)) : [];
     return { ...base, tools: [...visibleLaw, ...visibleTax, ...(this.attachments ? [attachmentTool] : [])] };
   }
   async callTool(name: string, args: Record<string, unknown>): Promise<Awaited<ReturnType<ManagedClient['callTool']>>> {
     // Defense-in-depth (C3): never allow STDIO child-process local HWPX file writes from remote requests.
-    if (hasBlockedOutputPath(args) || (isPlainObject(args) && hasBlockedOutputPath(args.params))) {
-      throw new LawMcpError(400, 'INVALID_INPUT', 'Local file output (outputPath) is disabled on the remote server.');
-    }
+    assertNoOutputPath(args);
     if (name === 'execute_tool') {
       const toolName = typeof args.tool_name === 'string' ? args.tool_name.trim() : '';
       const params = args.params;
@@ -257,10 +252,12 @@ export class LegalRetrievalClient {
         const mentionedFolded = new Set<string>();
         const rewrittenContent = upstream.result.content.map(block => {
           if (block.type !== 'text' || typeof block.text !== 'string') return block;
-          let text = block.text.replace(FOLDED_EXPOSED_LINE, (_m, lead: string, toolName: string, sep: string) => {
-            mentionedFolded.add(toolName);
-            return `${lead}${toolName}${sep}접힌 도구 — execute_tool(tool_name="${toolName}", params={...})로 실행 (상단 folded_tools 스키마 참조)`;
-          });
+          let text = block.text
+            .replace(OUTPUT_PATH_HINT, '')
+            .replace(FOLDED_EXPOSED_LINE, (_m, lead: string, toolName: string, sep: string) => {
+              mentionedFolded.add(toolName);
+              return `${lead}${toolName}${sep}접힌 도구 — execute_tool(tool_name="${toolName}", params={...})로 실행 (상단 folded_tools 스키마 참조)`;
+            });
           text = text.replace(DIRECT_CALL_FOOTER, (match, lead: string, rawNames: string) => {
             const names = rawNames.split(',').map(s => s.trim()).filter(Boolean);
             const folded = names.filter(n => FOLDED_LAW_TOOLS.has(n));

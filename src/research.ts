@@ -29,7 +29,7 @@ export interface ResearchOptions { now?: () => number; limits?: Partial<typeof d
   /** Fault injection at the atomic commit boundary; never externally configurable. */
   beforeDocumentCommit?: () => void;
 }
-interface LastReview { state_version: number; binding_hash: string; snapshot_hash: string; draft_hash: string }
+interface LastReview { state_version: number; status: string; binding_hash: string; snapshot_hash: string; draft_hash: string }
 interface Job { request_id: string; job_id: string; input_hash: string; revision: number; status: 'pending' | 'completed' | 'failed';
   attempt_ids: string[]; error_code?: string; capacity_reason?: CapacityReason; completed_state_version?: number }
 interface Session {
@@ -481,7 +481,7 @@ export class ResearchService {
       scope_assessment_hash: result.scope_assessment_hash, correction_needed: input.correction_needed };
     const bindingHash = digest(binding);
     this.save({ ...s, reasoning: s.reasoning ? { ...s.reasoning, structure: null } : undefined,
-      last_review: { state_version: s.state_version, binding_hash: bindingHash, snapshot_hash: snapshotHash, draft_hash: result.draft_hash } });
+      last_review: { state_version: s.state_version, status: result.status, binding_hash: bindingHash, snapshot_hash: snapshotHash, draft_hash: result.draft_hash } });
     return { ...binding, ...result, binding_hash: bindingHash, expires_at: s.expires_at,
       reasoning_contract_version: 1, ready_for_answer: false, model_review: { status: 'not_requested', reason: 'v2_not_performed' },
       interview: interviewState({ ...s, requirements: this.requirements(s) }) };

@@ -6,6 +6,13 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
 
+export function assertNoOutputPath(args: unknown): void {
+  const hasKey = (v: unknown) => Boolean(v && typeof v === 'object' && !Array.isArray(v) && Object.keys(v).some(k => k.toLowerCase() === 'outputpath'));
+  if (hasKey(args) || (args && typeof args === 'object' && !Array.isArray(args) && hasKey((args as Record<string, unknown>).params))) {
+    throw new LawMcpError(400, "INVALID_INPUT", "Local file output (outputPath) is disabled on the remote server.");
+  }
+}
+
 export class LawMcpError extends Error {
   constructor(
     public readonly status: number,
@@ -135,10 +142,7 @@ export class KoreanLawClient {
   }
 
   async callTool(name: string, args: Record<string, unknown>) {
-    const hasOutputPath = (v: unknown) => Boolean(v && typeof v === 'object' && !Array.isArray(v) && Object.keys(v).some(k => k.toLowerCase() === 'outputpath'));
-    if (hasOutputPath(args) || (args && hasOutputPath(args.params))) {
-      throw new LawMcpError(400, "INVALID_INPUT", "Local file output (outputPath) is disabled on the remote server.");
-    }
+    assertNoOutputPath(args);
     if (this.options.credentialPolicy !== 'none' && !this.options.server.env?.LAW_OC) {
       throw new LawMcpError(503, "MCP_NOT_CONFIGURED", "Set LAW_OC on the Express server before requesting legal data.");
     }

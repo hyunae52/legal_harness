@@ -115,7 +115,7 @@ export function createApp(options: Options) {
       const name = route.slice(5).replace(/[^a-z0-9]+/g, '_');
       options.usage.registerTools([name]);
       restFinish = options.usage.start('rest', name);
-      res.once('finish', () => restFinish?.(res.statusCode < 400));
+      res.once('finish', () => restFinish?.(res.statusCode < 400, res.locals.usageErrorCode));
       res.once('close', () => restFinish?.(false));
     }
     void (async () => {
@@ -220,7 +220,7 @@ export function createApp(options: Options) {
     return work(async () => {
       const quality = data.draft_answer ? validate({ draft_answer: data.draft_answer, query: data.query, facts: data.facts,
         skip_gates: data.skip_gates, mode: data.mode, force: data.force, bypass_reason: data.bypass_reason }) : null;
-      if (quality?.blocked) return res.status(422).json({ code: 'DRAFT_CHECK_FAILED', quality_gate: quality });
+      if (quality?.blocked) { res.locals.usageErrorCode = 'DRAFT_CHECK_FAILED'; return res.status(422).json({ code: 'DRAFT_CHECK_FAILED', quality_gate: quality }); }
       const args = { ...data.arguments };
       if (['legal_research', 'search_law', 'search_decisions', 'search_tax_interpretations', 'search_tax_decisions',
         'search_taxlaw', 'tax_research', 'search_local_tax_interpretations', 'search_local_tax_decisions'].includes(data.tool)) args.query = data.query;
@@ -315,7 +315,14 @@ export function createApp(options: Options) {
     for (const [id, session] of sessions) if (Date.now() - session.touched > (options.sessionIdleMs ?? 900_000)) { sessions.delete(id); void session.server.close(); }
   }, Math.min(options.sessionIdleMs ?? 900_000, 30_000));
   timer.unref();
-  app.use((error: {type?: string}, _req: Request, res: Response, _next: NextFunction) => fail(res, error.type === 'entity.too.large' ? new ServiceError(413, 'BODY_TOO_LARGE') : error instanceof SyntaxError ? new ServiceError(400, 'INVALID_JSON') : error));
+  app.use((error: {type?: string}, req: Request, res: Response, _next: NextFunction) => {
+    const mapped = error.type === 'entity.too.large' ? new ServiceError(413, 'BODY_TOO_LARGE') : error instanceof SyntaxError ? new ServiceError(400, 'INVALID_JSON') : error;
+    if (options.usage && req.path.startsWith('/api/')) {
+      options.usage.registerTools(['api_request']);
+      options.usage.start('rest', 'api_request')(false, usageFailureCode(mapped, true));
+    }
+    fail(res, mapped);
+  });
   const drain = async (timeoutMs = 60_000) => {
     stopping = true;
     admission.stop();

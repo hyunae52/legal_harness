@@ -113,7 +113,7 @@ export function presentResearch(
     nextAction: interview.next_action,
     profiles,
     pending: Boolean(state.pending),
-    reviewCurrent: Boolean(state.last_review?.current),
+    reviewCurrent: Boolean((state.last_review?.current && state.last_review?.status !== 'blocked') || state.ready_for_answer),
     retrievalAllowed: available.includes('retrieve'),
     hasNextStep: Boolean(progress.next_step),
     anchorPending,

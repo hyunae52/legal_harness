@@ -49,4 +49,20 @@ test('PA-08: Claude bundle needs no key and runs from a clean directory without 
     const result=await client.callTool({name:'search_law',arguments:{query:'synthetic'}},undefined,{timeout:5000});
     assert.equal(result.content[0].text,'bundle-fixture-result');assert.deepEqual(calls,[{name:'search_law',args:{query:'synthetic'}}]);
   } finally {await client.close();await transport.close();}
+
+  // Slow/blackhole remote SSE must not block STDIO initialize past 5s host timeout; falls back to globalInstructions (Important #1)
+  const blackhole=createServer((_req,_res)=>{/* intentionally hang */});
+  await new Promise(r=>blackhole.listen(0,'127.0.0.1',r));
+  const slowTransport=new StdioClientTransport({command:process.execPath,args:[join(temp,'server/bridge.mjs')],cwd:resolve('.'),
+    env:{...env,NODE_PATH:'',NODE_OPTIONS:'',TAXLAB_SERVER_URL:'http://127.0.0.1:'+blackhole.address().port,TAXLAB_ALLOW_LOOPBACK_HTTP:'1',TAXLAB_CONNECT_TIMEOUT_MS:'15000'},stderr:'pipe'});
+  slowTransport.stderr?.on('data',()=>{});
+  const slowClient=new Client({name:'desktop-bundle-fallback-check',version:'1'});
+  try {
+    await slowClient.connect(slowTransport,{timeout:5000});
+    assert.equal(slowClient.getInstructions(), globalInstructions, 'STDIO bridge fallback must match globalInstructions within host initialize deadline');
+  } finally {
+    blackhole.closeAllConnections();
+    await slowClient.close().catch(()=>{});await slowTransport.close().catch(()=>{});
+    await new Promise(r=>blackhole.close(r));
+  }
 });

@@ -38,13 +38,13 @@ export function inputDiagnostics(error: ZodError, publicSchema?: unknown, includ
     ? '[schema-path-unavailable]' : sanitizeSegment(path);
   const publicEnum = (path: PropertyKey[]): unknown[] | undefined => {
     if (!schema) return undefined;
-    const vals = locate(schema, path).flatMap(n => (Array.isArray(n.enum) ? n.enum : []));
+    const vals = locate(schema, path).flatMap(n => (Array.isArray(n.enum) ? n.enum : 'const' in n ? [n.const] : []));
     return vals.length ? [...new Set(vals)] : undefined;
   };
   const selected = error.issues.slice(0, 24);
   const out = { code: 'INVALID_INPUT', fields: [] as string[],
     issues: selected.map(i => {
-      const allowed = i.code === 'invalid_value' ? (publicEnum(i.path) ?? i.values) : undefined;
+      const allowed = i.code === 'invalid_value' ? (schema ? publicEnum(i.path) : i.values) : undefined;
       return { path: safePath(i.path),
         code: i.code === 'invalid_value' ? 'invalid_enum_value' : i.code === 'invalid_format' ? 'invalid_string' : i.code,
         ...(allowed ? { allowed_values: allowed } : {}),

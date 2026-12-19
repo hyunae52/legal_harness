@@ -190,7 +190,7 @@ export function meterSourceClient<T extends SourceClient>(source: T, usage?: Usa
         // Do not add discovery I/O or make tax retrieval depend on law-provider availability.
         // A returned result comes from an adapter that validates its own tool catalog.
         const result = await source.callTool(name, args);
-        if (label === name) usage.registerTools([name]);
+        if (!failed(result)) usage.registerTools([label]);
         return result;
       });
     };

@@ -76,13 +76,31 @@ export function buildStageGuide(ctx: StageGuideContext): StageGuide | undefined 
 
   const hasPriorBody = (ctx.evidenceCount ?? 0) === 0 && (ctx.priorRevisionEvidenceCount ?? 0) > 0;
   const canRetrieve = ctx.retrievalAllowed !== false;
+  const buildReviewRules = (prefix: string[] = []) => {
+    const rules = [
+      ...prefix,
+      'review_legal_reasoning 입력: 각 claims[i].text는 draft_answer에 그대로 포함되는 문장이어야 하며, 모든 citation은 {evidence_id(UUID),passage_id,quote(원문복사),relation:"direct"|"analogy"|"background",reason} 5필드를 채우세요.',
+      'legal_basis(statutes·부칙/경과조치 temporal_application·authorities의 subsequent_review.search_attempt_ids 포함)와 scope_assessments를 함께 제출하고, 결론을 막는 미확인점·유보 사유는 analysis.blocking_conditions=[{text,requirement_ids,gap_ids}]로 연결하세요.',
+    ];
+    if (ctx.reasoningV2Enabled) {
+      rules.push('해석 검수 v2: reasoning_contract_version:2와 answer_blocks 제출 후 prepare_reasoning_review → get_legal_research(view:review_packet) → submit_reasoning_review 순으로 진행하세요.');
+    }
+    rules.push(...addons);
+    return rules;
+  };
 
   if (ctx.nextAction === 'assess_requirements') {
+    if ((ctx.evidenceCount ?? 0) === 0 && !hasPriorBody && !canRetrieve) {
+      return {
+        stage: 'review',
+        rules: buildReviewRules([
+          '조회 예산이 소진되고 재연결할 원문도 없어 추가 요건 평가가 불가합니다. 미해결 requirement_ids와 공백을 blocking_conditions에 연결해 조건부·유보 review_legal_reasoning을 제출하세요.',
+        ]),
+      };
+    }
     const reqRules = [];
     if ((ctx.evidenceCount ?? 0) === 0) {
-      if (!canRetrieve) {
-        reqRules.push('조회 예산이 소진되어 추가 원문 조회는 불가합니다. 보관 중인 원문과 공백(blocking_conditions)으로 조건부·유보 답변을 정리하세요.');
-      } else if (hasPriorBody) {
+      if (hasPriorBody) {
         reqRules.push('이전 revision에서 확보한 완전한 원문이 있으므로 재조회 대신 reuse_legal_evidence로 현재 쟁점에 재연결한 뒤 요건 필요성을 평가하세요.');
       } else {
         reqRules.push('아직 원문이 없으므로 먼저 research_legal_sources(get_law_text)로 관련 조문 원문을 확보한 뒤 요건 필요성을 평가하세요.');
@@ -124,15 +142,7 @@ export function buildStageGuide(ctx: StageGuideContext): StageGuide | undefined 
   }
 
   if (ctx.nextAction === 'research_sources_and_review' || ctx.nextAction === 'conditional_or_withheld') {
-    const rules = [
-      'review_legal_reasoning 입력: 각 claims[i].text는 draft_answer에 그대로 포함되는 문장이어야 하며, 모든 citation은 {evidence_id(UUID),passage_id,quote(원문복사),relation:"direct"|"analogy"|"background",reason} 5필드를 채우세요.',
-      'legal_basis(statutes·부칙/경과조치 temporal_application·authorities의 subsequent_review.search_attempt_ids 포함)와 scope_assessments를 함께 제출하고, 결론을 막는 미확인점·유보 사유는 analysis.blocking_conditions=[{text,requirement_ids,gap_ids}]로 연결하세요.',
-    ];
-    if (ctx.reasoningV2Enabled) {
-      rules.push('해석 검수 v2: reasoning_contract_version:2와 answer_blocks 제출 후 prepare_reasoning_review → get_legal_research(view:review_packet) → submit_reasoning_review 순으로 진행하세요.');
-    }
-    rules.push(...addons);
-    return { stage: 'review', rules };
+    return { stage: 'review', rules: buildReviewRules() };
   }
 
   return addons.length ? { stage: 'session', rules: addons } : undefined;

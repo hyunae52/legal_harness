@@ -135,6 +135,23 @@ test('CD-02: server-side Zod stays strict for v2 fields, bad UUIDs, and unknown 
     assert.equal(stateBody.schema_hints, undefined, 'non-review research tools must not attach review schema_hints');
     assert.equal(JSON.stringify(stateBody).includes('review_packet'), false, 'v2-OFF get_legal_research diagnostics must not leak review_packet');
 
+    // v2-OFF review_legal_reasoning hidden v2 enum field must not leak internal Zod allowed_values (Minor #3)
+    const hiddenV2Res = await fetch(`http://127.0.0.1:${srv.address().port}/api/research/review`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-api-key': 'cd02-test-key' },
+      body: JSON.stringify({
+        research_id: '11111111-1111-4111-8111-111111111111',
+        expected_revision: 1,
+        expected_state_version: 1,
+        draft_answer: '초안',
+        answer_blocks: [{ id: 'b1', kind: 'invalid_block_kind', text: '초안', claim_ids: [] }],
+        analysis: [],
+      }),
+    });
+    assert.equal(hiddenV2Res.status, 400);
+    const hiddenV2Body = await hiddenV2Res.json();
+    assert.equal(JSON.stringify(hiddenV2Body).includes('source_quote'), false, 'hidden v2 enum values must not leak on schema-path-unavailable issues');
+
     // /api/analyze invalid event_dates must not echo dynamic user keys (I12)
     const analyzeBad = await fetch(`http://127.0.0.1:${srv.address().port}/api/analyze`, {
       method: 'POST',
@@ -192,8 +209,14 @@ test('CD-04: buildStageGuide injects only current branch guidance and profile ru
   assert.equal(reqAssess.rules.some(r => r.includes('reuse_legal_evidence')), false, 'normal requirements guide must omit reuse hint when priorRevisionEvidenceCount=0');
 
   const reqBudgetZero = buildStageGuide({ tool: 'start_legal_research', nextAction: 'assess_requirements', evidenceCount: 0, retrievalAllowed: false });
-  assert.equal(reqBudgetZero.stage, 'requirements');
+  assert.equal(reqBudgetZero.stage, 'review', 'when evidenceCount=0, priorRevisionEvidenceCount=0, and retrievalAllowed=false, must fall back to review(blocking_conditions) instead of impossible requirement_assessments');
   assert.equal(reqBudgetZero.rules.some(r => r.includes('research_legal_sources')), false, 'when retrievalAllowed=false, must not direct impossible research_legal_sources call');
+  assert.equal(reqBudgetZero.rules.some(r => r.includes('requirement_assessments')), false, 'must not emit impossible source-backed requirement_assessments when no evidence or retrieval budget exists');
+  assert.ok(reqBudgetZero.rules.some(r => r.includes('blocking_conditions')));
+
+  const reqBudgetZeroWithPrior = buildStageGuide({ tool: 'update_legal_research', nextAction: 'assess_requirements', evidenceCount: 0, priorRevisionEvidenceCount: 2, retrievalAllowed: false });
+  assert.equal(reqBudgetZeroWithPrior.stage, 'requirements', 'budget-zero with prior revision body must still offer zero-cost reuse_legal_evidence');
+  assert.ok(reqBudgetZeroWithPrior.rules.some(r => r.includes('reuse_legal_evidence')));
 
   const reqUnmapped = buildStageGuide({
     tool: 'update_legal_research',
@@ -343,9 +366,15 @@ test('CD-05: presentResearch attaches next_step_guide and stays <= 30,000 bytes 
   const pendingState = { ...localTaxGapState, pending: true, recovery: { available_actions: ['wait_for_job', 'read_stored_evidence'], next_action: 'wait_for_job' } };
   assert.equal(presentResearch('get_legal_research', {}, pendingState).next_step_guide?.stage, 'wait');
 
-  // Already reviewed current state (last_review.current=true) MUST not prompt repeating identical review (I1)
-  const reviewedState = { ...localTaxGapState, last_review: { state_version: state.state_version, current: true } };
+  // Already reviewed current state (last_review.current=true) suppresses duplicate review ONLY when status !== 'blocked'; v2 ready_for_answer=true also suppresses (Important #4)
+  const reviewedState = { ...localTaxGapState, last_review: { state_version: state.state_version, status: 'structurally_complete', current: true } };
   assert.equal(presentResearch('get_legal_research', {}, reviewedState).next_step_guide, undefined);
+
+  const blockedReviewState = { ...localTaxGapState, last_review: { state_version: state.state_version, status: 'blocked', current: true } };
+  assert.equal(presentResearch('get_legal_research', {}, blockedReviewState).next_step_guide?.stage, 'review', 'blocked v1 review must keep stage:review guide so agent can revise');
+
+  const v2DoneState = { ...localTaxGapState, last_review: null, ready_for_answer: true };
+  assert.equal(presentResearch('get_legal_research', {}, v2DoneState).next_step_guide, undefined, 'completed v2 review (ready_for_answer=true) must not loop stage:review');
 });
 
 test('CD-05c: real ResearchService hitting PAGE_LIMIT_REACHED and unfetchable candidates (next_step:null) advances to stage:review', async () => {
@@ -741,8 +770,13 @@ test('CD-08: MCP handshake stays <= 40,000 chars, removes correction PR & MCP va
   const failingLaw = {
     releaseVersion: '4.15.55',
     listTools: async () => ({ server: { name: 'korean-law', version: '4.15.55' }, tools: [] }),
-    callTool: async (name) => {
-      if (name === 'execute_tool') return { server: { name: 'korean-taxlaw', version: '2.1.0.post2' }, result: { isError: false, content: [{ type: 'text', text: '{"ok":true}' }] } };
+    callTool: async (name, args) => {
+      if (name === 'execute_tool') {
+        if (args?.tool_name === 'bogus_unknown_tool') {
+          return { server: { name: 'korean-law', version: '4.15.55' }, result: { isError: true, content: [{ type: 'text', text: '도구를 찾을 수 없습니다' }] } };
+        }
+        return { server: { name: 'korean-taxlaw', version: '2.1.0.post2' }, result: { isError: false, content: [{ type: 'text', text: '{"ok":true}' }] } };
+      }
       throw new ServiceError(503, 'UPSTREAM_DOWN');
     },
     close: async () => {},
@@ -756,20 +790,30 @@ test('CD-08: MCP handshake stays <= 40,000 chars, removes correction PR & MCP va
       method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ query: '테스트', tool: 'legal_research' }),
     });
     assert.equal(failedAnalyze.status, 503);
+    const badJsonRes = await fetch(`http://127.0.0.1:${meteredSrv.address().port}/api/analyze`, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: '{invalid-json',
+    });
+    assert.equal(badJsonRes.status, 400);
     const anonFail = await fetch(`http://127.0.0.1:${meteredSrv.address().port}/api/failures`, {
       method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}',
     });
     assert.equal(anonFail.status, 403);
     await meteredMcp.connect(new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${meteredSrv.address().port}/mcp`)));
     await meteredMcp.callTool({ name: 'execute_tool', arguments: { tool_name: 'search_tax_forms', params: { query: '양도' } } });
+    await meteredMcp.callTool({ name: 'execute_tool', arguments: { tool_name: 'applicable_law', params: { lawName: '소득세법', date: '2026-01-01' } } });
+    await meteredMcp.callTool({ name: 'execute_tool', arguments: { tool_name: 'bogus_unknown_tool', params: {} } });
 
     const report = readUsage(usagePath, 1);
     const sourceTools = report.daily_tools.filter(r => r.scope === 'source').map(r => r.tool);
     assert.ok(sourceTools.includes('legal_research'), `expected folded legal_research in usage report, got ${JSON.stringify(sourceTools)}`);
     assert.ok(sourceTools.includes('search_tax_forms'), `execute_tool must attribute source telemetry to folded search_tax_forms, got ${JSON.stringify(sourceTools)}`);
-    assert.equal(sourceTools.includes('_unknown'), false, 'pre-registered folded tool must not be logged as _unknown');
+    assert.ok(sourceTools.includes('applicable_law'), `execute_tool must register verified non-folded upstream tool applicable_law, got ${JSON.stringify(sourceTools)}`);
+    assert.equal(sourceTools.includes('bogus_unknown_tool'), false, 'failed arbitrary tool_name must never register in usage store');
     const restReasons = report.failure_reasons.filter(r => r.scope === 'rest' && r.tool === 'failures').map(r => r.code);
     assert.ok(restReasons.includes('AUTH_REQUIRED'), `REST /api/failures 403 must record AUTH_REQUIRED, got ${JSON.stringify(restReasons)}`);
+    const middlewareReasons = report.failure_reasons.filter(r => r.scope === 'rest').map(r => r.code);
+    assert.ok(middlewareReasons.includes('INVALID_JSON'), `REST middleware invalid JSON must record INVALID_JSON, got ${JSON.stringify(middlewareReasons)}`);
+    assert.equal(failureCategory('DRAFT_CHECK_FAILED'), 'state');
   } finally {
     await meteredMcp.close().catch(() => {});
     await meteredApp.close();
@@ -816,7 +860,8 @@ test('CD-09: real korean-law-mcp handshake stays <= 40,000 chars (public, auth, 
         const rev = await mcp.callTool({ name: 'discover_tools', arguments: { intent: '신구조문대비표' } });
         const revTexts = rev.content.map(c => c.text);
         assert.ok(revTexts[0].includes('legal_analysis') && revTexts[0].includes('"call_via":"execute_tool"'), 'real discover_tools(신구조문대비표) must return folded legal_analysis schema');
-        assert.equal(revTexts[0].includes('outputPath'), false, 'C3: folded legal_analysis schema must strip server-only outputPath');
+        assert.equal(revTexts.join('\n').includes('outputPath'), false, 'C3: both folded and upstream discover_tools blocks must strip server-only outputPath');
+        assert.ok(revTexts[1].includes('compare_old_new'), 'stripping outputPath hint must preserve trailing compare_old_new guidance');
         assert.equal(revTexts.join('\n').includes('legal_analysis는 그대로 호출하세요'), false, 'real discover_tools(신구조문대비표) must not instruct direct call to folded legal_analysis');
 
         const blockedHwpx = await mcp.callTool({
