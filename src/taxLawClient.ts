@@ -27,7 +27,7 @@ export function taxLawOptionsFromEnv(env: NodeJS.ProcessEnv = process.env): LawM
   }
   const release = ReleaseSchema.parse(JSON.parse(readFileSync(manifest, 'utf8')));
   if (!existsSync(release.python) || !existsSync(release.cwd)) throw new Error('Tax-law MCP installation is missing.');
-  const timeout = z.coerce.number().int().min(100).max(45_000);
+  const timeout = z.coerce.number().int().min(100).max(60_000);
   return {
     server: {
       command: release.python, args: ['-I', '-X', 'utf8', '-m', 'korean_taxlaw_mcp'], cwd: release.cwd,
@@ -37,8 +37,8 @@ export function taxLawOptionsFromEnv(env: NodeJS.ProcessEnv = process.env): LawM
         TAXLAW_BODY_LIMIT: '30000', TAXLAW_CACHE_MAX: '64',
         ...(outcomeEnabled(env) && supportsNtsProof(pin) ? { TAXLAW_SEARCH_PROOF_V1: '1' } : {}) },
     },
-    connectTimeoutMs: timeout.parse(env.TAXLAW_MCP_CONNECT_TIMEOUT_MS || 15_000),
-    requestTimeoutMs: timeout.parse(env.TAXLAW_MCP_TIMEOUT_MS || 45_000),
+    connectTimeoutMs: timeout.parse(env.TAXLAW_MCP_CONNECT_TIMEOUT_MS || 60_000),
+    requestTimeoutMs: timeout.parse(env.TAXLAW_MCP_TIMEOUT_MS || 60_000),
     maxConcurrentCalls: 2, releaseVersion: release.version,
     credentialPolicy: 'none', providerName: 'korean-taxlaw-mcp',
   };

@@ -119,6 +119,13 @@ test('release selection pins version and commit and does not inherit application
   const options = taxLawOptionsFromEnv({ TAXLAW_MCP_RELEASE_FILE: manifest, LAW_OC: 'secret', SUPABASE_SERVICE_ROLE_KEY: 'secret', GITHUB_TOKEN: 'secret', PYTHONPATH: 'bad' });
   assert.equal(options.credentialPolicy, 'none');
   assert.equal(options.maxConcurrentCalls, 2);
+  assert.equal(options.connectTimeoutMs, 60_000);
+  assert.equal(options.requestTimeoutMs, 60_000);
+  const maxAllowed = taxLawOptionsFromEnv({ TAXLAW_MCP_RELEASE_FILE: manifest, TAXLAW_MCP_CONNECT_TIMEOUT_MS: '60000', TAXLAW_MCP_TIMEOUT_MS: '60000' });
+  assert.equal(maxAllowed.connectTimeoutMs, 60_000);
+  assert.equal(maxAllowed.requestTimeoutMs, 60_000);
+  assert.throws(() => taxLawOptionsFromEnv({ TAXLAW_MCP_RELEASE_FILE: manifest, TAXLAW_MCP_CONNECT_TIMEOUT_MS: '60001' }));
+  assert.throws(() => taxLawOptionsFromEnv({ TAXLAW_MCP_RELEASE_FILE: manifest, TAXLAW_MCP_TIMEOUT_MS: '60001' }));
   for (const key of ['LAW_OC', 'SUPABASE_SERVICE_ROLE_KEY', 'GITHUB_TOKEN', 'PYTHONPATH']) assert.equal(options.server.env[key], undefined);
   assert.deepEqual(options.server.args, ['-I', '-X', 'utf8', '-m', 'korean_taxlaw_mcp']);
   await writeFile(manifest, JSON.stringify({ ...data, commit: '0'.repeat(40) }));

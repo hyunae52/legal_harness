@@ -214,8 +214,8 @@ export class KoreanLawClient {
   }
 }
 
-const ConnectTimeoutSchema = z.coerce.number().int().min(100).max(10_000);
-const RequestTimeoutSchema = z.coerce.number().int().min(100).max(45_000);
+const ConnectTimeoutSchema = z.coerce.number().int().min(100).max(60_000);
+const RequestTimeoutSchema = z.coerce.number().int().min(100).max(60_000);
 
 export const McpReleaseSchema = z.object({
   version: z.string().regex(/^\d+\.\d+\.\d+$/),
@@ -254,8 +254,8 @@ export function koreanLawOptionsFromEnv(env: NodeJS.ProcessEnv = process.env): L
       // Avoid loading the application's .env in the child process.
       cwd: env.KOREAN_LAW_MCP_CWD || dirname(entrypoint),
     },
-    connectTimeoutMs: ConnectTimeoutSchema.parse(env.KOREAN_LAW_MCP_CONNECT_TIMEOUT_MS || 10_000),
-    requestTimeoutMs: RequestTimeoutSchema.parse(env.KOREAN_LAW_MCP_TIMEOUT_MS || 45_000),
+    connectTimeoutMs: ConnectTimeoutSchema.parse(env.KOREAN_LAW_MCP_CONNECT_TIMEOUT_MS || 60_000),
+    requestTimeoutMs: RequestTimeoutSchema.parse(env.KOREAN_LAW_MCP_TIMEOUT_MS || 60_000),
     maxConcurrentCalls: 3,
     releaseVersion: release?.version,
   };

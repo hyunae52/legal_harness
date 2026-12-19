@@ -62,7 +62,12 @@ test('cold child connection consumes the total retrieval budget; warm calls reta
   await assert.rejects(client.callTool('search_law',{query:'__budget_slow__'}),e=>e.code==='MCP_TIMEOUT');
   assert.ok(Date.now()-started<6500,'slot includes bounded child cleanup');
   await client.listTools();assert.equal((await client.callTool('search_law',{query:'__budget_slow__'})).kind,'retrieval');
-  assert.throws(()=>koreanLawOptionsFromEnv({KOREAN_LAW_MCP_TIMEOUT_MS:'45001'}));
+  const defaults=koreanLawOptionsFromEnv({});
+  assert.equal(defaults.connectTimeoutMs,60_000);assert.equal(defaults.requestTimeoutMs,60_000);
+  const maxAllowed=koreanLawOptionsFromEnv({KOREAN_LAW_MCP_CONNECT_TIMEOUT_MS:'60000',KOREAN_LAW_MCP_TIMEOUT_MS:'60000'});
+  assert.equal(maxAllowed.connectTimeoutMs,60_000);assert.equal(maxAllowed.requestTimeoutMs,60_000);
+  assert.throws(()=>koreanLawOptionsFromEnv({KOREAN_LAW_MCP_CONNECT_TIMEOUT_MS:'60001'}));
+  assert.throws(()=>koreanLawOptionsFromEnv({KOREAN_LAW_MCP_TIMEOUT_MS:'60001'}));
 });
 test('expiration while waiting for retirement retains capacity and cannot spawn an orphan child',async t=>{
   const directory=await mkdtemp(join(tmpdir(),'legal-harness-retirement-'));
