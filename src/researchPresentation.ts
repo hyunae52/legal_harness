@@ -73,6 +73,9 @@ export function presentResearch(
   const hasUnmappedRequirements = lists.requirements.some((r: RecordValue) => r.scope_status === 'unmapped');
   const available = state.recovery?.available_actions ?? [];
   const retrievalAllowed = available.includes('retrieve');
+  // Search can proceed without storing another body; requirement assessment needs a receipt.
+  const requirementRetrievalAllowed = retrievalAllowed
+    && (state.recovery?.remaining_receipts ?? 1) > 0 && (state.recovery?.remaining_body_bytes ?? 1) > 0;
   if (name === 'get_legal_research' && input.evidence_ids) return { ...head, response_mode: 'selected_evidence',
     evidence: state.evidence, evidence_selection: state.evidence_selection,
     source_reading_guide: researchReadingGuide(state.evidence),
@@ -106,12 +109,12 @@ export function presentResearch(
         tool: name,
         nextAction: 'assess_requirements',
         pending: Boolean(state.pending),
-        retrievalAllowed,
+        retrievalAllowed: requirementRetrievalAllowed,
         hasMore,
         evidenceCount: currentEvidenceCount,
         priorRevisionEvidenceCount,
         hasUnmappedRequirements,
-        requirementSources: requirementSourceGuide(state, lists.requirements, retrievalAllowed),
+        requirementSources: requirementSourceGuide(state, lists.requirements, requirementRetrievalAllowed),
       })
       : hasMore ? buildStageGuide({ tool: name, hasMore: true }) : undefined;
     return { ...head, response_mode: 'page', collection: input.view, items,
@@ -120,6 +123,7 @@ export function presentResearch(
         revision: state.revision, state_version: state.state_version, view: input.view, offset: end } : null } };
   }
   const progress = state.retrieval_progress ?? {}, interview = state.interview ?? {};
+  const assessingRequirements = interview.next_action === 'assess_requirements';
   const out: RecordValue = { ...head, response_mode: 'summary', recovery: state.recovery,
     ...(state.model_review ? { model_review: { ...pick(state.model_review, ['status', 'result', 'reviewer', 'review_number', 'accepted_count', 'remaining']),
       findings_count: state.model_review.findings?.length ?? 0, blocking_findings_count: state.model_review.findings?.filter((f: RecordValue) => f.blocking).length ?? 0,
@@ -146,15 +150,15 @@ export function presentResearch(
     profiles,
     pending: Boolean(state.pending),
     reviewCurrent: Boolean((state.last_review?.current && state.last_review?.status !== 'blocked') || state.ready_for_answer),
-    retrievalAllowed,
+    retrievalAllowed: assessingRequirements ? requirementRetrievalAllowed : retrievalAllowed,
     hasNextStep: Boolean(progress.next_step),
     retryAfterMs: progress.retry_after_ms,
     anchorPending,
     evidenceCount: currentEvidenceCount,
     priorRevisionEvidenceCount,
     hasUnmappedRequirements,
-    requirementSources: interview.next_action === 'assess_requirements'
-      ? requirementSourceGuide(state, lists.requirements, retrievalAllowed) : undefined,
+    requirementSources: assessingRequirements
+      ? requirementSourceGuide(state, lists.requirements, requirementRetrievalAllowed) : undefined,
     firstSession: opts.firstSession,
     hasDeferredNotice,
     reasoningV2Enabled: opts.reasoningV2Enabled,

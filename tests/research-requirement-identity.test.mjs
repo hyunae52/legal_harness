@@ -31,6 +31,30 @@ test('I5: exact fact and issue IDs survive repeated plan updates with equal desc
   }
 });
 
+test('I5: one stable ID disambiguates equal descriptions or issue questions across renames', async t => {
+  const f = coverageFixture(); t.after(() => f.service.close());
+  let state = await f.start(planWithFacts('first', 'second'));
+  const original = byTarget(state);
+  for (let n = 1; n <= 3; n++) {
+    const plan = planWithFacts('second', 'first');
+    plan.issues[0].id = 'case' + n;
+    state = await f.api('update_legal_research', state, { plan });
+    assert.deepEqual(byTarget(state), { ['case' + n + ':first']: original['case:first'], ['case' + n + ':second']: original['case:second'] });
+    assert.equal(state.requirements.length, 2);
+    assert.equal(state.interview.assessment_pending_count, 2);
+  }
+
+  const shared = id => {
+    const plan = planWithFacts(id);
+    plan.issues.push({ ...plan.issues[0], id: 'other' });
+    return plan;
+  };
+  const start = await f.start(shared('before'));
+  const renamed = await f.api('update_legal_research', start, { plan: shared('after') });
+  assert.deepEqual(byTarget(renamed), { 'case:after': byTarget(start)['case:before'], 'other:after': byTarget(start)['other:before'] });
+  assert.equal(renamed.requirements.length, 2);
+});
+
 test('I5: exact IDs are reserved before new or renamed declarations are considered', async t => {
   const f = coverageFixture(); t.after(() => f.service.close());
   let state = await f.start(planWithFacts('original'));

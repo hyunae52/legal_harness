@@ -38,6 +38,16 @@ test('repeated issue ID changes keep only current candidate bindings in requests
   assert.equal(s.ledger.candidates[0].candidate_id, original.candidate_id);
 });
 
+test('restoring one omitted issue also restores its review obligation from the original discovery', async t => {
+  const { f, state } = await discover(t);
+  const kept = await f.api('update_legal_research', state, { plan: plan(0, 1) });
+  assert.deepEqual(kept.ledger.candidates[0].issue_ids, ids(kept.plan));
+  const restored = await f.api('update_legal_research', kept, { plan: plan(0, 2) });
+  assert.deepEqual(restored.ledger.candidates[0].issue_ids, ids(restored.plan));
+  const coverage = researchCoverage(restored.plan, restored.revision, restored.evidence, restored.attempts, restored.ledger);
+  assert.ok(candidateGaps(coverage, { issue_id: ids(restored.plan)[1] }).some(g => g.code === 'CANDIDATE_BODY_REQUIRED'));
+});
+
 test('out-of-scope candidates remain auditable and rediscovery binds only the new issues', async t => {
   const { state } = await discover(t);
   const changed = plan(1, 1);

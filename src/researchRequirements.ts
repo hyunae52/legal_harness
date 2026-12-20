@@ -71,19 +71,23 @@ function matchPriorRequirements(targets: RequirementTarget[], previous: Requirem
 
   // A rename must be unambiguous on both sides. Iteration order cannot decide which
   // requirement keeps its identity if multiple new declarations fit an old one.
-  const unclaimed = previous.filter(r => !used.has(r.requirement_id));
-  const fallback = targets.filter(target => !matches.has(target)).map(target => ({ target,
-    candidates: unclaimed.filter(r => r.target.kind === target.target.kind
-      && (r.issue_id === target.issue_id || normal(r.issue_question) === normal(target.issue_question))
-      && (r.target.id === target.target.id || target.target.kind === 'fact' && normal(r.description) === normal(target.description))),
-  }));
-  const candidateCounts = new Map<string, number>();
-  for (const { candidates } of fallback) for (const candidate of candidates) {
-    const id = candidate.requirement_id;
-    candidateCounts.set(id, (candidateCounts.get(id) ?? 0) + 1);
-  }
-  for (const { target, candidates } of fallback) {
-    if (candidates.length === 1 && candidateCounts.get(candidates[0].requirement_id) === 1) bind(target, candidates[0]);
+  // Prefer retaining one exact ID over a match based only on two descriptions.
+  for (const keepOneId of [true, false]) {
+    const unclaimed = previous.filter(r => !used.has(r.requirement_id));
+    const fallback = targets.filter(target => !matches.has(target)).map(target => ({ target,
+      candidates: unclaimed.filter(r => r.target.kind === target.target.kind
+        && (!keepOneId || r.issue_id === target.issue_id || r.target.id === target.target.id)
+        && (r.issue_id === target.issue_id || normal(r.issue_question) === normal(target.issue_question))
+        && (r.target.id === target.target.id || target.target.kind === 'fact' && normal(r.description) === normal(target.description))),
+    }));
+    const candidateCounts = new Map<string, number>();
+    for (const { candidates } of fallback) for (const candidate of candidates) {
+      const id = candidate.requirement_id;
+      candidateCounts.set(id, (candidateCounts.get(id) ?? 0) + 1);
+    }
+    for (const { target, candidates } of fallback) {
+      if (candidates.length === 1 && candidateCounts.get(candidates[0].requirement_id) === 1) bind(target, candidates[0]);
+    }
   }
   return { matches, used };
 }

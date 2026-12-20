@@ -97,6 +97,47 @@ test('I3: rebindable judgments without an observed version do not count as requi
     { code: 'REQUIREMENT_VERSION_MISMATCH' });
 });
 
+test('I3: search availability cannot stand in for exhausted requirement receipt or body budget', async t => {
+  const f = coverageFixture(() => ({ result: { content: [{ type: 'text', text:
+    '기본 정보:\n사건번호: 2099두10002\n법원: 대법원\n전문:\n[합성 판결] 합성 등록 요건 판단.' }] } }),
+  { limits: { maxReceipts: 1, maxAttempts: 2 } });
+  t.after(() => f.service.close());
+  let state = await f.start(planWithRequirement());
+  state = await f.api('research_legal_sources', state, { issue_ids: ['case'], purpose: 'context', tool: 'get_decision_text',
+    arguments: { id: 'synthetic-judgment', domain: 'prec', full: true } });
+  assert.equal(state.evidence[0].document_version, 'unknown');
+  assert.equal(state.recovery.remaining_receipts, 0);
+  assert.ok(state.recovery.remaining_body_bytes > 0);
+  assert.ok(state.recovery.available_actions.includes('retrieve'));
+
+  const exhaustedBody = { ...state, recovery: { ...state.recovery, remaining_receipts: 1, remaining_body_bytes: 0 } };
+  const expected = { issues: [{ issue_id: 'case', action: 'review_with_gaps' }] };
+  for (const budget of [state, exhaustedBody]) {
+    const status = summary(budget);
+    assert.equal(status.retrieval_progress.retrieval_allowed, true);
+    for (const response of [status, requirementsPage(budget)]) {
+      assert.equal(response.next_step_guide.stage, 'review');
+      assert.deepEqual(response.next_step_guide.requirement_sources, expected);
+      assert.ok(!response.next_step_guide.rules.some(rule => rule.includes('research_legal_sources')));
+    }
+  }
+});
+
+test('I3: an eligible current source gets a review fallback when no new body fits', async t => {
+  const f = coverageFixture(undefined, { limits: { maxReceipts: 1, maxAttempts: 2 } });
+  t.after(() => f.service.close());
+  const state = await f.law(await f.start(planWithRequirement()));
+  assert.ok(state.recovery.available_actions.includes('retrieve'));
+  assert.equal(state.recovery.remaining_receipts, 0);
+  for (const response of [summary(state), requirementsPage(state)]) {
+    const guide = response.next_step_guide;
+    assert.equal(guide.stage, 'requirements');
+    assert.equal(guide.requirement_sources.issues[0].action, 'assess');
+    assert.ok(guide.rules.some(rule => rule.includes('후보가 쟁점과 관련 없으면') && rule.includes('조건부·유보')));
+    assert.ok(!guide.rules.some(rule => rule.includes('research_legal_sources')));
+  }
+});
+
 test('I3: each prior issue body is offered first and a removed issue needs an explicit current scope', async t => {
   const f = coverageFixture(); t.after(() => f.service.close());
   const plan = planWithRequirement();

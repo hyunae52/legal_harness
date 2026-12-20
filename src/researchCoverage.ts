@@ -74,11 +74,14 @@ export function addCandidates(ledger: CandidateLedger, attempt: ResearchAttempt,
   }
   return next;
 }
-export function carryCandidates(ledger: CandidateLedger, oldPlan: Plan | undefined, plan: Plan): CandidateLedger {
+export function carryCandidates(ledger: CandidateLedger, oldPlan: Plan | undefined, plan: Plan, attempts: ResearchAttempt[] = []): CandidateLedger {
   const next = structuredClone(ledger);
+  const discoveries = new Map(attempts.map(a => [a.attempt_id, a.issue_ids]));
   for (const candidate of next.candidates) {
     const previousIds = candidate.unmapped_issue_ids ?? candidate.issue_ids;
-    const mapped = plan.issues.filter(i => previousIds.includes(i.id)
+    // A dropped issue may return while another issue has stayed in scope.
+    const originalIds = new Set(candidate.discovered_in.flatMap(id => discoveries.get(id) ?? []));
+    const mapped = plan.issues.filter(i => previousIds.includes(i.id) || originalIds.has(i.id)
       || oldPlan?.issues.some(old => candidate.issue_ids.includes(old.id) && normalizeQuery(old.question) === normalizeQuery(i.question))).map(i => i.id);
     candidate.state = mapped.length ? 'reassessment_required' : 'out_of_current_scope';
     // Original bindings live in the discovery attempts. Keep at most one plan's
