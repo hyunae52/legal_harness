@@ -1,0 +1,86 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { createServer } from 'node:http';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { fileURLToPath } from 'node:url';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { createApp } from '../dist/app.js';
+import { KoreanLawClient, LawMcpError, koreanLawOptionsFromEnv } from '../dist/koreanLawClient.js';
+import { LegalRetrievalClient, TaxLawClient } from '../dist/taxLawClient.js';
+import { ResourceBudgets } from '../dist/resourceBudgets.js';
+
+const run = promisify(execFile), pause = ms => new Promise(resolve => setTimeout(resolve, ms));
+const safeEnv = Object.fromEntries(['PATH', 'Path', 'SystemRoot', 'SYSTEMROOT', 'TEMP', 'TMP', 'HOME', 'USERPROFILE']
+  .filter(key => process.env[key]).map(key => [key, process.env[key]]));
+const bridgePath = fileURLToPath(new URL('../scripts/hermes-mcp-bridge.mjs', import.meta.url));
+async function host(t, law, options = {}) {
+  const runtime = createApp({ law, env: { TAXLAB_PUBLIC_ACCESS: '1', TAXLAB_PUBLIC_SESSION_SECRET: 'offline-timeout-test-secret-for-regressions' }, ...options });
+  const server = createServer(runtime.app);
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(async () => {
+    server.closeAllConnections();
+    await runtime.close();
+    await new Promise(resolve => server.close(resolve));
+  });
+  return `http://127.0.0.1:${server.address().port}`;
+}
+
+test('desktop catalog and doctor survive a provider cold start longer than 20 seconds', { timeout: 40000 }, async t => {
+  const law = new KoreanLawClient({ server: { command: process.execPath,
+    args: [fileURLToPath(new URL('fixtures/law-mcp-server.mjs', import.meta.url)), '--start-delay=21000'], env: safeEnv },
+    connectTimeoutMs: 60000, requestTimeoutMs: 60000, maxConcurrentCalls: 3,
+    releaseVersion: '1.0.0', credentialPolicy: 'none' });
+  const origin = await host(t, law);
+  const env = { ...safeEnv, TAXLAB_SERVER_URL: origin, TAXLAB_ALLOW_LOOPBACK_HTTP: '1' };
+  const client = new Client({ name: 'cold-catalog-test', version: '1' });
+  const transport = new StdioClientTransport({ command: process.execPath, args: [bridgePath], env, stderr: 'pipe' });
+  transport.stderr?.on('data', () => {});
+  t.after(async () => { await client.close(); await transport.close(); });
+  await client.connect(transport, { timeout: 10000 });
+  const [catalog, doctor] = await Promise.allSettled([
+    client.listTools(undefined, { timeout: 30000 }),
+    run(process.execPath, [bridgePath, '--doctor'], { env, windowsHide: true, timeout: 30000 }),
+  ]);
+  assert.equal(catalog.status, 'fulfilled', catalog.reason?.message);
+  assert.ok(catalog.value.tools.some(tool => tool.name === 'search_law'));
+  assert.equal(doctor.status, 'fulfilled', JSON.stringify({ message: doctor.reason?.message, stdout: doctor.reason?.stdout, stderr: doctor.reason?.stderr, killed: doctor.reason?.killed }));
+  assert.equal(JSON.parse(doctor.value.stdout).status, 'ok');
+});
+
+const tax = () => new TaxLawClient({ callTool: async () => { throw Error('Unexpected tax lookup'); }, close: async () => {} });
+test('HTTP deadline leaves time to send local discover fallback after provider timeout and cleanup', async t => {
+  // Scale the real default budgets together; retain a small child-cleanup delay.
+  const scale = 120, providerMs = koreanLawOptionsFromEnv({}).requestTimeoutMs / scale;
+  const responseMs = new ResourceBudgets({}).limits.responseMs / scale;
+  const law = { listTools: async () => ({ tools: [{ name: 'get_annexes', inputSchema: { type: 'object' } }] }),
+    callTool: async () => { await pause(providerMs + 25); throw new LawMcpError(504, 'MCP_TIMEOUT', 'Offline timeout fixture'); }, close: async () => {} };
+  const retrieval = new LegalRetrievalClient(law, tax());
+  await retrieval.listTools();
+  const origin = await host(t, retrieval, { resourceOptions: { limits: { responseMs } } });
+  const client = new Client({ name: 'fallback-deadline-test', version: '1' });
+  await client.connect(new StreamableHTTPClientTransport(new URL(origin + '/mcp')));
+  t.after(() => client.close());
+  const result = await client.callTool({ name: 'discover_tools', arguments: { intent: 'search_tax_forms' } }, undefined, { timeout: 2000 });
+  assert.equal(result.isError, false);
+  const text = result.content.filter(block => block.type === 'text').map(block => block.text).join('\n');
+  assert.match(text, /search_tax_forms/);
+  assert.match(text, /upstream_discover_unavailable/);
+});
+
+test('cold discover does not spend a second provider timeout after catalog failure', async () => {
+  let lists = 0, calls = 0;
+  const unavailable = new LawMcpError(503, 'MCP_UNAVAILABLE', 'Offline catalog fixture');
+  const law = { listTools: async () => { lists++; throw unavailable; },
+    callTool: async () => { calls++; throw unavailable; }, close: async () => {} };
+  const retrieval = new LegalRetrievalClient(law, tax());
+  const local = await retrieval.callTool('discover_tools', { intent: 'search_tax_forms' });
+  assert.equal(local.result.structuredContent.upstream_discover_unavailable, true);
+  assert.equal(lists, 1);
+  assert.equal(calls, 0);
+  await assert.rejects(retrieval.callTool('discover_tools', { intent: 'unmatched fixture' }), error => error === unavailable);
+  assert.equal(lists, 2);
+  assert.equal(calls, 0);
+});

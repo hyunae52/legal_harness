@@ -227,8 +227,9 @@ export class LegalRetrievalClient {
       if (!intent) {
         throw new LawMcpError(400, 'INVALID_INPUT', 'discover_tools requires a non-empty string intent.');
       }
+      let catalogFailure: { error: unknown } | undefined;
       if (!this.foldedLawDefs.size) {
-        try { await this.listTools(); } catch { /* Law provider may be offline; still match folded taxlaw tools. */ }
+        try { await this.listTools(); } catch (error) { catalogFailure = { error }; }
       }
       const foldedCandidates: Tool[] = [
         ...this.foldedLawDefs.values(),
@@ -248,6 +249,9 @@ export class LegalRetrievalClient {
         })
         .map(toFoldedEntry);
       try {
+        // Catalog initialization already consumed the provider's connection budget.
+        // Use the local fallback (or the same error), without another startup attempt.
+        if (catalogFailure) throw catalogFailure.error;
         const upstream = await this.law.callTool(name, args);
         const mentionedFolded = new Set<string>();
         const rewrittenContent = upstream.result.content.map(block => {

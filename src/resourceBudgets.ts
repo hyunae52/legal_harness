@@ -2,7 +2,8 @@ import { ServiceError, type Actor } from './contracts.js';
 import { actorBudgetKey } from './publicAccess.js';
 
 const defaults = { requestRpm: 600, actorRequestRpm: 180, lookupRpm: 120, actorLookupRpm: 60,
-  maxActors: 1024, responseMs: 60_000, responseBytes: 4_194_304 };
+  // A 60s provider deadline must settle and deliver its error/fallback before HTTP closes.
+  maxActors: 1024, responseMs: 75_000, responseBytes: 4_194_304 };
 export interface ResourceOptions { now?: () => number; limits?: Partial<typeof defaults> }
 export function positiveLimit(value: unknown, fallback: number): number {
   const parsed = value === undefined ? fallback : typeof value === 'number' ? value : Number(value);

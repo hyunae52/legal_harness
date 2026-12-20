@@ -14,6 +14,9 @@ const token = process.env.TAXLAB_API_KEY || process.env.TAXLAB_AUTH_TOKEN;
 const headers = process.env.TAXLAB_AUTH_TOKEN ? {authorization:'Bearer '+process.env.TAXLAB_AUTH_TOKEN} : token ? {'x-api-key':token} : {};
 const connectTimeout=Number(process.env.TAXLAB_CONNECT_TIMEOUT_MS||15000);
 if(!Number.isInteger(connectTimeout)||connectTimeout<250||connectTimeout>30000)throw new Error('Invalid bridge connection timeout.');
+// Providers can use 60s; the server reserves 15s for cleanup/response delivery.
+// Keep the bridge outside that deadline, including catalog discovery and doctor.
+const requestOptions={timeout:90000,maxTotalTimeout:90000,resetTimeoutOnProgress:false};
 const safeFetch = (url, init) => {
   if (new URL(url).origin !== origin.origin) throw new Error('Cross-origin MCP request blocked.');
   return fetch(url,{...init,redirect:'error'});
@@ -47,19 +50,21 @@ process.once('SIGINT',()=>void close());process.once('SIGTERM',()=>void close())
 try {
   if(process.argv.includes('--doctor')) {
     const health=await safeFetch(new URL('/health',origin),{headers,signal:AbortSignal.timeout(10000)});
+    await health.body?.cancel();
     if(!health.ok) throw new Error('Health failed');
-    const tools=await(await getRemote()).listTools(undefined,{timeout:15000});
+    const tools=await(await getRemote()).listTools(undefined,requestOptions);
     if(!tools.tools.some(t=>t.name==='search_law')) throw new Error('Catalog missing law tools');
-    console.log(JSON.stringify({status:'ok',origin:origin.origin,tools:tools.tools.length}));await close();
+    await close();
+    // This one-shot command must exit after flushing its result, even if the HTTP
+    // stack retains an idle connection timer after the MCP session is closed.
+    process.stdout.write(JSON.stringify({status:'ok',origin:origin.origin,tools:tools.tools.length})+'\n',()=>process.exit(0));
   } else {
     const instructions=(await getRemote(Math.min(connectTimeout,2000)).then(c=>c.getInstructions()).catch(()=>undefined))||defaultInstructions;
     local=new Server({name:'taxlab-legal-bridge',version:'2.5.0'},{capabilities:{tools:{}},instructions});
-    local.setRequestHandler(ListToolsRequestSchema,async()=>await(await getRemote()).listTools(undefined,{timeout:20000}));
+    local.setRequestHandler(ListToolsRequestSchema,async()=>await(await getRemote()).listTools(undefined,requestOptions));
     // A lost response may already have committed a failure receipt. Do not replay.
     local.setRequestHandler(CallToolRequestSchema,async request=>{
-      // Server retrieval: <=45s including child connection, then <=4s SDK cleanup;
-      // allow authentication/network margin without automatically replaying writes.
-      try{return await(await getRemote()).callTool(request.params,undefined,{timeout:60000,maxTotalTimeout:60000,resetTimeoutOnProgress:false});}
+      try{return await(await getRemote()).callTool(request.params,undefined,requestOptions);}
       catch{await remote?.close();remote=undefined;return {isError:true,content:[{type:'text',text:'Remote request failed. Check connection; for writes, query the existing receipt before retrying.'}]};}
     });
     local.onclose=()=>void close();
