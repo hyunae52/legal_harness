@@ -150,7 +150,7 @@ export const researchRoutes: Record<ResearchTool, string> = {
 };
 const publishedDescriptions: Record<ResearchTool, string> = {
   start_legal_research: '사건 판단 연구를 시작하고 쟁점·필수 사실·기준일을 등록합니다. 응답의 next_step_guide를 따르세요.',
-  update_legal_research: '계획 교체, 요건 필요성 평가(requirement_assessments), 또는 독립 안내 승격 중 하나를 반영합니다. 최신 응답의 revision과 state_version을 expected_revision과 expected_state_version에 넣으세요.',
+  update_legal_research: '계획 교체·요건 평가·독립 안내 승격 중 하나를 반영합니다. 최신 revision과 state_version을 expected_revision과 expected_state_version에 넣으세요.',
   get_legal_research: '현재 연구 요약, 페이지별 목록(worklist/requirements/evidence_index 등), 또는 선택 원문(evidence_ids)을 조회합니다.',
   reuse_legal_evidence: '계획 revision 변경 후 보관 중인 기존 원문을 현재 쟁점에 다시 연결합니다.',
   answer_legal_question: 'interview.next_question에 대한 사용자 답변(사실·날짜·미확인) 1건을 기록합니다.',
