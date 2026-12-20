@@ -154,7 +154,7 @@ const publishedDescriptions: Record<ResearchTool, string> = {
   get_legal_research: '현재 연구 요약, 페이지별 목록(worklist/requirements/evidence_index 등), 또는 선택 원문(evidence_ids)을 조회합니다.',
   reuse_legal_evidence: '계획 revision 변경 후 보관 중인 기존 원문을 현재 쟁점에 다시 연결합니다.',
   answer_legal_question: 'interview.next_question에 대한 사용자 답변(사실·날짜·미확인) 1건을 기록합니다.',
-  research_legal_sources: '공식 법령·판례·예규 도구를 호출해 연구에 귀속된 evidence_id와 원문을 확보합니다. 지방세 유권해석 목록 조회 시 arguments.limit에 페이지당 건수(기본 10)를 지정하세요.',
+  research_legal_sources: '공식 법령·판례·예규 도구를 호출해 연구에 귀속된 evidence_id와 원문을 확보합니다.',
   run_required_legal_research: '확보된 법령 조문 앵커로 필수 판례·예규·후속 검색을 최대 4단계 자동 진행합니다.',
   review_legal_reasoning: '최종 초안의 주장·원문 인용·반론·적용 시점·범위 연결 구조를 검사합니다.',
   prepare_reasoning_review: '저장된 v2 분석과 답변으로 재검토 자료 묶음(review_packet)을 생성합니다.',

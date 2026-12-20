@@ -26,17 +26,31 @@ test('pinned lookup schema exposes duplicate-number context', () => {
   assert.equal(lookup.inputSchema.additionalProperties, false);
 });
 
-test('OLTA list calls send the provider default for an omitted limit and preserve explicit limits', async () => {
-  const limits = [];
+test('only OLTA list searches receive a default limit', async () => {
+  const forwarded = [];
   const client = new TaxLawClient({ callTool: async (_name, args) => {
-    limits.push(args.limit);
+    forwarded.push({ ...args });
     return { result: response('OK', { total: 0, items: [] }) };
   } });
   const query = { query: 'fixture' };
   await client.callTool('search_local_tax_interpretations', query);
+  await client.callTool('search_local_tax_decisions', query);
   await client.callTool('search_local_tax_decisions', { ...query, limit: 5 });
+  await client.callTool('search_local_tax_interpretations', { document_number: 'fixture-document' });
+  await client.callTool('search_local_tax_decisions', { ...query, case_number: 'fixture-case' });
+  await client.callTool('search_local_tax_interpretations', { document_number: 'fixture-document', limit: 5 });
+  await client.callTool('lookup_local_tax_document', { document_number: 'fixture-document' });
   await client.callTool('search_tax_interpretations', query);
-  assert.deepEqual(limits, [10, 5, undefined]);
+  assert.deepEqual(forwarded, [
+    { ...query, limit: 10 },
+    { ...query, limit: 10 },
+    { ...query, limit: 5 },
+    { document_number: 'fixture-document' },
+    { ...query, case_number: 'fixture-case' },
+    { document_number: 'fixture-document', limit: 5 },
+    { document_number: 'fixture-document' },
+    query,
+  ]);
   assert.equal(Object.hasOwn(query, 'limit'), false);
 });
 
