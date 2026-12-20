@@ -14,8 +14,8 @@ only when that match holds. A subsequent automatic provider update does not
 silently inherit permission to normalize empty results.
 
 Ordinary NTS `search_tax_interpretations` and `search_tax_decisions` lists, and
-the reviewed Law list scope below, may normalize a verified legacy NOT_FOUND
-into `isError: false`. Exact-number options, special modules, local tax and compound tools remain excluded. The
+the reviewed Law and OLTA list scopes below, may normalize a verified legacy NOT_FOUND
+into `isError: false`. Exact-number options, special modules and compound tools remain excluded. The
 classifier does not call a source, retry a request, widen a query or change limits.
 Existing successful content, IDs, order and provenance remain intact.
 Omitted list limits use the pinned public default of 10 in both classification
@@ -42,6 +42,24 @@ requires explicit XML root/count/page/empty-item validation and every attempted
 precedent search to be confirmed empty. A bare NOT_FOUND remains unclassified.
 Research retains its existing supported families and scope checks; the new
 signal does not add research families, skip another source or certify absence.
+
+**OLTA-provider support added on 2026-12-20.** The reviewed TaxLab
+`2.1.0.post3` fork backports upstream PR #27's compact
+`error.detail.emptyConfirmed: true` signal and the prerequisite explicit total
+checks. It retains the prior NTS proof implementation and locked dependencies;
+it is not an upgrade of all upstream 2.1.5 features. Both the NTS and OLTA
+contracts pin the exact reviewed commit separately.
+
+Only `search_local_tax_interpretations` (all/mois/moleg) and
+`search_local_tax_decisions` (all/tribunal/audit/court/constitutional), page 1,
+limit 1–50 (default 10), and supported query/tax-type/date arguments qualify.
+The marker must be boolean true inside a matching NOT_FOUND error envelope.
+Unknown versions/commits, exact numbers, unknown arguments, missing markers,
+contradictory payloads and actual errors remain unconfirmed. The provider
+requires every requested source to report explicit zero and no unresolved tax
+types. Normalized results retain `taxLevel: local` and use the existing
+`empty_confirmed` outcome. Research uses default 10 for this new empty result;
+existing positive-page handling and supported research families stay unchanged.
 
 NTS raw responses use a sparse facet array, not a total field. Two public empty
 fixtures verify the explicit empty-array form. This is the plan's documented
@@ -100,6 +118,8 @@ not evidence of improved search recall. Historical failures are not relabeled.
   runs the actual pinned Python provider against intercepted public/synthetic
   HTTP fixtures through direct MCP, REST and research. It also compares complete
   follow-up call sequences with the existing normal-empty research control.
+  OLTA cases additionally cover first-page zero, unknown tax types, later pages,
+  missing/contradictory totals, partial-source failures, timeouts and disabled rollback.
 - Existing `review:package`, runtime audit and secrets gates remain required.
 - CI installs the same immutable provider archive for the offline integration
   test before exporting a deployable main package.

@@ -19,14 +19,18 @@ export type RetrievalOperation = 'list_search' | 'exact_lookup' | 'body_read' | 
 export interface ProviderIdentity { name: 'nts' | 'law' | 'attachment'; version?: string; commit?: string }
 const contracts = JSON.parse(readFileSync(new URL('../upstreams/search-outcome-contracts.json', import.meta.url), 'utf8')) as {
   law: { version: string };
+  olta: { version: string; commit: string };
   nts: { version: string; commit: string; contract: string; schema: string };
 };
 export const LAW_EMPTY_CONFIRMED_VERSION = contracts.law.version;
+export const TAXLAW_EMPTY_CONFIRMED_VERSION = contracts.olta.version;
 const object = (value: unknown): Record<string, unknown> => value && typeof value === 'object' && !Array.isArray(value)
   ? value as Record<string, unknown> : {};
 export const outcomeEnabled = (env: NodeJS.ProcessEnv) => env.TAXLAB_SEARCH_OUTCOME_V1 === 'true';
 export const supportsNtsProof = (provider: { version?: string; commit?: string }) =>
   provider.version === contracts.nts.version && provider.commit === contracts.nts.commit;
+export const supportsLocalEmpty = (provider: { version?: string; commit?: string }) =>
+  provider.version === contracts.olta.version && provider.commit === contracts.olta.commit;
 
 const lists = new Set(['search_decisions', 'search_law', 'search_tax_interpretations', 'search_tax_decisions',
   'search_local_tax_interpretations', 'search_local_tax_decisions', 'search_tax_guidance', 'search_tax_forms']);
@@ -64,6 +68,15 @@ export function ordinaryLawList(name: string, args: Record<string, unknown>): bo
     && Object.keys(options).every(key => args.domain === 'precedent' && ['court', 'search'].includes(key))
     && (options.court === undefined || (typeof options.court === 'string' && options.court.trim().length > 0))
     && (options.search === undefined || [1, 2, '1', '2', 'both'].includes(options.search as string | number));
+}
+/** The compact OLTA marker only covers ordinary first-page searches. */
+export function ordinaryLocalList(name: string, args: Record<string, unknown>): boolean {
+  const limit = args.limit ?? NTS_LIST_DEFAULT_LIMIT;
+  const types = name === 'search_local_tax_interpretations' ? ['all', 'mois', 'moleg']
+    : name === 'search_local_tax_decisions' ? ['all', 'tribunal', 'audit', 'court', 'constitutional'] : [];
+  return retrievalOperation(name, args) === 'list_search' && types.includes(String(args.type ?? 'all'))
+    && Object.keys(args).every(key => ['query', 'type', 'tax_type', 'date_from', 'date_to', 'page', 'limit'].includes(key))
+    && (args.page ?? 1) === 1 && Number.isSafeInteger(limit) && Number(limit) >= 1 && Number(limit) <= 50;
 }
 export interface OutcomeEvent {
   tool: string; operation: RetrievalOperation; outcome: RetrievalOutcome;
@@ -116,6 +129,19 @@ export function classifyRetrieval(name: string, args: Record<string, unknown>, p
       recovered = true;
     }
   }
+  const localDetail = object(object(data.error).detail);
+  if (provider.name === 'nts' && supportsLocalEmpty(provider) && ordinaryLocalList(name, args)
+    && result?.isError === true && code === 'NOT_FOUND' && data.ok === false && object(data.error).code === 'NOT_FOUND'
+    && localDetail.emptyConfirmed === true && !data.unresolvedTaxTypes && !localDetail.unresolvedTaxTypes
+    && data.total === undefined && data.items === undefined && localDetail.items === undefined
+    && (localDetail.total === undefined || localDetail.total === 0)) {
+    const payload = { taxLevel: 'local', domain: name === 'search_local_tax_interpretations' ? 'interpretation' : 'decision',
+      total: 0, page: 1, limit, items: [],
+      message: '이 검색 조건과 지방세법령정보시스템 자료원에서 확인된 검색 결과가 0건입니다.',
+      guardrail: '해당 호출 범위만 뜻합니다. 다른 자료원의 부존재, 연구 완료 또는 법률 결론의 확정을 뜻하지 않습니다.' };
+    result = { isError: false, structuredContent: payload, content: [{ type: 'text', text: JSON.stringify(payload) }] };
+    outcome = 'empty_confirmed'; recovered = true;
+  }
   if (provider.name === 'law' && provider.version === LAW_EMPTY_CONFIRMED_VERSION && ordinaryLawList(name, args)
     && result?.isError === true && code === 'NOT_FOUND' && result._meta?.emptyConfirmed === true
     && result.structuredContent === undefined) {
@@ -126,7 +152,7 @@ export function classifyRetrieval(name: string, args: Record<string, unknown>, p
     outcome = 'empty_confirmed'; recovered = true;
   }
   const event: OutcomeEvent = { tool: name, operation, outcome, provider: provider.name,
-    provider_version: provider.name === 'nts' && supportsNtsProof(provider) ? contracts.nts.version
+    provider_version: provider.name === 'nts' && (supportsNtsProof(provider) || supportsLocalEmpty(provider)) ? provider.version!
       : provider.name === 'law' && provider.version === LAW_EMPTY_CONFIRMED_VERSION ? LAW_EMPTY_CONFIRMED_VERSION : 'unsupported', code };
   if (result) {
     const metadata = { [OUTCOME_META]: { version: OUTCOME_VERSION, operation, status: outcome } };
