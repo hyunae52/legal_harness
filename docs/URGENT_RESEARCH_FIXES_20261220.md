@@ -14,4 +14,11 @@ Sources: the 2026-12-20 timeout review and AGY's `Regal Harness Develop Meeting`
 
 ## Research integrity scope
 
-C1 (required candidates), C2 (statute/annex parsing), and C4 (bounded retries without treating unproved emptiness as success) are the next urgent fixes. Remaining AGY findings retain their own verification status; this log does not declare them resolved.
+C1 (required candidates), C2 (statute/annex parsing), and C4 (bounded retries without treating unproved emptiness as success) are the urgent fixes. Remaining AGY findings retain their own verification status; this log does not declare them resolved.
+
+### C1: required candidate adoption
+
+- Required-search registration now uses the same normalized search signature as obligation completion, including omitted defaults.
+- Candidates from a previously exploratory search are promoted when that search is adopted by a current required obligation. Coverage calculation does not mutate the historical candidate ledger.
+- Before the fix both omitted-display and pre-anchor searches incorrectly returned structurally_complete without reading the discovered precedent. Both now return blocked/CANDIDATE_BODY_REQUIRED, just like the explicit-default control.
+- All 60 integrity, authority coverage and follow-up regressions passed after this change.

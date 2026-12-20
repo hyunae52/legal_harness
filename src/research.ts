@@ -8,7 +8,7 @@ import { inspectResearch, coreEvidenceIds } from './researchReview.js';
 import { interviewState, applyInterviewAnswer, type Deferral } from './researchInterview.js';
 import { actorBudgetKey } from './publicAccess.js';
 import { coveragePolicy, researchCoverage, addCandidates, carryCandidates, nextRequiredResearchStep, candidateBody, requiresCoreAdoption, type CandidateLedger } from './researchCoverage.js';
-import { observeSearch, searchFamily } from './researchSearch.js';
+import { observeSearch, searchFamily, normalizedSearch } from './researchSearch.js';
 import { splitDocument, storedBytes as bytes, verifyManifest, type DocumentManifest } from './researchStorage.js';
 import { researchProgress } from './researchProgress.js';
 import { applyResearchProfiles } from './researchProfiles.js';
@@ -183,10 +183,12 @@ export class ResearchService {
       : old.ledger.candidates.find(c => c.identity.document_id === input.arguments.ntst_dcm_id
         || (c.identity.document_number && c.identity.document_number === input.arguments.document_number));
     if (input.candidate_id && !expectedCandidate) throw new ServiceError(400, 'CANDIDATE_NOT_FOUND');
-    const requiredSearch = searchFamily(input.tool, input.arguments) !== 'unknown' ? this.coverage(old).obligations.find(o =>
-      o.obligation_id === input.obligation_id || (o.next_step?.tool === input.tool && digest(o.next_step.arguments) === digest(input.arguments)
-        && (o.purpose !== 'counter' || input.purpose === 'counter'))
-      || o.attempt_ids.some(id => old.attempts.some(a => a.attempt_id === id && a.tool === input.tool && a.arguments_hash === digest(input.arguments)))) : undefined;
+    const search = searchFamily(input.tool, input.arguments) !== 'unknown' ? normalizedSearch(input.tool, input.arguments) : undefined;
+    const requiredSearch = search ? this.coverage(old).obligations.find(o => input.issue_ids.includes(o.issue_id)
+      && (o.purpose !== 'counter' || input.purpose === 'counter')
+      && (o.obligation_id === input.obligation_id || (o.next_step?.tool === input.tool
+        && normalizedSearch(input.tool, o.next_step.arguments).signature === search.signature)
+      || o.attempt_ids.some(id => old.attempts.some(a => a.attempt_id === id && a.tool === input.tool && a.search?.signature === search.signature)))) : undefined;
     const attempt: ResearchAttempt = { attempt_id: randomUUID(), revision, issue_ids: input.issue_ids, purpose: input.purpose,
       tool: input.tool, arguments_hash: digest(input.arguments), status: 'pending',
       ...(input.obligation_id ? { obligation_id: input.obligation_id } : {}),

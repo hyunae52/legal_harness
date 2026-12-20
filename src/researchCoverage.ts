@@ -107,7 +107,8 @@ export function nextRequiredResearchStep(coverage: Coverage): ResearchStep | nul
 export function researchCoverage(plan: Plan, revision: number, evidence: ResearchEvidence[], attempts: ResearchAttempt[],
   storedLedger?: CandidateLedger, policy = coveragePolicy, coreEvidenceIds: string[] = []): Coverage {
   const current = attempts.filter(a => a.revision === revision), currentEvidence = evidence.filter(e => e.revision === revision);
-  let ledger = storedLedger ?? { candidates: [], overflow: false };
+  // Adoption is specific to this revision's obligations, not a mutation of historical discoveries.
+  let ledger = storedLedger ? structuredClone(storedLedger) : { candidates: [], overflow: false };
   if (!storedLedger) for (const a of attempts) ledger = addCandidates(ledger, a);
   const resolved: Coverage['resolved_attempts'] = [];
   const superseded = (a: ResearchAttempt) => current.find(b => b.attempt_id !== a.attempt_id && b.purpose === a.purpose
@@ -188,7 +189,13 @@ export function researchCoverage(plan: Plan, revision: number, evidence: Researc
             for (const h of accepted.search!.hits) {
               if (h.key === key) continue;
               const c = ledger.candidates.find(c => c.key === h.key);
-              if (c && !obligation.candidate_ids.includes(c.candidate_id)) obligation.candidate_ids.push(c.candidate_id);
+              if (c) {
+                // An earlier exploratory query may now discharge a required search.
+                // Its candidates then require exactly the same body/review checks.
+                const role = purpose === 'subsequent' ? 'subsequent' : 'primary';
+                if (role === 'primary' || c.discovery_role === 'exploratory') c.discovery_role = role;
+                if (!obligation.candidate_ids.includes(c.candidate_id)) obligation.candidate_ids.push(c.candidate_id);
+              }
             }
             if (accepted.search!.total === 0 && !broadened && digest(parameters) !== digest(broad)) return pages(broad, true);
             if (!accepted.search!.has_more) return true;
