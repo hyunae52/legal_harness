@@ -49,7 +49,7 @@ export function prepareUsageMail(report: Report, test = false, outcomeReport?: O
       `대상 ${outcomeReport.expected}회 / 기록 ${outcomeReport.recorded}회 / 누락 ${outcomeReport.missing}회`,
       ...(outcomeReport.started_at ? [`수집 시작: ${koreanTime(outcomeReport.started_at)}`] : []),
       ...outcomeReport.rows.sort((a, b) => b.calls - a.calls).map(row => `- ${row.tool} / ${row.operation} / ${labels[row.outcome]}: ${row.calls}회 (${row.provider_version}, 원래 코드 ${row.code})`),
-      '정상 0건은 검증된 국세청 일반 검색과 확인 신호가 있는 지원 버전의 법제처 search_decisions에 적용합니다. 미지원·미확인 응답은 자동 정상화하지 않습니다.',
+      '정상 0건은 검증된 국세청 일반 검색과 확인 신호가 있는 지원 버전의 지방세 일반 검색·법제처 search_decisions에 적용합니다. 미지원·미확인 응답은 자동 정상화하지 않습니다.',
       '수집 누락은 정상 0건이 아닙니다. 성공률 변화는 응답 분류 변경을 포함하며 검색 적중률 향상을 뜻하지 않습니다.');
   }
   const notes = ['처리가 끝난 시각을 기준으로 집계합니다. 오전 6시를 넘겨 완료된 호출은 다음 메일에 포함됩니다.',

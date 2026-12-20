@@ -1,0 +1,55 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { readFileSync } from 'node:fs';
+import { classifyRetrieval, OUTCOME_META } from '../dist/retrievalOutcome.js';
+import { observeSearch } from '../dist/researchSearch.js';
+import { validOutcomeEvent } from '../dist/outcomeStore.js';
+import { LawMcpError } from '../dist/koreanLawClient.js';
+
+const pin = JSON.parse(readFileSync(new URL('../upstreams/korean-taxlaw-mcp.json', import.meta.url), 'utf8'));
+const provider = { name: 'nts', version: pin.version, commit: pin.commit };
+const input = { query: 'public synthetic local query' };
+const empty = (marker = true, code = 'NOT_FOUND') => ({ isError: true, content: [],
+  structuredContent: { ok: false, error: { code, message: 'offline fixture', detail: { emptyConfirmed: marker } } } });
+const tools = ['search_local_tax_interpretations', 'search_local_tax_decisions'];
+
+test('OLTA: only the reviewed first-page marker normalizes a local list', () => {
+  for (const name of tools) {
+    const classify = (args = input, result = empty(), identity = provider) => classifyRetrieval(name, args, identity, result);
+    const result = classify();
+    assert.equal(result.recovered, true); assert.equal(result.event.outcome, 'empty_confirmed');
+    assert.equal(result.result.isError, false); assert.equal(validOutcomeEvent(result.event), true);
+    assert.equal(result.result.structuredContent.taxLevel, 'local');
+    assert.equal(result.result.structuredContent.total, 0); assert.equal(result.result.structuredContent.limit, 10);
+    assert.deepEqual(result.result.structuredContent.items, []);
+    const obs = observeSearch(name, input, { result: result.result });
+    if (name === tools[0]) {
+      assert.equal(obs.status, 'complete'); assert.equal(obs.total, 0); assert.equal(obs.page_size, 10);
+    } else assert.equal(obs.status, 'partial'); // No new research family is introduced.
+    for (const args of [{ ...input, page: 2 }, { ...input, page: '1' }, { ...input, limit: 0 },
+      { ...input, limit: 51 }, { ...input, type: 'local_gov' }, { ...input, ignored: true },
+      { ...input, document_number: 'fixture-1' }, { ...input, case_number: 'fixture-1' }, { ...input, emptyConfirmed: true }])
+      assert.equal(classify(args).recovered, false, JSON.stringify(args));
+    for (const identity of [{ ...provider, commit: 'unknown' }, { ...provider, version: '2.1.0.post2' },
+      { ...provider, version: 'future' }, { ...provider, name: 'law' }]) assert.equal(classify(input, empty(), identity).recovered, false);
+    for (const marker of [false, 'true', 1, null]) assert.equal(classify(input, empty(marker)).recovered, false);
+    for (const code of ['TIMEOUT', 'PARSE_ERROR', 'UPSTREAM_ERROR', 'RATE_LIMITED'])
+      assert.equal(classify(input, empty(true, code)).event.outcome, 'failed');
+    for (const change of [{ total: 1 }, { items: [{}] }, { unresolvedTaxTypes: ['unknown'] },
+      { error: { code: 'NOT_FOUND', detail: { emptyConfirmed: true, total: 1 } } },
+      { error: { code: 'NOT_FOUND', detail: { emptyConfirmed: true, unresolvedTaxTypes: ['unknown'] } } }]) {
+      const bad = empty(); Object.assign(bad.structuredContent, change);
+      assert.equal(classify(input, bad).recovered, false);
+    }
+    const timedOut = empty();
+    assert.equal(classifyRetrieval(name, input, provider, timedOut,
+      new LawMcpError(504, 'MCP_TIMEOUT', 'Offline timeout', timedOut)).recovered, false);
+    const noMarker = empty(); delete noMarker.structuredContent.error.detail.emptyConfirmed;
+    const missed = classify(input, noMarker);
+    assert.equal(missed.recovered, false);
+    if (name === tools[0]) assert.equal(observeSearch(name, input, { result: missed.result }).error_code, 'SEARCH_EMPTY_UNPROVED');
+    const positive = { isError: false, content: [], structuredContent: { total: 1, page: 1, limit: 10, items: [{ id: 'fixture' }] } };
+    assert.strictEqual(classify(input, positive).result.structuredContent, positive.structuredContent);
+    assert.equal(classify(input, positive).result._meta[OUTCOME_META].status, 'unclassified');
+  }
+});

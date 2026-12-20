@@ -1,8 +1,9 @@
 {
   "law": { "version": "4.15.58" },
+  "olta": { "version": "2.1.0.post3", "commit": "2f0f1d00eb2afab69c94d10963a649556405a6d5" },
   "nts": {
-    "version": "2.1.0.post2",
-    "commit": "99539cc6561df324914452dce93cb1af119e1e09",
+    "version": "2.1.0.post3",
+    "commit": "2f0f1d00eb2afab69c94d10963a649556405a6d5",
     "contract": "nts-document-list-v1",
     "schema": "ASIPDI002PR01/sparse-facets-v1"
   }
