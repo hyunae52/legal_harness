@@ -1,7 +1,18 @@
+type RequirementSourceStep =
+  | { issue_id: string; action: 'assess'; evidence_id: string }
+  | { issue_id: string; action: 'reuse'; manifest_id: string }
+  | { issue_id: string; action: 'retrieve' | 'review_with_gaps' };
+
+export interface RequirementSourceGuide {
+  issues: RequirementSourceStep[];
+  reuse_manifests?: { manifest_id: string; evidence_ids: string[] }[];
+}
+
 export interface StageGuide {
   stage: 'wait' | 'interview' | 'requirements' | 'retrieve' | 'review' | 'page' | 'session';
   rules: string[];
   profile_note?: string;
+  requirement_sources?: RequirementSourceGuide;
 }
 
 export interface StageGuideContext {
@@ -17,6 +28,7 @@ export interface StageGuideContext {
   evidenceCount?: number;
   priorRevisionEvidenceCount?: number;
   hasUnmappedRequirements?: boolean;
+  requirementSources?: RequirementSourceGuide;
   hasMore?: boolean;
   firstSession?: boolean;
   hasDeferredNotice?: boolean;
@@ -91,16 +103,36 @@ export function buildStageGuide(ctx: StageGuideContext): StageGuide | undefined 
   };
 
   if (ctx.nextAction === 'assess_requirements') {
-    if ((ctx.evidenceCount ?? 0) === 0 && !hasPriorBody && !canRetrieve) {
+    const sources = ctx.requirementSources;
+    const hasOnlyGaps = sources
+      ? sources.issues.every(issue => issue.action === 'review_with_gaps')
+      : (ctx.evidenceCount ?? 0) === 0 && !hasPriorBody && !canRetrieve;
+    if (hasOnlyGaps) {
       return {
         stage: 'review',
+        ...(sources ? { requirement_sources: sources } : {}),
         rules: buildReviewRules([
-          '조회 예산이 소진되고 재연결할 원문도 없어 추가 요건 평가가 불가합니다. 미해결 requirement_ids와 공백을 blocking_conditions에 연결해 조건부·유보 review_legal_reasoning을 제출하세요.',
+          '새 조회가 불가하고 해당 쟁점을 평가할 수 있는 원문도 없습니다. 미해결 requirement_ids와 공백을 blocking_conditions에 연결해 조건부·유보 review_legal_reasoning을 제출하세요.',
         ]),
       };
     }
     const reqRules = [];
-    if ((ctx.evidenceCount ?? 0) === 0) {
+    if (sources) {
+      reqRules.push('requirement_sources.issues에서 평가할 쟁점의 action을 따르세요. assess의 evidence_id는 원문 후보입니다. 실제로 요건을 뒷받침하는 직접 인용을 확인하세요.');
+      if (sources.reuse_manifests) {
+        reqRules.push('reuse는 원문이 대상 쟁점과 관련 있는 경우에만 reuse_legal_evidence를 호출하세요. 같은 manifest_id의 reuse_manifests.evidence_ids를 모두 전달하고 대상 issue_id는 issue_ids에 넣으세요.');
+      }
+      if (sources.issues.some(issue => issue.action === 'retrieve')) {
+        reqRules.push('retrieve는 해당 issue_id에 research_legal_sources로 완전한 원문을 확보하세요.');
+      }
+      if (sources.issues.some(issue => issue.action === 'review_with_gaps')) {
+        reqRules.push('review_with_gaps의 미해결 요건은 평가를 제출하지 말고 blocking_conditions에 연결해 조건부·유보로 검수하세요.');
+      }
+      if (sources.issues.some(issue => issue.action === 'assess' || issue.action === 'reuse')) {
+        reqRules.push(canRetrieve ? '후보가 쟁점과 관련 없으면 research_legal_sources로 현재 쟁점의 원문을 확보하세요.'
+          : '후보가 쟁점과 관련 없으면 미해결 요건으로 남겨 조건부·유보로 검수하세요.');
+      }
+    } else if ((ctx.evidenceCount ?? 0) === 0) {
       if (hasPriorBody) {
         reqRules.push('이전 revision에서 확보한 완전한 원문이 있으므로 재조회 대신 reuse_legal_evidence로 현재 쟁점에 재연결한 뒤 요건 필요성을 평가하세요.');
       } else {
@@ -108,14 +140,14 @@ export function buildStageGuide(ctx: StageGuideContext): StageGuide | undefined 
       }
     }
     if (ctx.hasUnmappedRequirements) {
-      reqRules.push('scope_status가 unmapped인 과거 요건은 status:"not_required_for_question"과 현재 scope_issue_id를 지정해 철회하세요.');
+      reqRules.push('scope_status가 unmapped인 과거 요건은 먼저 확인할 현재 scope_issue_id를 선택하세요. 그 쟁점의 원문으로 제외를 입증할 수 있으면 status:"not_required_for_question"과 scope_issue_id를 지정해 철회하세요.');
     }
     reqRules.push(
       '미평가 요건(unresolved)은 plan 없이 update_legal_research({research_id,expected_revision,expected_state_version,requirement_assessments:[{requirement_id,status:"required"|"not_required_for_question"|"unresolved",reason,basis:{kind:"source",version:"원문document_version",citation:{evidence_id,passage_id,quote,relation:"direct",reason}},scope_issue_id?}]})로 제출하세요. status가 required/not_required_for_question이면 basis(relation:"direct")가 필수입니다.',
       '원문에 근거 없는 막연한 요건은 사용자 질문이나 유보 조건으로 남기지 마세요.',
       ...addons,
     );
-    return { stage: 'requirements', rules: reqRules };
+    return { stage: 'requirements', rules: reqRules, ...(sources ? { requirement_sources: sources } : {}) };
   }
 
   if (canRetrieve && !ctx.hasNextStep && (ctx.retryAfterMs ?? 0) > 0) {

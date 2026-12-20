@@ -51,26 +51,63 @@ function withdrawnByProfile(r: Requirement, plan: Plan) {
       && !i.required_date_roles.includes(otherHomesDisposalDate));
 }
 
+type RequirementTarget = Pick<Requirement, 'issue_id' | 'issue_question' | 'target' | 'description'>;
+
+function matchPriorRequirements(targets: RequirementTarget[], previous: Requirement[]) {
+  const matches = new Map<RequirementTarget, Requirement>();
+  const used = new Set<string>();
+  const bind = (target: RequirementTarget, prior: Requirement) => {
+    matches.set(target, prior);
+    used.add(prior.requirement_id);
+  };
+
+  // Reserve exact IDs across all targets before considering text-based renames.
+  for (const target of targets) {
+    const same = previous.filter(r => r.issue_id === target.issue_id && r.target.kind === target.target.kind && r.target.id === target.target.id);
+    const current = same.filter(r => r.scope_status === 'current');
+    if (current.length === 1) bind(target, current[0]);
+    else if (same.length === 1) bind(target, same[0]);
+  }
+
+  // A rename must be unambiguous on both sides. Iteration order cannot decide which
+  // requirement keeps its identity if multiple new declarations fit an old one.
+  const unclaimed = previous.filter(r => !used.has(r.requirement_id));
+  const fallback = targets.filter(target => !matches.has(target)).map(target => ({ target,
+    candidates: unclaimed.filter(r => r.target.kind === target.target.kind
+      && (r.issue_id === target.issue_id || normal(r.issue_question) === normal(target.issue_question))
+      && (r.target.id === target.target.id || target.target.kind === 'fact' && normal(r.description) === normal(target.description))),
+  }));
+  const candidateCounts = new Map<string, number>();
+  for (const { candidates } of fallback) for (const candidate of candidates) {
+    const id = candidate.requirement_id;
+    candidateCounts.set(id, (candidateCounts.get(id) ?? 0) + 1);
+  }
+  for (const { target, candidates } of fallback) {
+    if (candidates.length === 1 && candidateCounts.get(candidates[0].requirement_id) === 1) bind(target, candidates[0]);
+  }
+  return { matches, used };
+}
+
 /** A model's required_* list registers a hypothesis, not proof that a legal condition exists. */
 export function makeRequirements(plan: Plan, revision: number, previous: Requirement[] = [],
   additions?: ReadonlyMap<string, ProfileAddition>): Requirement[] {
-  const out: Requirement[] = [], used = new Set<string>();
-  for (const issue of plan.issues) for (const [kind, targets] of [['fact', issue.required_fact_ids], ['date', issue.required_date_roles]] as const) {
-    for (const id of targets) {
-      const description = kind === 'fact' ? plan.facts.find(f => f.id === id)!.description : id;
-      const matches = previous.filter(r => !used.has(r.requirement_id) && r.target.kind === kind
-        && (r.issue_id === issue.id || normal(r.issue_question) === normal(issue.question))
-        && (r.target.id === id || kind === 'fact' && normal(r.description) === normal(description)));
-      const old = matches.length === 1 ? matches[0] : undefined, profile = registeredProfile(issue, kind, id);
-      const added = profile && kind === 'date' && id === otherHomesDisposalDate && additions?.get(issue.id);
-      if (old) used.add(old.requirement_id);
-      out.push({ requirement_id: old?.requirement_id ?? randomUUID(), revision, issue_id: issue.id, issue_question: issue.question,
-        target: { kind, id }, description, scope_status: 'current', status: profile ? 'required' : 'unresolved',
-        ...(added ? { profile_addition: added } : {}),
-        ...(profile ? { profile_key: profile, basis: { kind: 'profile', profile_key: profile } as const } : {}),
-        reason: profile ? '서버가 등록한 사건 연혁 확인 항목입니다.' : '법적 필요성은 원문과 질문 범위로 평가해야 합니다.' });
-    }
-  }
+  const issues = new Map(plan.issues.map(issue => [issue.id, issue]));
+  const descriptions = new Map(plan.facts.map(fact => [fact.id, fact.description]));
+  const targets = plan.issues.flatMap(issue => ([['fact', issue.required_fact_ids], ['date', issue.required_date_roles]] as const)
+    .flatMap(([kind, ids]) => ids.map((id): RequirementTarget => ({
+      issue_id: issue.id, issue_question: issue.question, target: { kind, id }, description: kind === 'fact' ? descriptions.get(id)! : id,
+    }))));
+  const { matches, used } = matchPriorRequirements(targets, previous);
+  const out = targets.map((target): Requirement => {
+    const { issue_id, target: { kind, id } } = target;
+    const profile = registeredProfile(issues.get(issue_id)!, kind, id);
+    const added = profile && kind === 'date' && id === otherHomesDisposalDate && additions?.get(issue_id);
+    return { ...target, requirement_id: matches.get(target)?.requirement_id ?? randomUUID(), revision,
+      scope_status: 'current', status: profile ? 'required' : 'unresolved',
+      ...(added ? { profile_addition: added } : {}),
+      ...(profile ? { profile_key: profile, basis: { kind: 'profile', profile_key: profile } as const } : {}),
+      reason: profile ? '서버가 등록한 사건 연혁 확인 항목입니다.' : '법적 필요성은 원문과 질문 범위로 평가해야 합니다.' };
+  });
   for (const old of previous.filter(r => !used.has(r.requirement_id))) {
     if (withdrawnByProfile(old, plan)) {
       out.push({ ...old, revision, scope_status: 'withdrawn', status: 'not_required_for_question',
@@ -89,6 +126,12 @@ export function requirementMissing(r: Requirement, plan: Plan) {
   return r.target.kind === 'fact' ? plan.facts.find(f => f.id === r.target.id)?.status !== 'provided'
     : !plan.event_dates.some(d => d.role === r.target.id && d.basis === 'provided' && d.precision === 'day');
 }
+
+export function hasRequirementSourceBody(evidence: ResearchEvidence) {
+  return evidence.body_scope === 'body_returned' && evidence.identity?.status === 'observed'
+    && evidence.units.every(unit => unit.source_access === 'available' && unit.body_scope === 'body_returned');
+}
+
 export function effectiveRequirements(records: Requirement[], plan: Plan, revision: number, evidence: ResearchEvidence[]) {
   return records.map(r => {
     if (r.status === 'unresolved') return r;
@@ -128,8 +171,7 @@ export function assessRequirements(records: Requirement[], input: RequirementAss
     } else if (change.basis?.kind === 'source') {
       const { citation, version } = change.basis, e = evidence.find(e => e.evidence_id === citation.evidence_id && e.revision === revision);
       if (!e) throw new ServiceError(409, 'REQUIREMENT_EVIDENCE_NOT_CURRENT');
-      if (e.body_scope !== 'body_returned' || e.units.some(u => u.source_access !== 'available' || u.body_scope !== 'body_returned')
-        || e.identity?.status !== 'observed') throw new ServiceError(409, 'REQUIREMENT_SOURCE_INCOMPLETE');
+      if (!hasRequirementSourceBody(e)) throw new ServiceError(409, 'REQUIREMENT_SOURCE_INCOMPLETE');
       if (!e.issue_ids.includes(scope)) throw new ServiceError(400, 'REQUIREMENT_SOURCE_SCOPE');
       if (version === 'unknown' || version !== e.document_version) throw new ServiceError(400, 'REQUIREMENT_VERSION_MISMATCH');
       const p = e.passages.find(p => p.passage_id === citation.passage_id), start = p?.text.indexOf(citation.quote) ?? -1;

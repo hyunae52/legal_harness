@@ -9,6 +9,7 @@ export const coveragePolicy = 'research-v9-bounded-retries-20261220';
 export interface Candidate {
   candidate_id: string; key: string; identity: SourceIdentity; title: string; related_laws: string;
   discovered_in: string[]; issue_ids: string[]; first_revision: number; last_revision: number;
+  unmapped_issue_ids?: string[];
   state: 'triage_pending' | 'reassessment_required' | 'out_of_current_scope';
   discovery_role?: 'primary' | 'subsequent' | 'exploratory'; statute?: SearchHit['statute'];
   retry_exhausted?: boolean; retry_after_ms?: number;
@@ -57,6 +58,10 @@ export function addCandidates(ledger: CandidateLedger, attempt: ResearchAttempt,
     const current = next.candidates.find(c => c.key === hit.key);
     if (current) {
       if (!current.discovered_in.includes(attempt.attempt_id)) current.discovered_in.push(attempt.attempt_id);
+      if (current.state === 'out_of_current_scope') {
+        current.state = 'reassessment_required';
+        delete current.unmapped_issue_ids;
+      }
       current.issue_ids = [...new Set([...current.issue_ids, ...attempt.issue_ids])]; current.last_revision = attempt.revision;
       if (role === 'primary' || current.discovery_role === 'exploratory') current.discovery_role = role;
       // Conflicting source observations cannot silently overwrite the original identity.
@@ -69,14 +74,18 @@ export function addCandidates(ledger: CandidateLedger, attempt: ResearchAttempt,
   }
   return next;
 }
-export function carryCandidates(ledger: CandidateLedger, oldPlan: Plan, plan: Plan): CandidateLedger {
+export function carryCandidates(ledger: CandidateLedger, oldPlan: Plan | undefined, plan: Plan): CandidateLedger {
   const next = structuredClone(ledger);
   for (const candidate of next.candidates) {
-    const mapped = plan.issues.filter(i => candidate.issue_ids.includes(i.id)
-      || oldPlan.issues.some(old => candidate.issue_ids.includes(old.id) && normalizeQuery(old.question) === normalizeQuery(i.question))).map(i => i.id);
+    const previousIds = candidate.unmapped_issue_ids ?? candidate.issue_ids;
+    const mapped = plan.issues.filter(i => previousIds.includes(i.id)
+      || oldPlan?.issues.some(old => candidate.issue_ids.includes(old.id) && normalizeQuery(old.question) === normalizeQuery(i.question))).map(i => i.id);
     candidate.state = mapped.length ? 'reassessment_required' : 'out_of_current_scope';
-    // An ID edit cannot erase a discovery. Unmapped history remains an explicit scope gap.
-    if (mapped.length) candidate.issue_ids = [...new Set([...candidate.issue_ids, ...mapped])];
+    // Original bindings live in the discovery attempts. Keep at most one plan's
+    // detached IDs for exact restoration, never include them in a current request.
+    candidate.issue_ids = mapped;
+    if (mapped.length) delete candidate.unmapped_issue_ids;
+    else candidate.unmapped_issue_ids = previousIds;
   }
   return next;
 }
@@ -125,7 +134,13 @@ export function researchCoverage(plan: Plan, revision: number, evidence: Researc
   const current = attempts.filter(a => a.revision === revision), currentEvidence = evidence.filter(e => e.revision === revision);
   // Adoption is specific to this revision's obligations, not a mutation of historical discoveries.
   let ledger = storedLedger ? structuredClone(storedLedger) : { candidates: [], overflow: false };
-  if (!storedLedger) for (const a of attempts) ledger = addCandidates(ledger, a);
+  if (!storedLedger) {
+    for (const a of attempts) ledger = addCandidates(ledger, a);
+    // Rebuilding from receipts has no earlier plan for matching renamed issues.
+    if (attempts.some(a => a.revision !== revision)) {
+      ledger = carryCandidates(ledger, undefined, plan);
+    }
+  }
   const resolved: Coverage['resolved_attempts'] = [];
   const superseded = (a: ResearchAttempt) => current.find(b => b.attempt_id !== a.attempt_id && b.purpose === a.purpose
     && digest([...b.issue_ids].sort()) === digest([...a.issue_ids].sort()) && ['completed', 'empty'].includes(b.status)

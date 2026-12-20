@@ -55,6 +55,7 @@ export const ResearchPlan = z.object({ query: text(20_000),
   }
 });
 const ref = { research_id: uuid, expected_revision: z.number().int().positive() };
+export const maxReuseEvidenceIds = 32;
 const Answer = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('fact'), value: text(2000), source: text(1000), other_home_disposals: otherHomeDisposals }).strict(),
   z.object({ kind: z.literal('date'), value: text(10), precision: z.enum(['day', 'month', 'year']), source: text(1000) }).strict(),
@@ -114,7 +115,7 @@ export const researchSchemas = {
     .refine(v => !v.cursor || v.cursor.view === v.view && !['summary', 'full', 'plan', 'review_packet'].includes(v.view), 'Cursor requires its original paged view')
     .refine(v => v.view === 'review_packet' ? Boolean(v.packet_id && v.packet_manifest_hash) && !v.cursor && !v.evidence_ids
       : !v.packet_id && !v.packet_manifest_hash && !v.packet_cursor, 'Packet pages require packet_id and packet_manifest_hash'),
-  reuse_legal_evidence: z.object({ ...ref, issue_ids: ids(12).min(1), evidence_ids: z.array(uuid).min(1).max(32) }).strict(),
+  reuse_legal_evidence: z.object({ ...ref, issue_ids: ids(12).min(1), evidence_ids: z.array(uuid).min(1).max(maxReuseEvidenceIds) }).strict(),
   answer_legal_question: z.object({ ...ref, expected_state_version: z.number().int().positive(), question_id: text(128), answer: Answer }).strict(),
   research_legal_sources: z.object({ ...ref, issue_ids: ids(12).min(1), purpose: z.enum(['support', 'counter', 'context', 'timing']),
     tool: text(128), arguments: z.record(z.string(), z.unknown()), request_id: uuid.optional(), candidate_id: text(80).optional() }).strict(),
