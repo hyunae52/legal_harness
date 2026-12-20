@@ -115,9 +115,13 @@ with tempfile.TemporaryDirectory(dir=execution_root, prefix='authority-pilot-') 
         # Grant only those tools for this local evaluation process, not PR publication or general MCP writes.
         permitted = ['start_legal_research', 'update_legal_research', 'get_legal_research', 'answer_legal_question',
                      'research_legal_sources', 'run_required_legal_research', 'reuse_legal_evidence', 'review_legal_reasoning']
-        # These pinned tools only retrieve published source material. Missing upstream annotations
-        # otherwise make the client refuse raw lookup before it reaches the server under test.
-        permitted += [t['name'] for t in json.loads((root / 'upstreams/korean-taxlaw-mcp.tools.json').read_text(encoding='utf-8'))]
+        if observed:
+            permitted += ['prepare_reasoning_review', 'submit_reasoning_review']
+        # Approve a pinned read-only tax tool only if it exists in the trial and the evaluator trusts it.
+        tax_catalog = Path('upstreams/korean-taxlaw-mcp.tools.json')
+        target_tax_tools = {tool['name'] for tool in json.loads((runtime / tax_catalog).read_text(encoding='utf-8'))}
+        trusted_tax_tools = json.loads((root / tax_catalog).read_text(encoding='utf-8'))
+        permitted += [tool['name'] for tool in trusted_tax_tools if tool['name'] in target_tax_tools]
         permitted += ['search_law', 'get_law_text', 'search_decisions', 'get_decision_text', 'legal_research', 'check_legal_sources']
         overrides = [value for tool in permitted for value in ['-c', f'mcp_servers.taxlab.tools.{tool}.approval_mode="approve"']]
         command[2:2] = overrides

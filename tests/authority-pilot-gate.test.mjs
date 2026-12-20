@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { execFile } from 'node:child_process';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, delimiter, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
@@ -46,6 +46,18 @@ test('authority pilot forwards and verifies both reasoning modes with artifacts 
   const { version, commit } = JSON.parse(await readFile('upstreams/korean-taxlaw-mcp.json', 'utf8'));
   const release = join(output, 'fixture-taxlaw-release.json');
   await writeFile(release, JSON.stringify({ version, commit, python: process.execPath, cwd: output }));
+  const historical = join(output, 'historical-build');
+  await mkdir(historical);
+  await Promise.all(['src', 'dist', 'rules', 'upstreams', 'package.json'].map(name =>
+    cp(resolve(name), join(historical, name), { recursive: true })));
+  await symlink(resolve('node_modules'), join(historical, 'node_modules'), process.platform === 'win32' ? 'junction' : 'dir');
+  const historicalCatalog = join(historical, 'upstreams', 'korean-taxlaw-mcp.tools.json');
+  const tools = JSON.parse(await readFile(historicalCatalog, 'utf8'));
+  const removed = 'get_tax_document', untrusted = 'publish_tax_fixture';
+  await writeFile(historicalCatalog, JSON.stringify([
+    ...tools.filter(tool => tool.name !== removed),
+    { name: untrusted, inputSchema: { type: 'object' } },
+  ]));
   const run = promisify(execFile);
   const env = Object.fromEntries(Object.entries(process.env)
     .filter(([name]) => ['SYSTEMROOT', 'SYSTEMDRIVE', 'WINDIR', 'PATHEXT', 'TEMP', 'TMP'].includes(name.toUpperCase())));
@@ -55,13 +67,20 @@ test('authority pilot forwards and verifies both reasoning modes with artifacts 
     const destination = join(output, String(enabled));
     // Node answers --version; its attempt to run `exec` in the empty trial directory cannot call a model.
     await run(process.platform === 'win32' ? 'python' : 'python3', [
-      resolve('scripts/run-authority-model-pilot.py'), '--codex', process.execPath, '--target', process.cwd(),
+      resolve('scripts/run-authority-model-pilot.py'), '--codex', process.execPath, '--target', enabled ? historical : process.cwd(),
       '--reasoning-v2', String(enabled), '--scenario', 'provider_failure', '--repetition', '1',
       '--taxlaw-release', release, '--output', destination,
     ], { env, timeout: 20000, windowsHide: true });
     const record = JSON.parse(await readFile(join(destination, 'run.json'), 'utf8'));
     assert.equal(record.reasoning_v2_requested, enabled);
     assert.equal(record.reasoning_v2_observed, enabled);
+    const permitted = new Set(record.authorized_evaluation_tools);
+    assert.equal(permitted.has('prepare_reasoning_review'), enabled);
+    assert.equal(permitted.has('submit_reasoning_review'), enabled);
+    assert.equal(permitted.has(removed), !enabled);
+    assert.equal(permitted.has(untrusted), false);
+    assert.equal(permitted.has('lookup_tax_document'), true);
+    assert.equal(permitted.has('submit_failure'), false);
     assert.equal(record.exit_code, 1);
     assert.equal(record.semantic_verdict, 'unreviewed');
     assert.match(await readFile(join(destination, 'model-stderr.log'), 'utf8'), /MODULE_NOT_FOUND/);
