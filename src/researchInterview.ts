@@ -49,7 +49,9 @@ export function applyInterviewAnswer(session: InterviewState, input: InterviewAn
   if (answer.kind === 'unknown') deferrals.push({ ...target, reason: answer.reason });
   else if (answer.kind === 'fact') {
     const fact = plan.facts.find(f => f.id === target.id)!;
+    if (answer.other_home_disposals && target.id !== 'housing_timeline') throw new ServiceError(400, 'INTERVIEW_ANSWER_KIND');
     Object.assign(fact, { status: 'provided', value: answer.value, source: answer.source });
+    if (answer.other_home_disposals) fact.other_home_disposals = answer.other_home_disposals;
   } else {
     const date = plan.event_dates.find(d => d.role === target.id)!;
     Object.assign(date, { basis: 'provided', precision: answer.precision, value: answer.value, source: answer.source });

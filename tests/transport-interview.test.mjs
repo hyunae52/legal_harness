@@ -103,6 +103,24 @@ test('TI-01/02: stateless SDK client, repeated IDs, authentication and legacy SS
   assert.equal(f.calls(), 0);
 });
 
+test('MCP accepts explicit disposal history on the timeline and returns it in the plan', async t => {
+  const f = await fixture(t), c = await f.client();
+  const homes = { query: '다주택 이력과 일시적 2주택', facts: [], event_dates: [],
+    issues: [{ id: 'homes', question: '일시적 2주택 여부', required_fact_ids: [], required_date_roles: [] }] };
+  const started = await c.callTool({ name: 'start_legal_research', arguments: { plan: homes } });
+  const state = started.structuredContent;
+  assert.equal(state.interview.next_question.target.id, 'housing_timeline');
+  assert.match(state.next_step_guide.profile_note, /other_home_disposals/);
+  const result = await c.callTool({ name: 'answer_legal_question', arguments: answer(state, {
+    kind: 'fact', value: '종전 주택과 새 주택 외 다른 주택 처분 없음', source: '사용자 진술', other_home_disposals: 'none',
+  }) });
+  assert.equal(result.isError, undefined);
+  const read = await c.callTool({ name: 'get_legal_research', arguments: { research_id: state.research_id, view: 'plan' } });
+  const updated = read.structuredContent.plan;
+  assert.equal(updated.facts.find(f => f.id === 'housing_timeline').other_home_disposals, 'none');
+  assert.ok(!updated.event_dates.some(d => d.role === 'other_homes_disposed'));
+});
+
 test('TI-03: SSE and in-flight HTTP share admission; disconnection holds real work until settled', async t => {
   const pending = Promise.withResolvers(); let entered = false;
   t.after(() => pending.resolve());

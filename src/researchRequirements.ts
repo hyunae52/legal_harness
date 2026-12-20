@@ -2,13 +2,14 @@ import { randomUUID } from 'node:crypto';
 import { digest, ServiceError } from './contracts.js';
 import type { Plan, RequirementAssessmentInput } from './researchContracts.js';
 import type { ResearchEvidence } from './researchEvidence.js';
-import { hasOneHomeBeforeAcquisition, otherHomesDisposalDate } from './researchProfiles.js';
+import { applyResearchProfiles, confirmedNoDisposal, hasNoRecordedDisposalDate, otherHomesDisposalDate, type ProfileAddition } from './researchProfiles.js';
 
 export interface Requirement {
   requirement_id: string; revision: number; issue_id: string; issue_question: string;
   target: { kind: 'fact' | 'date'; id: string }; description: string;
   scope_status: 'current' | 'unmapped' | 'withdrawn'; status: 'unresolved' | 'required' | 'not_required_for_question';
   profile_key?: string; reason: string; assessment_issue_id?: string;
+  profile_addition?: ProfileAddition;
   basis?: { kind: 'profile'; profile_key: string } | { kind: 'source'; evidence_id: string; passage_id: string;
     version: string; quote_hash: string; start: number; end: number };
 }
@@ -23,8 +24,36 @@ function registeredProfile(issue: Plan['issues'][number], kind: 'fact' | 'date',
   return items.includes(id) ? `temporary_two_homes/v1/${kind}/${id}` : undefined;
 }
 
+export function profileRequirements(input: Plan, revision: number, previous: Requirement[] = []) {
+  // A registered profile key identifies the rule, not who supplied the role.
+  // Remember additions across plan round trips only while the placeholder is untouched.
+  const additions = new Map<string, ProfileAddition>();
+  if (hasNoRecordedDisposalDate(input)) {
+    const hasDate = input.event_dates.some(d => d.role === otherHomesDisposalDate);
+    for (const issue of input.issues) {
+      const old = previous.find(r => r.issue_id === issue.id && r.scope_status === 'current'
+        && r.target.kind === 'date' && r.target.id === otherHomesDisposalDate);
+      if (old) {
+        if (old.profile_addition && old.basis?.kind === 'profile') additions.set(issue.id, old.profile_addition);
+      } else if (!issue.required_date_roles.includes(otherHomesDisposalDate)) {
+        additions.set(issue.id, hasDate ? 'role' : 'role_and_date');
+      }
+    }
+  }
+  const plan = applyResearchProfiles(input, additions);
+  return { plan, requirements: makeRequirements(plan, revision, previous, additions) };
+}
+
+function withdrawnByProfile(r: Requirement, plan: Plan) {
+  return r.profile_addition && r.target.kind === 'date' && r.target.id === otherHomesDisposalDate
+    && r.basis?.kind === 'profile' && confirmedNoDisposal(plan)
+    && plan.issues.some(i => i.id === r.issue_id && i.profile === 'temporary_two_homes'
+      && !i.required_date_roles.includes(otherHomesDisposalDate));
+}
+
 /** A model's required_* list registers a hypothesis, not proof that a legal condition exists. */
-export function makeRequirements(plan: Plan, revision: number, previous: Requirement[] = []): Requirement[] {
+export function makeRequirements(plan: Plan, revision: number, previous: Requirement[] = [],
+  additions?: ReadonlyMap<string, ProfileAddition>): Requirement[] {
   const out: Requirement[] = [], used = new Set<string>();
   for (const issue of plan.issues) for (const [kind, targets] of [['fact', issue.required_fact_ids], ['date', issue.required_date_roles]] as const) {
     for (const id of targets) {
@@ -33,19 +62,19 @@ export function makeRequirements(plan: Plan, revision: number, previous: Require
         && (r.issue_id === issue.id || normal(r.issue_question) === normal(issue.question))
         && (r.target.id === id || kind === 'fact' && normal(r.description) === normal(description)));
       const old = matches.length === 1 ? matches[0] : undefined, profile = registeredProfile(issue, kind, id);
+      const added = profile && kind === 'date' && id === otherHomesDisposalDate && additions?.get(issue.id);
       if (old) used.add(old.requirement_id);
       out.push({ requirement_id: old?.requirement_id ?? randomUUID(), revision, issue_id: issue.id, issue_question: issue.question,
         target: { kind, id }, description, scope_status: 'current', status: profile ? 'required' : 'unresolved',
+        ...(added ? { profile_addition: added } : {}),
         ...(profile ? { profile_key: profile, basis: { kind: 'profile', profile_key: profile } as const } : {}),
         reason: profile ? '서버가 등록한 사건 연혁 확인 항목입니다.' : '법적 필요성은 원문과 질문 범위로 평가해야 합니다.' });
     }
   }
-  const knownSingle = hasOneHomeBeforeAcquisition(plan);
   for (const old of previous.filter(r => !used.has(r.requirement_id))) {
-    if (knownSingle && old.target.kind === 'date' && old.target.id === otherHomesDisposalDate && old.basis?.kind === 'profile'
-      && plan.issues.some(issue => issue.id === old.issue_id && issue.profile === 'temporary_two_homes')) {
+    if (withdrawnByProfile(old, plan)) {
       out.push({ ...old, revision, scope_status: 'withdrawn', status: 'not_required_for_question',
-        reason: '신규 취득 직전 1주택이라는 사용자 답변을 반영해 프로필의 다른 주택 처분일 확인 항목을 철회했습니다.' });
+        reason: '세대 연혁에서 다른 주택 처분 이력이 없다고 명시해 프로필이 추가한 처분일 확인 항목을 철회했습니다.' });
       continue;
     }
     // Renaming/deleting a declaration cannot silently discharge an unresolved condition.
@@ -56,7 +85,7 @@ export function makeRequirements(plan: Plan, revision: number, previous: Require
 }
 export function requirementMissing(r: Requirement, plan: Plan) {
   if (r.scope_status === 'unmapped') return true;
-  if (r.scope_status === 'withdrawn' && r.basis?.kind === 'profile') return false;
+  if (r.scope_status === 'withdrawn' && withdrawnByProfile(r, plan)) return false;
   return r.target.kind === 'fact' ? plan.facts.find(f => f.id === r.target.id)?.status !== 'provided'
     : !plan.event_dates.some(d => d.role === r.target.id && d.basis === 'provided' && d.precision === 'day');
 }
@@ -68,7 +97,8 @@ export function effectiveRequirements(records: Requirement[], plan: Plan, revisi
     const p = basis?.kind === 'source' ? e?.passages.find(p => p.passage_id === basis.passage_id) : undefined;
     const scopeId = r.assessment_issue_id ?? r.issue_id;
     const valid = r.revision === revision && (basis?.kind === 'profile'
-      ? plan.issues.some(i => i.id === r.issue_id && registeredProfile(i, r.target.kind, r.target.id) === basis.profile_key)
+      ? (r.scope_status !== 'withdrawn' || withdrawnByProfile(r, plan))
+        && plan.issues.some(i => i.id === r.issue_id && registeredProfile(i, r.target.kind, r.target.id) === basis.profile_key)
       : basis?.kind === 'source' && e?.body_scope === 'body_returned' && e.issue_ids.includes(scopeId)
         && e.document_version === basis.version && p?.body_scope === 'body_returned'
         && digest(p.text.slice(basis.start, basis.end)) === basis.quote_hash);
@@ -83,6 +113,7 @@ export function assessRequirements(records: Requirement[], input: RequirementAss
   for (const change of input) {
     const r = out.find(r => r.requirement_id === change.requirement_id);
     if (!r || r.revision !== revision) throw new ServiceError(400, 'REQUIREMENT_NOT_FOUND');
+    if (r.scope_status === 'withdrawn' && withdrawnByProfile(r, plan)) throw new ServiceError(409, 'REQUIREMENT_PROFILE_WITHDRAWN');
     const scope = change.scope_issue_id ?? r.issue_id;
     if (!plan.issues.some(i => i.id === scope) || r.scope_status === 'current' && scope !== r.issue_id)
       throw new ServiceError(400, 'REQUIREMENT_SCOPE_INVALID');

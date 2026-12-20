@@ -11,10 +11,9 @@ import { coveragePolicy, researchCoverage, addCandidates, carryCandidates, nextR
 import { observeSearch, searchFamily, normalizedSearch } from './researchSearch.js';
 import { splitDocument, storedBytes as bytes, verifyManifest, type DocumentManifest } from './researchStorage.js';
 import { researchProgress } from './researchProgress.js';
-import { applyResearchProfiles } from './researchProfiles.js';
 import { documentKey } from './researchIdentity.js';
 import { ResearchCapacityError, type CapacityReason } from './researchRecovery.js';
-import { makeRequirements, effectiveRequirements, assessRequirements, requirementMissing, type Requirement, type RequirementHistory } from './researchRequirements.js';
+import { profileRequirements, effectiveRequirements, assessRequirements, requirementMissing, type Requirement, type RequirementHistory } from './researchRequirements.js';
 import { emptyReasoningState, contentHash, recordArtifact, reasoningStatus, acceptedReceipt, admitReceipt, acceptModelReview,
   type ReasoningState, type ReviewSnapshot, type ReviewReceipt } from './reasoningReviewState.js';
 import { preparePacket, assertPacket, packetSummary, readPacketPage } from './reasoningReviewPacket.js';
@@ -293,10 +292,9 @@ export class ResearchService {
       if (this.sessions.size >= this.limits.maxSessions) throw this.capacity('sessions');
       if ([...this.sessions.values()].filter(s => s.admission_actor === actorBudgetKey(actor)).length >= this.limits.maxSessionsPerActor) throw this.capacity('actor_sessions');
       const s: Session = { actor: owner(actor), admission_actor: actorBudgetKey(actor), research_id: randomUUID(), revision: 1, state_version: 1,
-        expires_at: new Date(this.now() + this.limits.ttlMs).toISOString(), plan: applyResearchProfiles(input.plan), evidence: [], attempts: [],
+        expires_at: new Date(this.now() + this.limits.ttlMs).toISOString(), ...profileRequirements(input.plan, 1), evidence: [], attempts: [],
         last_review: null, reservation: 0, transient_reservation: 0, busy: null, deferrals: [], ledger: { candidates: [], overflow: false }, manifests: [], jobs: [], evidence_bindings: [], review_adopted_evidence_ids: [],
-        requirements: [], requirement_history: [] };
-      s.requirements = makeRequirements(s.plan, s.revision);
+        requirement_history: [] };
       this.save(s); return this.view(s);
     }
     if (name === 'get_legal_research') {
@@ -364,15 +362,15 @@ export class ResearchService {
           requirement_history: this.requirementHistory(old, requirements, 'assessment', input.requirement_assessments.map(a => a.reason).join('\n').slice(0, 2000)) };
         this.save(next); return this.view(next);
       }
-      const plan = applyResearchProfiles(input.plan!), requirements = makeRequirements(plan, old.revision + 1, old.requirements);
+      const { plan, requirements } = profileRequirements(input.plan!, old.revision + 1, old.requirements);
       const next = { ...old, plan, requirements, requirement_history: this.requirementHistory(old, requirements, 'plan_revision', '전체 계획 변경. 필요성 근거는 현재 범위에서 재확인합니다.'),
         revision: old.revision + 1, state_version: old.state_version + 1, last_review: null, deferrals: [], review_adopted_evidence_ids: [], ledger: carryCandidates(old.ledger, old.plan, plan) };
       this.save(next); return this.view(next);
     }
     if (name === 'answer_legal_question') {
       const input = researchSchemas[name].parse(raw), old = this.get(actor, input.research_id, input.expected_revision, true);
-      const answer = applyInterviewAnswer({ ...old, requirements: this.requirements(old) }, input), plan = applyResearchProfiles(answer.plan);
-      const requirements = answer.changed_plan ? makeRequirements(plan, old.revision + 1, old.requirements) : old.requirements;
+      const answer = applyInterviewAnswer({ ...old, requirements: this.requirements(old) }, input);
+      const { plan, requirements } = answer.changed_plan ? profileRequirements(answer.plan, old.revision + 1, old.requirements) : old;
       const next: Session = { ...old, plan, deferrals: answer.deferrals, revision: old.revision + Number(answer.changed_plan), state_version: old.state_version + 1,
         requirements, requirement_history: answer.changed_plan ? this.requirementHistory(old, requirements, 'plan_revision', '사용자 사실/날짜 답변 반영') : old.requirement_history,
         last_review: null, review_adopted_evidence_ids: answer.changed_plan ? [] : old.review_adopted_evidence_ids,

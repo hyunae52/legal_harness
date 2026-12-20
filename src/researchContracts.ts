@@ -12,9 +12,12 @@ const id = z.string().regex(/^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/);
 const ids = (max: number) => z.array(id).max(max);
 const uuid = z.guid();
 const unique = (values: string[]) => new Set(values).size === values.length;
+const otherHomeDisposals = z.enum(['none', 'reported']).optional();
 const Fact = z.object({ id, description: text(1000), status: z.enum(['provided', 'unknown', 'assumed']),
-  value: text(2000).nullable(), source: z.string().max(1000) }).strict().refine(v =>
-  v.status === 'unknown' ? v.value === null : v.value !== null && v.source.trim().length > 0, 'Inconsistent fact');
+  value: text(2000).nullable(), source: z.string().max(1000), other_home_disposals: otherHomeDisposals }).strict().refine(v =>
+  v.status === 'unknown' ? v.value === null : v.value !== null && v.source.trim().length > 0, 'Inconsistent fact')
+  .refine(v => !v.other_home_disposals || v.id === 'housing_timeline' && v.status === 'provided',
+    'Disposal history requires a provided housing_timeline');
 const EventDate = z.object({ role: id, value: z.string().max(10).nullable(), precision: z.enum(['day', 'month', 'year', 'unknown']),
   basis: z.enum(['provided', 'assumed', 'unknown']), source: z.string().max(1000) }).strict().refine(v =>
   v.precision === 'unknown' ? v.value === null && v.basis === 'unknown'
@@ -53,7 +56,7 @@ export const ResearchPlan = z.object({ query: text(20_000),
 });
 const ref = { research_id: uuid, expected_revision: z.number().int().positive() };
 const Answer = z.discriminatedUnion('kind', [
-  z.object({ kind: z.literal('fact'), value: text(2000), source: text(1000) }).strict(),
+  z.object({ kind: z.literal('fact'), value: text(2000), source: text(1000), other_home_disposals: otherHomeDisposals }).strict(),
   z.object({ kind: z.literal('date'), value: text(10), precision: z.enum(['day', 'month', 'year']), source: text(1000) }).strict(),
   z.object({ kind: z.literal('unknown'), reason: text(1000) }).strict(),
 ]).refine(a => a.kind !== 'date' || calendarValue(a.value, a.precision), 'Invalid calendar date');
