@@ -1,5 +1,5 @@
 import { digest } from './contracts.js';
-import type { Plan, IssueAnalysisInput } from './researchContracts.js';
+import { maxPlanIssues, type Plan, type IssueAnalysisInput } from './researchContracts.js';
 import type { ResearchAttempt, ResearchEvidence } from './researchEvidence.js';
 import { documentKey, type SourceIdentity } from './researchIdentity.js';
 import { normalizedSearch, normalizeQuery, type SearchFamily, type SearchHit } from './researchSearch.js';
@@ -58,11 +58,12 @@ export function addCandidates(ledger: CandidateLedger, attempt: ResearchAttempt,
     const current = next.candidates.find(c => c.key === hit.key);
     if (current) {
       if (!current.discovered_in.includes(attempt.attempt_id)) current.discovered_in.push(attempt.attempt_id);
-      if (current.state === 'out_of_current_scope') {
-        current.state = 'reassessment_required';
-        delete current.unmapped_issue_ids;
-      }
+      if (current.state === 'out_of_current_scope') current.state = 'reassessment_required';
       current.issue_ids = [...new Set([...current.issue_ids, ...attempt.issue_ids])]; current.last_revision = attempt.revision;
+      if (current.unmapped_issue_ids) {
+        current.unmapped_issue_ids = current.unmapped_issue_ids.filter(id => !current.issue_ids.includes(id));
+        if (!current.unmapped_issue_ids.length) delete current.unmapped_issue_ids;
+      }
       if (role === 'primary' || current.discovery_role === 'exploratory') current.discovery_role = role;
       // Conflicting source observations cannot silently overwrite the original identity.
       if (current.identity.kind !== hit.identity.kind || current.identity.document_number !== hit.identity.document_number) current.identity.status = 'conflict';
@@ -77,18 +78,21 @@ export function addCandidates(ledger: CandidateLedger, attempt: ResearchAttempt,
 export function carryCandidates(ledger: CandidateLedger, oldPlan: Plan | undefined, plan: Plan, attempts: ResearchAttempt[] = []): CandidateLedger {
   const next = structuredClone(ledger);
   const discoveries = new Map(attempts.map(a => [a.attempt_id, a.issue_ids]));
+  const currentQuestions = new Set(plan.issues.map(i => normalizeQuery(i.question)));
+  const retainedByQuestion = new Set(oldPlan?.issues.filter(i => currentQuestions.has(normalizeQuery(i.question))).map(i => i.id));
   for (const candidate of next.candidates) {
-    const previousIds = candidate.unmapped_issue_ids ?? candidate.issue_ids;
+    const previousIds = [...candidate.issue_ids, ...(candidate.unmapped_issue_ids ?? [])];
     // A dropped issue may return while another issue has stayed in scope.
     const originalIds = new Set(candidate.discovered_in.flatMap(id => discoveries.get(id) ?? []));
     const mapped = plan.issues.filter(i => previousIds.includes(i.id) || originalIds.has(i.id)
       || oldPlan?.issues.some(old => candidate.issue_ids.includes(old.id) && normalizeQuery(old.question) === normalizeQuery(i.question))).map(i => i.id);
     candidate.state = mapped.length ? 'reassessment_required' : 'out_of_current_scope';
-    // Original bindings live in the discovery attempts. Keep at most one plan's
-    // detached IDs for exact restoration, never include them in a current request.
+    // Receipts preserve the original IDs. Keep at most one plan's worth of
+    // detached aliases, newest first, without accumulating ordinary renames.
+    const detached = previousIds.filter(id => !mapped.includes(id) && !originalIds.has(id) && !retainedByQuestion.has(id));
     candidate.issue_ids = mapped;
-    if (mapped.length) delete candidate.unmapped_issue_ids;
-    else candidate.unmapped_issue_ids = previousIds;
+    if (detached.length) candidate.unmapped_issue_ids = detached.slice(0, maxPlanIssues);
+    else delete candidate.unmapped_issue_ids;
   }
   return next;
 }

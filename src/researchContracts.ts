@@ -26,9 +26,10 @@ const ScopeTrack = z.object({ id, party: text(300), legal_question: text(1000), 
   relation: z.enum(['requested', 'answer_dependency', 'independent_notice']), blocks_track_ids: ids(12),
   issue_id: id.nullable(), lifecycle: z.enum(['active', 'candidate', 'deferred', 'overflow']) }).strict();
 const ScopeReview = z.object({ mode: z.enum(['question', 'comprehensive']), tracks: z.array(ScopeTrack).min(1).max(64) }).strict();
+export const maxPlanIssues = 12;
 export const ResearchPlan = z.object({ query: text(20_000),
   issues: z.array(z.object({ id, question: text(1000), required_fact_ids: ids(40), required_date_roles: ids(12),
-    profile: z.enum(['general', 'temporary_two_homes']).optional() }).strict()).min(1).max(12),
+    profile: z.enum(['general', 'temporary_two_homes']).optional() }).strict()).min(1).max(maxPlanIssues),
   facts: z.array(Fact).max(40), event_dates: z.array(EventDate).max(12), scope_review: ScopeReview.optional(),
 }).strict().superRefine((v, ctx) => {
   const facts = new Set(v.facts.map(f => f.id)), dates = new Set(v.event_dates.map(d => d.role)), issues = new Set(v.issues.map(i => i.id));

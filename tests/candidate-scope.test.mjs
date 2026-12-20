@@ -33,6 +33,7 @@ test('repeated issue ID changes keep only current candidate bindings in requests
     assert.deepEqual(summary.retrieval_progress.next_step.issue_ids, ids(s.plan));
     assert.deepEqual(s.review_worklist[0].issue_ids, ids(s.plan));
     assert.deepEqual(s.ledger.candidates[0].discovered_in, original.discovered_in);
+    assert.equal(s.ledger.candidates[0].unmapped_issue_ids, undefined);
   }
   assert.deepEqual(s.attempts.at(-1).issue_ids, ids(state.plan));
   assert.equal(s.ledger.candidates[0].candidate_id, original.candidate_id);
@@ -44,6 +45,19 @@ test('restoring one omitted issue also restores its review obligation from the o
   assert.deepEqual(kept.ledger.candidates[0].issue_ids, ids(kept.plan));
   const restored = await f.api('update_legal_research', kept, { plan: plan(0, 2) });
   assert.deepEqual(restored.ledger.candidates[0].issue_ids, ids(restored.plan));
+  const coverage = researchCoverage(restored.plan, restored.revision, restored.evidence, restored.attempts, restored.ledger);
+  assert.ok(candidateGaps(coverage, { issue_id: ids(restored.plan)[1] }).some(g => g.code === 'CANDIDATE_BODY_REQUIRED'));
+});
+
+test('a renamed issue can be removed temporarily without losing its candidate review', async t => {
+  const { f, state } = await discover(t);
+  const renamed = await f.api('update_legal_research', state, { plan: plan(1, 2) });
+  const kept = await f.api('update_legal_research', renamed, { plan: plan(1, 1) });
+  assert.deepEqual(kept.ledger.candidates[0].issue_ids, ids(kept.plan));
+  assert.deepEqual(kept.ledger.candidates[0].unmapped_issue_ids, [ids(renamed.plan)[1]]);
+  const restored = await f.api('update_legal_research', kept, { plan: plan(1, 2) });
+  assert.deepEqual(restored.ledger.candidates[0].issue_ids, ids(restored.plan));
+  assert.equal(restored.ledger.candidates[0].unmapped_issue_ids, undefined);
   const coverage = researchCoverage(restored.plan, restored.revision, restored.evidence, restored.attempts, restored.ledger);
   assert.ok(candidateGaps(coverage, { issue_id: ids(restored.plan)[1] }).some(g => g.code === 'CANDIDATE_BODY_REQUIRED'));
 });
@@ -62,7 +76,7 @@ test('out-of-scope candidates remain auditable and rediscovery binds only the ne
   const candidate = rediscovered.candidates[0];
   assert.deepEqual(candidate.issue_ids, ids(changed));
   assert.equal(candidate.state, 'reassessment_required');
-  assert.equal(candidate.unmapped_issue_ids, undefined);
+  assert.deepEqual(candidate.unmapped_issue_ids, ids(state.plan));
   assert.deepEqual(candidate.discovered_in, [...state.ledger.candidates[0].discovered_in, 'next']);
   const rebuilt = researchCoverage(changed, 2, [], [...state.attempts, next]);
   assert.deepEqual(rebuilt.candidates[0].issue_ids, ids(changed));
