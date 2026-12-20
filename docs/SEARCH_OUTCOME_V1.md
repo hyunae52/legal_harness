@@ -13,9 +13,9 @@ The default is false. The exact NTS version, commit and contract must match
 only when that match holds. A subsequent automatic provider update does not
 silently inherit permission to normalize empty results.
 
-Only ordinary NTS `search_tax_interpretations` and `search_tax_decisions` lists
-may normalize a verified legacy NOT_FOUND into `isError: false`. Exact-number
-options, special modules, local tax and compound tools remain excluded. The
+Ordinary NTS `search_tax_interpretations` and `search_tax_decisions` lists, and
+the reviewed Law list scope below, may normalize a verified legacy NOT_FOUND
+into `isError: false`. Exact-number options, special modules, local tax and compound tools remain excluded. The
 classifier does not call a source, retry a request, widen a query or change limits.
 Existing successful content, IDs, order and provenance remain intact.
 Omitted list limits use the pinned public default of 10 in both classification
@@ -25,11 +25,23 @@ Research's new positive-page proof gate
 uses the same ordinary NTS scope; excluded local/special successful pages keep
 their existing structural, count and duplicate checks.
 
-**Law-provider `search_decisions` is not normalized in this release.** Its pinned
-output does not expose sufficient raw-response proof; automatic query/date
-fallback further prevents certifying the original scope. A bare NOT_FOUND is
-reported as `unclassified`, preserving its original failure. A separate provider
-source/release change is needed before that route can be enabled.
+**Law-provider `search_decisions` support added on 2026-12-20.** The reviewed
+`korean-law-mcp` 4.15.58 release carries upstream PR #245's `_meta.emptyConfirmed`
+signal. The common boundary accepts boolean `true` only with its NOT_FOUND
+result, the exact reviewed provider version, a first-page ordinary list and
+supported arguments. It produces an empty list and the same internal
+`empty_confirmed` outcome used by NTS. Later/unknown versions remain unsupported
+until `upstreams/search-outcome-contracts.json` is reviewed and updated.
+
+Supported domains are `precedent`, `interpretation`, `tax_tribunal`,
+`constitutional`, `admin_appeal`, `appeal_review`, and `acr_special`. Arguments
+are domain/query/page/display/sort, plus court/search options for precedent.
+Other options, exact case numbers, includeText, later pages, contradictory
+structured content and actual errors do not qualify. The upstream marker
+requires explicit XML root/count/page/empty-item validation and every attempted
+precedent search to be confirmed empty. A bare NOT_FOUND remains unclassified.
+Research retains its existing supported families and scope checks; the new
+signal does not add research families, skip another source or certify absence.
 
 NTS raw responses use a sparse facet array, not a total field. Two public empty
 fixtures verify the explicit empty-array form. This is the plan's documented
@@ -79,6 +91,11 @@ not evidence of improved search recall. Historical failures are not relabeled.
 - Provider tests validate real public raw fixtures and malformed HTTP 200 cases.
 - `npm run review` covers pure classification, disabled mode, transport-thrown
   errors, collector failure/full queue, 06:00 boundaries and existing behavior.
+- Law regressions use the installed 4.15.58 parser and tool registry with mocked
+  HTTP responses through cold stdio, direct MCP, REST and required research.
+  Authentication envelopes and missing roots remain failures; the verified-zero
+  path follows the same call sequence and completion rules as the existing
+  successful-empty control. No live source is called by these tests.
 - `python scripts/install-taxlaw-mcp.py --dev` then `npm run review:search`
   runs the actual pinned Python provider against intercepted public/synthetic
   HTTP fixtures through direct MCP, REST and research. It also compares complete

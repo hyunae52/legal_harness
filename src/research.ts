@@ -216,7 +216,7 @@ export class ResearchService {
           : await this.provider.callTool(input.tool, input.arguments);
       } catch (e) {
         if (!(e instanceof LawMcpError) || !e.result || searchFamily(input.tool, input.arguments) === 'unknown') throw e;
-        response = { result: e.result }; // Only the narrow search adapter can classify a proved empty NTS search.
+        response = { result: e.result }; // The narrow search adapter preserves failures without verified empty-search evidence.
       }
       this.owned(actor, id, revision, token);
       if (2 * bytes(response) > this.limits.transientBytes) throw this.capacity('response_bytes', old, 'RESEARCH_RESPONSE_CAPACITY');

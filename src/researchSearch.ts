@@ -1,6 +1,6 @@
 import { digest } from './contracts.js';
 import { object, short, contents, identityFromDocument, documentKey, type SourceIdentity } from './researchIdentity.js';
-import { OUTCOME_META, OUTCOME_VERSION, ordinaryNtsList, NTS_LIST_DEFAULT_LIMIT } from './retrievalOutcome.js';
+import { OUTCOME_META, OUTCOME_VERSION, ordinaryNtsList, ordinaryLawList, NTS_LIST_DEFAULT_LIMIT } from './retrievalOutcome.js';
 
 export type SearchFamily = 'court' | 'administrative' | 'adjudication' | 'statute';
 export interface SearchHit { key: string; identity: SourceIdentity; title: string; related_laws: string; source_url: string | null;
@@ -43,6 +43,11 @@ export function observeSearch(tool: string, args: Record<string, unknown>, respo
   if (args.match && args.match !== 'all') return obs;
   if (!tax && !local && Object.keys(object(args.options)).some(k => !['court', 'search'].includes(k))) return obs;
   if ((tax || local) && data.unresolvedTaxTypes) return obs;
+  if (verifiedMode && ordinaryLawList(tool, args) && outcome.operation === 'list_search' && outcome.status === 'empty_confirmed'
+    && result.isError === false && data.domain === args.domain && data.total === 0 && data.page === 1
+    && data.limit === obs.page_size && Array.isArray(data.items) && data.items.length === 0) {
+    obs.total = 0; obs.has_more = false; obs.status = 'complete'; delete obs.error_code; return obs;
+  }
   if (result.isError === true) {
     // Pinned NTS tools use NOT_FOUND only after a successfully parsed search; never apply to lookup/compound tools.
     const error = object(data.error);

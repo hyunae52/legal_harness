@@ -203,20 +203,21 @@ export class LegalRetrievalClient {
     }
     if (!this.outcomes.enabled) return this.dispatch(name, args);
     const native = taxLawToolNames.has(name) || (name === 'get_decision_text' && args.domain === 'nts' && !!this.taxlaw);
-    const provider: ProviderIdentity = name === attachmentTool.name ? { name: 'attachment' }
+    const provider = (): ProviderIdentity => name === attachmentTool.name ? { name: 'attachment' }
       : native ? { name: 'nts', version: this.taxlaw?.releaseVersion, commit: this.taxlaw?.commit }
         : { name: 'law', version: this.law.releaseVersion };
     const record = (event?: OutcomeEvent) => { if (event) try { this.outcomes.record?.(event); } catch { /* Observation cannot change retrieval. */ } };
     try {
       const response = await this.dispatch(name, args);
-      const decision = classifyRetrieval(name, args, provider, response.result);
+      const decision = classifyRetrieval(name, args, provider(), response.result);
       record(decision.event);
       return { ...response, result: decision.result ?? response.result };
     } catch (error) {
-      const decision = classifyRetrieval(name, args, provider, error instanceof LawMcpError ? error.result : undefined, error);
+      const identity = provider(); // A cold stdio connection learns its version during dispatch.
+      const decision = classifyRetrieval(name, args, identity, error instanceof LawMcpError ? error.result : undefined, error);
       record(decision.event);
       if (decision.recovered && decision.result) return { kind: 'retrieval' as const, tool: name,
-        server: { name: 'korean-taxlaw', version: provider.version ?? '' }, retrieved_at: new Date().toISOString(), result: decision.result };
+        server: { name: identity.name === 'law' ? 'korean-law' : 'korean-taxlaw', version: identity.version ?? '' }, retrieved_at: new Date().toISOString(), result: decision.result };
       if (error instanceof LawMcpError && decision.result) throw new LawMcpError(error.status, error.code, error.message, decision.result);
       throw error;
     }

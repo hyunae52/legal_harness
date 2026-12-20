@@ -18,8 +18,10 @@ export type RetrievalOutcome = typeof outcomes[number];
 export type RetrievalOperation = 'list_search' | 'exact_lookup' | 'body_read' | 'compound';
 export interface ProviderIdentity { name: 'nts' | 'law' | 'attachment'; version?: string; commit?: string }
 const contracts = JSON.parse(readFileSync(new URL('../upstreams/search-outcome-contracts.json', import.meta.url), 'utf8')) as {
+  law: { version: string };
   nts: { version: string; commit: string; contract: string; schema: string };
 };
+export const LAW_EMPTY_CONFIRMED_VERSION = contracts.law.version;
 const object = (value: unknown): Record<string, unknown> => value && typeof value === 'object' && !Array.isArray(value)
   ? value as Record<string, unknown> : {};
 export const outcomeEnabled = (env: NodeJS.ProcessEnv) => env.TAXLAB_SEARCH_OUTCOME_V1 === 'true';
@@ -48,6 +50,20 @@ export function ordinaryNtsList(name: string, args: Record<string, unknown>): bo
   return retrievalOperation(name, args) === 'list_search' && Object.keys(args).every(key => allowed.has(key))
     && ((name === 'search_tax_interpretations' && ['all', 'advance', 'written', 'advisory', 'notice_written'].includes(String(args.type ?? 'all')))
       || (name === 'search_tax_decisions' && ['all', 'pre_assessment', 'objection', 'review', 'tribunal', 'court', 'constitutional'].includes(String(args.type ?? 'all'))));
+}
+/** Narrow consumer scope: ignored options and compound/exact lookups cannot certify a list. */
+export function ordinaryLawList(name: string, args: Record<string, unknown>): boolean {
+  const options = object(args.options), display = args.display ?? 20;
+  return name === 'search_decisions' && retrievalOperation(name, args) === 'list_search'
+    && ['precedent', 'interpretation', 'tax_tribunal', 'constitutional', 'admin_appeal', 'appeal_review', 'acr_special'].includes(String(args.domain))
+    && Object.keys(args).every(key => ['domain', 'query', 'page', 'display', 'sort', 'options'].includes(key))
+    && typeof args.query === 'string' && args.query.trim().length > 0 && (args.page ?? 1) === 1
+    && Number.isSafeInteger(display) && Number(display) >= 1 && Number(display) <= 100
+    && (args.sort === undefined || ['lasc', 'ldes', 'dasc', 'ddes', 'nasc', 'ndes'].includes(String(args.sort)))
+    && (args.options === undefined || args.options === options)
+    && Object.keys(options).every(key => args.domain === 'precedent' && ['court', 'search'].includes(key))
+    && (options.court === undefined || (typeof options.court === 'string' && options.court.trim().length > 0))
+    && (options.search === undefined || [1, 2, '1', '2', 'both'].includes(options.search as string | number));
 }
 export interface OutcomeEvent {
   tool: string; operation: RetrievalOperation; outcome: RetrievalOutcome;
@@ -100,8 +116,18 @@ export function classifyRetrieval(name: string, args: Record<string, unknown>, p
       recovered = true;
     }
   }
+  if (provider.name === 'law' && provider.version === LAW_EMPTY_CONFIRMED_VERSION && ordinaryLawList(name, args)
+    && result?.isError === true && code === 'NOT_FOUND' && result._meta?.emptyConfirmed === true
+    && result.structuredContent === undefined) {
+    const payload = { domain: args.domain, total: 0, page: 1, limit: args.display ?? 20, items: [],
+      message: '이 검색 조건과 국가법령정보센터 자료원에서 확인된 검색 결과가 0건입니다.',
+      guardrail: '해당 호출 범위만 뜻합니다. 다른 자료원의 부존재, 연구 완료 또는 법률 결론의 확정을 뜻하지 않습니다.' };
+    result = { isError: false, structuredContent: payload, content: [{ type: 'text', text: JSON.stringify(payload) }] };
+    outcome = 'empty_confirmed'; recovered = true;
+  }
   const event: OutcomeEvent = { tool: name, operation, outcome, provider: provider.name,
-    provider_version: provider.name === 'nts' && supportsNtsProof(provider) ? contracts.nts.version : 'unsupported', code };
+    provider_version: provider.name === 'nts' && supportsNtsProof(provider) ? contracts.nts.version
+      : provider.name === 'law' && provider.version === LAW_EMPTY_CONFIRMED_VERSION ? LAW_EMPTY_CONFIRMED_VERSION : 'unsupported', code };
   if (result) {
     const metadata = { [OUTCOME_META]: { version: OUTCOME_VERSION, operation, status: outcome } };
     result = { ...result, _meta: { ...result._meta, ...metadata } };
