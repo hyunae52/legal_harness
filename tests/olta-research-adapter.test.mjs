@@ -97,7 +97,7 @@ test('OLTA court source reads bind missing display numbers only to the matching 
 test('OLTA exact reads do not guess among duplicate displayed numbers or accept conflicting inputs', async t => {
   const second = { ...interpretation, documentId: '60099000', kind: 'moleg', documentType: '법제처 유권해석' };
   const f = coverageFixture(name => name === interpretations ? list([interpretation, second])
-    : detail({ ...interpretation, answer: '합성 회신' }));
+    : { result: { structuredContent: { exactMatch: true, document: { ...interpretation, answer: '합성 회신' } } } });
   t.after(() => f.service.close());
   const initial = await f.start();
   const request = { tool: lookup, purpose: 'support', issue_ids: ['case'] };
@@ -111,8 +111,25 @@ test('OLTA exact reads do not guess among duplicate displayed numbers or accept 
   const ambiguous = await f.api('research_legal_sources', searched, { ...request, arguments: { document_number: interpretation.documentNumber } });
   assert.equal(ambiguous.job.error_code, 'CANDIDATE_DOCUMENT_AMBIGUOUS');
   assert.equal(f.calls.filter(call => call.name === lookup).length, 1);
+  for (const document_number of ['부동산세제과-1173호', '부동산세제과-1173(2025.04.06.)호', '행정안전부 유권해석 부동산세제과-1173']) {
+    const alias = await f.api('research_legal_sources', searched, { ...request, arguments: { document_number } });
+    assert.equal(alias.job.error_code ?? alias.attempts.at(-1).error_code, 'CANDIDATE_DOCUMENT_AMBIGUOUS');
+    assert.equal(alias.evidence.length, 0);
+  }
   const exact = await f.api('research_legal_sources', searched, { ...request, arguments: {
     document_id: interpretation.documentId, kind: interpretation.kind,
   } });
   assert.equal(exact.evidence[0].identity.document_id, interpretation.documentId);
+});
+
+test('OLTA checks the native key even if the provider resolves an alias to a unique displayed number', async t => {
+  const f = coverageFixture(name => name === interpretations ? list([interpretation])
+    : { result: { structuredContent: { exactMatch: true, document: { ...interpretation, documentId: '60099000', answer: '합성 회신' } } } });
+  t.after(() => f.service.close());
+  const request = { purpose: 'support', issue_ids: ['case'] };
+  const searched = await f.api('research_legal_sources', await f.start(), { ...request, tool: interpretations, arguments: { query: 'fixture' } });
+  const alias = await f.api('research_legal_sources', searched, { ...request, tool: lookup,
+    arguments: { document_number: '부동산세제과-1173호' } });
+  assert.equal(alias.attempts.at(-1).error_code, 'CANDIDATE_DOCUMENT_MISMATCH');
+  assert.equal(alias.evidence.length, 0);
 });

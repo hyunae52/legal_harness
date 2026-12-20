@@ -183,13 +183,16 @@ export class ResearchService {
     const localLookup = input.tool.includes('local_tax') && retrievalOperation(input.tool, input.arguments) === 'exact_lookup';
     const localId = localLookup ? short(input.arguments.document_id, 32) : null;
     const localNumber = localLookup ? short(input.arguments.document_number ?? input.arguments.case_number) : null;
-    const matching = localLookup && !input.candidate_id ? old.ledger.candidates.filter(({ identity }) => localId
-      ? matchesOltaLookup(identity, input.arguments)
-      : identity.namespace === 'olta' && localNumber && identity.document_number === localNumber
-        && (!input.arguments.kind || input.arguments.kind === identity.olta?.kind)) : [];
-    if (matching.length > 1) throw new ServiceError(409, 'CANDIDATE_DOCUMENT_AMBIGUOUS');
+    const localCandidate = (number: string | null) => {
+      const matching = old.ledger.candidates.filter(({ identity }) => localId
+        ? matchesOltaLookup(identity, input.arguments)
+        : identity.namespace === 'olta' && number && identity.document_number === number
+          && (!input.arguments.kind || input.arguments.kind === identity.olta?.kind));
+      if (matching.length > 1) throw new ServiceError(409, 'CANDIDATE_DOCUMENT_AMBIGUOUS');
+      return matching[0];
+    };
     const expectedCandidate = input.candidate_id ? old.ledger.candidates.find(c => c.candidate_id === input.candidate_id)
-      : localLookup ? matching[0]
+      : localLookup ? localCandidate(localNumber)
       : old.ledger.candidates.find(c => c.identity.namespace !== 'olta' && (c.identity.document_id === input.arguments.ntst_dcm_id
         || (c.identity.document_number && c.identity.document_number === input.arguments.document_number)));
     if (input.candidate_id && !expectedCandidate) throw new ServiceError(400, 'CANDIDATE_NOT_FOUND');
@@ -248,6 +251,12 @@ export class ResearchService {
             || (input.arguments.kind && input.arguments.kind !== identity.olta?.kind)
             || (localNumber && localNumber !== (identity.document_number ?? candidateNumber)
               && (localId || result.exactMatch !== true))) throw new ServiceError(409, 'CANDIDATE_DOCUMENT_MISMATCH');
+          // OLTA may normalize a date, label or trailing 호 and return the first matching row.
+          // Its exactMatch flag alone does not disambiguate multiple native documents.
+          if (!localId && !input.candidate_id && identity.document_number && identity.document_number !== localNumber) {
+            const resolved = localCandidate(identity.document_number);
+            if (resolved && resolved.key !== documentKey(identity)) throw new ServiceError(409, 'CANDIDATE_DOCUMENT_MISMATCH');
+          }
         }
         if (expectedCandidate && !expectedCandidate.statute) {
           const identity = adapted.identity;
