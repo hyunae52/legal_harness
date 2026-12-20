@@ -1,5 +1,6 @@
 import { digest } from './contracts.js';
 import { observeIdentity, type SourceIdentity, contents, object } from './researchIdentity.js';
+import { retrievalOperation } from './retrievalOutcome.js';
 
 export type BodyScope = 'body_returned' | 'discovery_only' | 'partial' | 'unknown';
 export interface Passage {
@@ -41,6 +42,7 @@ type RecordValue = Record<string, unknown>;
 const record = (v: unknown): RecordValue => v !== null && typeof v === 'object' && !Array.isArray(v) ? v as RecordValue : {};
 const label = (v: unknown) => typeof v === 'string' && v.length > 0 && v.length <= 1024 ? v : 'unknown';
 const bodyFields = ['facts', 'question', 'answer', 'reasoning', 'conclusion', 'claimantView', 'agencyView', 'relatedLawsText', 'fullText'];
+const localBodyFields = ['preamble', ...bodyFields, 'body'];
 const bodyTools = new Set(['lookup_tax_document', 'get_tax_document', 'lookup_local_tax_document']);
 const discoveryTools = new Set(['search_law', 'search_decisions', 'legal_research', 'search_tax_interpretations', 'search_tax_decisions',
   'search_tax_guidance', 'get_tax_guidance', 'search_tax_forms', 'search_taxlaw', 'tax_research', 'search_local_tax_interpretations', 'search_local_tax_decisions']);
@@ -162,14 +164,18 @@ export function adaptResearchEvidence(tool: string, args: RecordValue, response:
         }
         if (doc.fullText.slice(previousEnd).trim() || !adapted.passages.length) invalid();
       }
-    } else if (bodyTools.has(tool) || (tool === 'get_decision_text' && args.domain === 'nts' && Object.keys(doc).length)) {
-      const u = unit('document', null, label(doc.ntstDcmId ?? doc.documentNumber), label(doc.productionDate ?? doc.decisionDate), 'unknown');
+    } else if (bodyTools.has(tool) || (tool.includes('local_tax') && retrievalOperation(tool, args) === 'exact_lookup')
+      || (tool === 'get_decision_text' && args.domain === 'nts' && Object.keys(doc).length)) {
+      const local = adapted.identity?.namespace === 'olta';
+      const u = unit('document', null, label(local ? adapted.identity?.document_id : doc.ntstDcmId ?? doc.documentNumber),
+        label(doc.productionDate ?? doc.decisionDate), 'unknown');
       adapted.source_url = label(doc.sourceUrl) === 'unknown' ? null : label(doc.sourceUrl);
       if (doc.bodyUnavailable === true || meta.body_scope === 'unavailable') { adapted.outcome = 'failed'; adapted.error_code = 'DETAIL_NOT_AVAILABLE'; u.source_access = 'unavailable'; }
       else {
-        const values = bodyFields.filter(key => typeof doc[key] === 'string' && (doc[key] as string).trim().length > 0);
+        const values = (local ? localBodyFields : bodyFields).filter(key => typeof doc[key] === 'string' && (doc[key] as string).trim().length > 0);
         if (values.length) {
           u.body_scope = meta.body_scope === 'partial' || args.detail === 'compact' || args.include_full_text === false
+            || (values.length === 1 && values[0] === 'preamble')
             || values.some(key => shortened(doc[key] as string)) ? 'partial' : 'body_returned';
           for (const key of values) add(u, 'document.' + key, doc[key] as string);
         }

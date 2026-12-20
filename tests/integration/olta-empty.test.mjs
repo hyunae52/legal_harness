@@ -69,5 +69,20 @@ test('OLTA raw HTTP reaches the reviewed parser, stdio, MCP/REST and research; d
     assert.equal(observed.page_size, 10);
     assert.ok(observed.hits.length > 0);
     assert.ok(positive.coverage.candidates.some(candidate => candidate.identity.namespace === 'olta'));
+
+    const court = await research.run('research_legal_sources', coverageActor, { research_id: initial.research_id,
+      expected_revision: initial.revision, request_id: randomUUID(), issue_ids: ['case'], purpose: 'context',
+      tool: 'search_local_tax_decisions', arguments: { query: '__positive__', type: 'court' } });
+    const candidate = court.coverage.candidates.find(c => c.identity.document_id === '20002922');
+    assert.equal(candidate?.identity.olta.relationship_num, '60099210');
+    const read = await research.run('research_legal_sources', coverageActor, { research_id: initial.research_id,
+      expected_revision: initial.revision, request_id: randomUUID(), issue_ids: ['case'], purpose: 'support',
+      candidate_id: candidate.candidate_id, tool: 'lookup_local_tax_document',
+      arguments: { document_id: '20002922', kind: 'court', relationship_num: '60099210' } });
+    const e = read.evidence.find(e => e.document_id === candidate.identity.document_id);
+    assert.equal(e?.identity.document_number, candidate.identity.document_number);
+    assert.equal(e?.identity.kind, 'unknown');
+    assert.equal(e?.document_version, 'unknown');
+    assert.ok(e?.passages.some(p => p.field === 'document.preamble'));
   } finally { research.close(); }
 });

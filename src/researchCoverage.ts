@@ -1,11 +1,11 @@
 import { digest } from './contracts.js';
 import type { Plan, IssueAnalysisInput } from './researchContracts.js';
 import type { ResearchAttempt, ResearchEvidence } from './researchEvidence.js';
-import { documentKey, type SourceIdentity } from './researchIdentity.js';
+import { documentKey, matchesDocumentNumber, type SourceIdentity } from './researchIdentity.js';
 import { normalizedSearch, normalizeQuery, type SearchFamily, type SearchHit } from './researchSearch.js';
 import { OLTA_LIST_DEFAULT_LIMIT } from './retrievalOutcome.js';
 
-export const coveragePolicy = 'research-v9-bounded-retries-20261220';
+export const coveragePolicy = 'research-v10-olta-20261221';
 export interface Candidate {
   candidate_id: string; key: string; identity: SourceIdentity; title: string; related_laws: string;
   discovered_in: string[]; issue_ids: string[]; first_revision: number; last_revision: number;
@@ -84,16 +84,19 @@ export function candidateBody(candidate: Candidate, evidence: ResearchEvidence[]
   return evidence.filter(e => e.identity && (documentKey(e.identity) === candidate.key || (candidate.statute
     && e.tool === 'get_law_text' && e.document_id === candidate.statute.mst && e.statute_anchor?.name === candidate.statute.name
     && (!candidate.statute.effective_date || e.document_version === candidate.statute.effective_date))) && e.body_scope === 'body_returned'
-    && e.identity.status === 'observed' && candidate.identity.status !== 'conflict'
-    && (!candidate.identity.document_number || candidate.identity.document_number === e.identity.document_number));
+    // Native identity can verify the body match without establishing the authority tier.
+    && (e.identity.status === 'observed' || (e.identity.olta && e.identity.status !== 'conflict'))
+    && candidate.identity.status !== 'conflict' && matchesDocumentNumber(candidate.identity, e.identity));
 }
 function bodyRequest(candidate: Candidate, coverage: Coverage): Omit<ResearchStep, 'obligation_id'> | null {
   const i = candidate.identity;
-  if (i.document_id === 'unknown') return null;
+  if (!documentKey(i) || (i.olta && i.status === 'conflict')) return null;
   const articles = coverage.effective_evidence.flatMap(e => candidate.statute && e.statute_anchor?.name === candidate.statute.name ? e.statute_anchor.articles : []);
   const request = candidate.statute ? { tool: 'get_law_text', arguments: { mst: candidate.statute.mst, ...(articles.length ? { jo: [...new Set(articles)].join(',') } : {}) } }
     : i.namespace === 'nts' ? { tool: 'get_tax_document', arguments: { ntst_dcm_id: i.document_id, include_full_text: true, detail: 'full', body_limit: 200000 } }
     : i.namespace === 'moleg' && i.family === 'precedent' ? { tool: 'get_decision_text', arguments: { domain: 'precedent', id: i.document_id, full: true } }
+    : i.olta ? { tool: 'lookup_local_tax_document', arguments: { document_id: i.document_id, kind: i.olta.kind,
+      ...(i.olta.relationship_num ? { relationship_num: i.olta.relationship_num } : {}) } }
     : i.namespace === 'olta' && i.document_number ? { tool: 'lookup_local_tax_document', arguments: { document_number: i.document_number } } : null;
   return request ? { ...request, issue_ids: candidate.issue_ids, purpose: 'context' } : null;
 }
@@ -176,8 +179,11 @@ export function researchCoverage(plan: Plan, revision: number, evidence: Researc
           args = { query, ...(number ? {} : { law: anchor.name, article }), type: family === 'court' ? 'court' : family === 'adjudication' ? channel ?? 'tribunal' : 'all', page: 1, limit: 20, sort: 'latest' };
           broad = { ...args, query: number ?? (purpose === 'counter' ? (topic ? '신규주택 취득' : '예외') : anchor.name), ...(number ? {} : { law: anchor.name, article }) };
         } else if (family === 'administrative' && local) {
-          tool = 'search_local_tax_interpretations'; args = { query: `${anchor.name} ${article} ${topic || '요건'}`, type: 'all', page: 1, limit: OLTA_LIST_DEFAULT_LIMIT };
-          broad = { ...args, query: `${anchor.name} ${article}` };
+          // Keep both search signatures tied to the ruling. document_number is an exact lookup in OLTA.
+          tool = 'search_local_tax_interpretations';
+          const query = number ? number + ' 변경' : `${anchor.name} ${article} ${topic || '요건'}`;
+          args = { query, type: 'all', page: 1, limit: OLTA_LIST_DEFAULT_LIMIT };
+          broad = { ...args, query: number ?? `${anchor.name} ${article}` };
         } else if (family === 'adjudication') {
           // This provider has no auditable page/filter adapter yet; the obligation stays explicit.
           out.preparation_gaps.push({ issue_id: issue.id, code: 'RECIPE_UNAVAILABLE_LOCAL_ADJUDICATION' }); return;

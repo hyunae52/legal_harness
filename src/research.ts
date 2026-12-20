@@ -11,7 +11,8 @@ import { coveragePolicy, researchCoverage, addCandidates, carryCandidates, nextR
 import { observeSearch, searchFamily, normalizedSearch } from './researchSearch.js';
 import { splitDocument, storedBytes as bytes, verifyManifest, type DocumentManifest } from './researchStorage.js';
 import { researchProgress } from './researchProgress.js';
-import { documentKey } from './researchIdentity.js';
+import { documentKey, matchesDocumentNumber, matchesOltaLookup, object, short } from './researchIdentity.js';
+import { retrievalOperation } from './retrievalOutcome.js';
 import { ResearchCapacityError, type CapacityReason } from './researchRecovery.js';
 import { profileRequirements, effectiveRequirements, assessRequirements, requirementMissing, type Requirement, type RequirementHistory } from './researchRequirements.js';
 import { emptyReasoningState, contentHash, recordArtifact, reasoningStatus, acceptedReceipt, admitReceipt, acceptModelReview,
@@ -179,9 +180,18 @@ export class ResearchService {
       }
     }
     if (old.attempts.length >= this.limits.maxAttempts) throw this.capacity('attempts', old);
+    const localLookup = input.tool.includes('local_tax') && retrievalOperation(input.tool, input.arguments) === 'exact_lookup';
+    const localId = localLookup ? short(input.arguments.document_id, 32) : null;
+    const localNumber = localLookup ? short(input.arguments.document_number ?? input.arguments.case_number) : null;
+    const matching = localLookup && !input.candidate_id ? old.ledger.candidates.filter(({ identity }) => localId
+      ? matchesOltaLookup(identity, input.arguments)
+      : identity.namespace === 'olta' && localNumber && identity.document_number === localNumber
+        && (!input.arguments.kind || input.arguments.kind === identity.olta?.kind)) : [];
+    if (matching.length > 1) throw new ServiceError(409, 'CANDIDATE_DOCUMENT_AMBIGUOUS');
     const expectedCandidate = input.candidate_id ? old.ledger.candidates.find(c => c.candidate_id === input.candidate_id)
-      : old.ledger.candidates.find(c => c.identity.document_id === input.arguments.ntst_dcm_id
-        || (c.identity.document_number && c.identity.document_number === input.arguments.document_number));
+      : localLookup ? matching[0]
+      : old.ledger.candidates.find(c => c.identity.namespace !== 'olta' && (c.identity.document_id === input.arguments.ntst_dcm_id
+        || (c.identity.document_number && c.identity.document_number === input.arguments.document_number)));
     if (input.candidate_id && !expectedCandidate) throw new ServiceError(400, 'CANDIDATE_NOT_FOUND');
     const search = searchFamily(input.tool, input.arguments) !== 'unknown' ? normalizedSearch(input.tool, input.arguments) : undefined;
     const requiredSearch = search ? this.coverage(old).obligations.find(o => input.issue_ids.includes(o.issue_id)
@@ -231,9 +241,23 @@ export class ResearchService {
       } else if (adapted.outcome !== 'failed') {
         if (typeof input.arguments.ntst_dcm_id === 'string' && adapted.document_id !== input.arguments.ntst_dcm_id)
           throw new ServiceError(409, 'CANDIDATE_DOCUMENT_MISMATCH');
-        if (expectedCandidate && !expectedCandidate.statute && (!adapted.identity || documentKey(adapted.identity) !== expectedCandidate.key
-          || (expectedCandidate.identity.document_number && expectedCandidate.identity.document_number !== adapted.identity.document_number)))
-          throw new ServiceError(409, 'CANDIDATE_DOCUMENT_MISMATCH');
+        if (localLookup) {
+          const identity = adapted.identity, candidateNumber = expectedCandidate?.identity.document_number;
+          const result = object(object(object(response).result).structuredContent);
+          if (!identity || (localId && !matchesOltaLookup(identity, input.arguments))
+            || (input.arguments.kind && input.arguments.kind !== identity.olta?.kind)
+            || (localNumber && localNumber !== (identity.document_number ?? candidateNumber)
+              && (localId || result.exactMatch !== true))) throw new ServiceError(409, 'CANDIDATE_DOCUMENT_MISMATCH');
+        }
+        if (expectedCandidate && !expectedCandidate.statute) {
+          const identity = adapted.identity;
+          if (!identity || documentKey(identity) !== expectedCandidate.key || !matchesDocumentNumber(expectedCandidate.identity, identity))
+            throw new ServiceError(409, 'CANDIDATE_DOCUMENT_MISMATCH');
+          if (identity.olta?.kind === 'court' && !identity.document_number && expectedCandidate.identity.document_number) {
+            identity.document_number = expectedCandidate.identity.document_number;
+            identity.observations.push({ field: 'documentNumber', value: identity.document_number, location: 'search_candidate.documentNumber' });
+          }
+        }
         const stored = splitDocument({ ...adapted, evidence_id: randomUUID(), revision, issue_ids: input.issue_ids, purpose: input.purpose,
           tool: input.tool, arguments_hash: attempt.arguments_hash, observed_at: observation.observed_at!, expires_at: started.expires_at }, this.limits.receiptBytes);
         chunks = stored.evidence; manifest = stored.manifest;

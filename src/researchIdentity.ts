@@ -1,17 +1,48 @@
 /** Provider fields and document headers only. A quotation mentioning a court is not an issuer. */
 export type AuthorityKind = 'supreme_court' | 'lower_court' | 'constitutional_court' | 'tax_appeal' | 'administrative_interpretation' | 'other';
+const oltaAuthorities = {
+  interpretation: 'administrative_interpretation', moleg: 'administrative_interpretation', tribunal: 'tax_appeal',
+  audit: 'tax_appeal', court: null, constitutional: 'constitutional_court',
+} as const;
+type OltaKind = keyof typeof oltaAuthorities;
 export interface SourceIdentity {
   namespace: string; family: string; document_id: string; document_number: string | null;
   kind: AuthorityKind | 'unknown'; status: 'observed' | 'unknown' | 'conflict';
   agency: string | null; date: string | null;
+  olta?: { kind: OltaKind; relationship_num: string | null; registration_date: string | null };
   observations: { field: string; value: string; location: string }[];
 }
 export const object = (v: unknown): Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, unknown> : {};
 export const short = (v: unknown, max = 300): string | null => typeof v === 'string' && v.trim() && v.length <= max ? v.trim() : null;
 export const contents = (result: Record<string, unknown>): string => Array.isArray(result.content)
   ? result.content.map(object).filter(c => c.type === 'text' && typeof c.text === 'string').map(c => c.text).join('\n') : '';
-export const documentKey = (i: Pick<SourceIdentity, 'namespace' | 'family' | 'document_id'>) => i.document_id !== 'unknown'
-  ? `${i.namespace}:${i.family}:${i.document_id}` : null;
+export function documentKey(i: Pick<SourceIdentity, 'namespace' | 'family' | 'document_id' | 'olta'>) {
+  if (i.document_id === 'unknown' || (i.olta?.kind === 'court' && !i.olta.relationship_num)) return null;
+  const suffix = i.olta ? ['native', i.olta.kind, i.document_id, ...(i.olta.relationship_num ? [i.olta.relationship_num] : [])].join(':')
+    : i.document_id;
+  return `${i.namespace}:${i.family}:${suffix}`;
+}
+export function matchesDocumentNumber(expected: SourceIdentity, actual: SourceIdentity) {
+  // Some OLTA court detail pages omit the public number even when the native document is identified.
+  return !expected.document_number || expected.document_number === actual.document_number
+    || (expected.olta?.kind === 'court' && actual.olta?.kind === 'court' && !actual.document_number);
+}
+const oltaNumericId = (value: unknown) => {
+  const id = short(value, 32);
+  return id && /^\d+$/.test(id) ? id : null;
+};
+export function matchesOltaLookup(identity: SourceIdentity, args: Record<string, unknown>) {
+  const local = identity.olta;
+  return Boolean(local && identity.status !== 'conflict' && documentKey(identity)
+    && identity.document_id === oltaNumericId(args.document_id) && local.kind === args.kind
+    && (local.kind !== 'court' || local.relationship_num === oltaNumericId(args.relationship_num)));
+}
+function courtRelationshipFromUrl(value: unknown, documentId: string | null) {
+  if (!documentId || typeof value !== 'string' || !URL.canParse(value)) return null;
+  const url = new URL(value), ids = url.searchParams.getAll('num'), relationships = url.searchParams.getAll('relationshipNum');
+  return url.origin === 'https://www.olta.re.kr' && url.pathname === '/explainInfo/detailView/decisionDtlView.do'
+    && ids.length === 1 && ids[0] === documentId && relationships.length === 1 ? oltaNumericId(relationships[0]) : null;
+}
 export function identityFromDocument(doc: Record<string, unknown>, namespace: string, family: string): SourceIdentity {
   const agencies = [...new Set([short(doc.issuingAgency), short(doc.court)].filter((s): s is string => Boolean(s)))];
   const agency = agencies[0] ?? null, number = short(doc.documentNumber ?? doc.caseNumber);
@@ -31,10 +62,24 @@ export function identityFromDocument(doc: Record<string, unknown>, namespace: st
     if ([...kinds].some(k => k === 'supreme_court' || k === 'lower_court')) kinds.add('administrative_interpretation');
   }
   if (level === 'court_case' && kinds.has('administrative_interpretation')) kinds.add('unknown');
-  const observations = ['documentType', 'authorityLevel', 'issuingAgency', 'court', 'documentNumber', 'caseNumber', 'productionDate', 'decisionDate']
+  const local = namespace === 'olta';
+  const sourceKind = local && typeof doc.kind === 'string' && Object.hasOwn(oltaAuthorities, doc.kind) ? doc.kind as OltaKind : null;
+  const nativeId = local && sourceKind ? oltaNumericId(doc.documentId) : null;
+  const relationship = sourceKind === 'court' ? oltaNumericId(doc.relationshipNum) : null;
+  const urlRelationship = sourceKind === 'court' ? courtRelationshipFromUrl(doc.sourceUrl, nativeId) : null;
+  const conflict = Boolean(relationship && urlRelationship && relationship !== urlRelationship)
+    || (sourceKind === 'court' && [...kinds].some(k => k !== 'supreme_court' && k !== 'lower_court'));
+  if (sourceKind && oltaAuthorities[sourceKind]) kinds.add(oltaAuthorities[sourceKind]);
+  const fields = ['documentType', 'authorityLevel', 'issuingAgency', 'court', 'documentNumber', 'caseNumber', 'productionDate', 'decisionDate'];
+  if (local) fields.push('kind', 'documentId', 'relationshipNum', 'registrationDate');
+  const observations = fields
     .flatMap(field => short(doc[field]) ? [{ field, value: short(doc[field])!, location: 'document.' + field }] : []);
-  return { namespace, family, document_id: short(doc.ntstDcmId ?? doc.id) ?? 'unknown', document_number: number,
-    kind: kinds.size === 1 ? [...kinds][0] : 'unknown', status: kinds.size > 1 ? 'conflict' : kinds.size ? 'observed' : 'unknown',
+  if (urlRelationship && !relationship) observations.push({ field: 'relationshipNum', value: urlRelationship, location: 'document.sourceUrl' });
+  const olta = sourceKind && nativeId ? { kind: sourceKind, relationship_num: relationship ?? urlRelationship,
+    registration_date: short(doc.registrationDate) } : undefined;
+  const documentId = local ? nativeId ?? (doc.documentId === undefined ? short(doc.id) ?? number : null) : short(doc.ntstDcmId ?? doc.id);
+  return { namespace, family, document_id: documentId ?? 'unknown', document_number: number, ...(olta ? { olta } : {}),
+    kind: !conflict && kinds.size === 1 ? [...kinds][0] : 'unknown', status: conflict || kinds.size > 1 ? 'conflict' : kinds.size ? 'observed' : 'unknown',
     agency, date: short(doc.productionDate ?? doc.decisionDate ?? doc.date), observations };
 }
 export function observeIdentity(tool: string, args: Record<string, unknown>, result: Record<string, unknown>): SourceIdentity {
@@ -42,9 +87,7 @@ export function observeIdentity(tool: string, args: Record<string, unknown>, res
   if (Object.keys(doc).length) {
     if (tool === 'read_tax_attachment') return identityFromDocument(doc, 'nts', 'audit_attachment');
     const local = tool.includes('local_tax');
-    const i = identityFromDocument(doc, local ? 'olta' : 'nts', local ? 'local_tax' : 'tax_document');
-    if (i.document_id === 'unknown' && local) i.document_id = i.document_number ?? 'unknown';
-    return i;
+    return identityFromDocument(doc, local ? 'olta' : 'nts', local ? 'local_tax' : 'tax_document');
   }
   const isLaw = tool === 'get_law_text', domain = short(args.domain) ?? 'unknown';
   // Match only the provider's basic-information header, before any substantive body.
