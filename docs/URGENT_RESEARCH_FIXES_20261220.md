@@ -22,3 +22,10 @@ C1 (required candidates), C2 (statute/annex parsing), and C4 (bounded retries wi
 - Candidates from a previously exploratory search are promoted when that search is adopted by a current required obligation. Coverage calculation does not mutate the historical candidate ledger.
 - Before the fix both omitted-display and pre-anchor searches incorrectly returned structurally_complete without reading the discovered precedent. Both now return blocked/CANDIDATE_BODY_REQUIRED, just like the explicit-default control.
 - All 60 integrity, authority coverage and follow-up regressions passed after this change.
+
+### C2: statute and addendum provenance
+
+- Paginated and full tables of contents remain discovery-only and never create statute anchors.
+- Addenda preserve each amendment header, inline article text and exact source offsets. Annex article numbers do not become main-statute anchors.
+- Provider navigation and injected strategy warnings are excluded from citable statute passages without dropping subsequent articles.
+- Five regressions using the actual pinned korean-law-mcp renderer failed before the fix. All 81 selected integrity, research, requirements and authority tests passed afterward.

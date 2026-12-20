@@ -68,26 +68,40 @@ export function adaptResearchEvidence(tool: string, args: RecordValue, response:
     const value: EvidenceUnit = { unit_id: 'u' + (adapted.units.length + 1), role, date, source_access: 'available', body_scope: scope, document_id, document_version };
     adapted.units.push(value); return value;
   };
+  const anchorArticles = new Set<string>();
   const law = (raw: RecordValue, role: string, date: string | null, lawArgs: RecordValue) => {
     const texts = textBlocks(raw), joined = texts.join('\n');
     const version = label(/^시행일:\s*(\d{8})\s*$/m.exec(joined)?.[1]);
     const u = unit(role, date, label(lawArgs.mst ?? lawArgs.lawId), version, 'unknown');
     if (raw.isError === true) { u.source_access = 'unavailable'; u.error_code = 'MCP_TOOL_ERROR'; return; }
-    if (/목차\s*\(총\s*\d+개 조문\)/.test(joined)) {
+    if (/^목차[ \t]*\(총[ \t]*\d+개 조문[ \t]*[),]/m.test(joined)) {
       u.body_scope = 'discovery_only'; texts.forEach((text, i) => add(u, `content[${i}].text`, text)); return;
     }
     if (!/^법령명:\s*\S/m.test(joined)) return;
     u.body_scope = shortened(joined) ? 'partial' : 'body_returned';
     const before = adapted.passages.length;
+    const addenda = lawArgs.jo === '부칙' || /^부칙[ \t]+\d+건[ \t]*\(최근 공포부터\)/m.test(joined);
     texts.forEach((text, i) => {
-      const headings = [...text.matchAll(/^제\d+조(?:의\d+)?[^\r\n]*(?:\r?\n|$)/gm)];
+      // Annex articles can have their entire body on the heading line. Preserve
+      // each amendment header with its text, rather than treating it as a main-law article.
+      const headings = addenda
+        ? [...text.matchAll(/^부칙(?=[ \t<(\r\n]|$)[^\r\n]*(?:\r?\n|$)/gm)].filter(m => !/^부칙[ \t]+\d+건/.test(m[0]))
+        : [...text.matchAll(/^(제\d+조(?:의\d+)?)[^\r\n]*(?:\r?\n|$)/gm)];
       for (let n = 0; n < headings.length; n++) {
-        const start = headings[n].index! + headings[n][0].length, end = headings[n + 1]?.index ?? text.length;
-        // Heading-only records contain no body. Keep exact offsets in the provider's text.
-        let a = start, b = end;
+        const bodyStart = headings[n].index! + headings[n][0].length;
+        let end = headings[n + 1]?.index ?? text.length;
+        // These lines are added by the pinned provider, not part of the statute.
+        // Bound each article separately so commentary cannot hide the next article.
+        const hint = /^(?:특정 조문 조회:|여러 조문 일괄 조회:|나머지 조문 조회:|부칙[ \t]+\d+건:[ \t]*get_law_text|\[응답 크기 제한\]|⚠️[ \t]*\[위험신호\])/m.exec(text.slice(bodyStart, end));
+        if (hint) end = bodyStart + hint.index;
+        if (!text.slice(bodyStart, end).trim()) continue;
+        let a = addenda ? headings[n].index! : bodyStart, b = end;
         while (a < b && /\s/.test(text[a])) a++;
         while (b > a && /\s/.test(text[b - 1])) b--;
-        if (b > a) add(u, `content[${i}].text`, text, a, b);
+        if (b > a) {
+          add(u, `content[${i}].text`, text, a, b);
+          if (!addenda && u.body_scope === 'body_returned') anchorArticles.add(headings[n][1]);
+        }
       }
     });
     if (before === adapted.passages.length) u.body_scope = 'unknown';
@@ -185,7 +199,7 @@ export function adaptResearchEvidence(tool: string, args: RecordValue, response:
   adapted.document_version = adapted.units[0]?.document_version ?? 'unknown';
   if (tool === 'get_law_text') {
     const text = contents(result), name = /^법령명:\s*([^\r\n]+)/m.exec(text)?.[1]?.trim();
-    const articles = [...new Set([...text.matchAll(/^(제\d+조(?:의\d+)?)/gm)].map(m => m[1]))];
+    const articles = [...anchorArticles];
     if (name && name.length <= 200 && articles.length && articles.length <= 32 && adapted.document_id !== 'unknown' && adapted.document_version !== 'unknown') {
       adapted.statute_anchor = { law_id: adapted.document_id, name, articles, version: adapted.document_version };
     }
