@@ -175,7 +175,8 @@ test('TI-05/06/07: one question, reuse known facts, revision bound answers and c
   assert.equal(state.interview.unresolved_count, 2);
   assert.equal(state.expires_at, expiry); assert.equal(state.legal_verification, 'unverified');
   assert.equal(f.calls(), 1, 'only the initial legal basis is fetched; assessment and answers do not refetch it');
-  const updated = await ask(f, 'update', { research_id: state.research_id, expected_revision: state.revision, plan: state.plan });
+  const updated = await ask(f, 'update', { research_id: state.research_id, expected_revision: state.revision,
+    expected_state_version: state.state_version, plan: state.plan });
   assert.equal((await ground(f, updated.body)).interview.next_question.target.id, 'amount');
 });
 
@@ -229,7 +230,10 @@ test('TI-09: interview works through a real stateless MCP call and advertised Ac
     assert.equal(update(necessity), true, JSON.stringify(update.errors));
     assert.equal(update({ ...necessity, expected_state_version: undefined }), false);
     assert.equal(update({ ...necessity, plan: plan() }), false);
-    assert.equal(update({ research_id: state.research_id, expected_revision: state.revision, plan: plan() }), true);
+    const replacement = { research_id: state.research_id, expected_revision: state.revision,
+      expected_state_version: state.state_version, plan: plan() };
+    assert.equal(update(replacement), true);
+    assert.equal(update({ ...replacement, expected_state_version: undefined }), false);
   }
   assert.equal(f.calls(), 1);
 });
@@ -261,6 +265,19 @@ test('SP-07: real MCP and REST promotion agree with both public exclusive-input 
   const state = (await ask(f, 'status', { research_id: s.research_id })).body;
   assert.equal(state.plan.scope_review.tracks[1].lifecycle, 'active');
   assert.equal((await ask(f, 'update', good)).body.code, 'RESEARCH_STATE_CHANGED');
+  const stalePlan = { research_id: s.research_id, expected_revision: s.revision, expected_state_version: s.state_version, plan: p };
+  const restStale = await ask(f, 'update', stalePlan);
+  assert.equal(restStale.status, 409);
+  assert.equal(restStale.body.code, 'RESEARCH_STATE_CHANGED');
+  const mcpStale = await c.callTool({ name: 'update_legal_research', arguments: stalePlan });
+  assert.equal(mcpStale.isError, true);
+  assert.equal(JSON.parse(mcpStale.content[0].text).code, 'RESEARCH_STATE_CHANGED');
+  const current = (await ask(f, 'status', { research_id: s.research_id })).body;
+  assert.equal(current.plan.scope_review.tracks[1].lifecycle, 'active');
+  assert.equal(current.state_version, state.state_version);
+  const saved = await ask(f, 'update', { ...stalePlan, expected_state_version: current.state_version, plan: current.plan });
+  assert.equal(saved.status, 200);
+  assert.equal(saved.body.revision, s.revision + 1);
   const second = (await ask(f, 'start', { plan: p })).body;
   assert.equal((await ask(f, 'update', { ...good, research_id: second.research_id, expected_state_version: second.state_version })).status, 200);
   assert.equal(f.calls(), 0);

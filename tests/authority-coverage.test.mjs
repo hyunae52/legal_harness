@@ -295,7 +295,8 @@ test('AC-17/29: an in-flight replay yields pending without duplicate work and ex
     const replay = await service.run('research_legal_sources', actor, input);
     assert.equal(replay.pending, true); assert.equal(replay.replayed, true); assert.equal(calls, 1);
     const yielded = await running; assert.equal(yielded.job.status, 'pending'); assert.equal(yielded.expires_at, initial.expires_at);
-    await assert.rejects(service.run('update_legal_research', actor, { research_id: initial.research_id, expected_revision: 1, plan: simplePlan() }), e => e.code === 'RESEARCH_BUSY');
+    await assert.rejects(service.run('update_legal_research', actor, { research_id: initial.research_id, expected_revision: 1,
+      expected_state_version: initial.state_version, plan: simplePlan() }), e => e.code === 'RESEARCH_BUSY');
     now = 1101; release.resolve(); await new Promise(r => setTimeout(r, 10));
     await assert.rejects(service.run('get_legal_research', actor, { research_id: initial.research_id }), e => e.code === 'RESEARCH_NOT_FOUND');
     const replacement = await service.run('start_legal_research', actor, { plan: simplePlan() });
@@ -337,6 +338,49 @@ test('AC-15 regression from live model: negated other-home wording must not crea
   const result = applyResearchProfiles(plan);
   assert.ok(!result.issues[0].required_date_roles.includes('other_homes_disposed'));
   assert.ok(!result.event_dates.some(d => d.role === 'other_homes_disposed'));
+});
+
+test('AC-15: a one-home interview answer retires the earlier automatic disposal date', async t => {
+  const f = coverageFixture(); t.after(() => f.service.close());
+  const plan = simplePlan(); plan.query = '다주택 처분 후 마지막 2주택의 일시적 2주택 비과세';
+  plan.facts.push({ id: 'housing_timeline', description: '세대 취득·처분 연혁', status: 'provided',
+    value: '신규 주택 취득 전 보유 이력 확인 중', source: '사용자 진술' });
+  const start = await f.start(plan);
+  const disposal = start.requirements.find(r => r.target.id === 'other_homes_disposed');
+  assert.equal(disposal.status, 'required');
+  assert.equal(start.interview.next_question.target.id, 'homes_before_new_acquisition');
+
+  const answered = await f.api('answer_legal_question', start, { expected_state_version: start.state_version,
+    question_id: start.interview.next_question.question_id, answer: { kind: 'fact', value: '1주택', source: '사용자 진술' } });
+  assert.ok(!answered.plan.issues[0].required_date_roles.includes('other_homes_disposed'));
+  assert.ok(!answered.plan.event_dates.some(d => d.role === 'other_homes_disposed'));
+  assert.ok(answered.plan.issues[0].required_date_roles.includes('new_home_acquired'));
+  const retired = answered.requirements.find(r => r.requirement_id === disposal.requirement_id);
+  assert.equal(retired.scope_status, 'withdrawn');
+  assert.equal(retired.status, 'not_required_for_question');
+  assert.equal(retired.missing, false);
+  assert.ok(!answered.interview.unresolved.some(r => r.target.id === 'other_homes_disposed'));
+  assert.ok(!answered.interview.assessment_pending.some(r => r.target.id === 'other_homes_disposed'));
+});
+
+test('AC-15: one-home profile preserves supplied disposal history and dates referenced by another issue', () => {
+  const plan = simplePlan(); plan.issues[0].profile = 'temporary_two_homes';
+  plan.issues[0].required_date_roles = ['other_homes_disposed'];
+  plan.facts = [{ id: 'homes_before_new_acquisition', description: '신규 취득 직전 주택 수', status: 'provided',
+    value: '1주택', source: '사용자 진술' }];
+  const provided = { role: 'other_homes_disposed', value: '2025-11-01', precision: 'day', basis: 'provided', source: '사용자 진술' };
+  plan.event_dates = [provided];
+  const withHistory = applyResearchProfiles(plan);
+  assert.deepEqual(withHistory.event_dates.find(d => d.role === provided.role), provided);
+  assert.ok(withHistory.issues[0].required_date_roles.includes(provided.role));
+
+  const pending = { role: 'other_homes_disposed', value: null, precision: 'unknown', basis: 'unknown', source: '' };
+  plan.event_dates = [pending];
+  plan.issues.push({ id: 'disposal', question: '별도 처분 거래의 신고 시기', required_fact_ids: [], required_date_roles: [pending.role] });
+  const shared = applyResearchProfiles(plan);
+  assert.ok(!shared.issues[0].required_date_roles.includes(pending.role));
+  assert.deepEqual(shared.issues[1].required_date_roles, [pending.role]);
+  assert.deepEqual(shared.event_dates.find(d => d.role === pending.role), pending);
 });
 
 test('AC-27: complete replacement closes the body gap but an old partial citation still fails', async () => {

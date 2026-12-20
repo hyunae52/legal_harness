@@ -97,14 +97,12 @@ const ResearchCursor = z.object({ research_id: uuid, revision: z.number().int().
   view: z.enum(researchViewNames), offset: z.number().int().nonnegative() }).strict();
 export const researchSchemas = {
   start_legal_research: z.object({ plan: ResearchPlan }).strict(),
-  update_legal_research: z.object({ ...ref, plan: ResearchPlan.optional(), expected_state_version: z.number().int().positive().optional(),
+  update_legal_research: z.object({ ...ref, plan: ResearchPlan.optional(), expected_state_version: z.number().int().positive(),
     requirement_assessments: z.array(RequirementAssessment).min(1).max(40).optional(),
     scope_promotions: z.array(z.object({ track_id: id, issue_id: id }).strict()).min(1).max(64).optional(),
   }).strict().superRefine((v, ctx) => {
       if ([v.plan, v.requirement_assessments, v.scope_promotions].filter(Boolean).length !== 1)
         ctx.addIssue({ code: 'custom', message: 'Supply exactly one of plan, requirement_assessments or scope_promotions' });
-      if ((v.requirement_assessments || v.scope_promotions) && v.expected_state_version === undefined)
-        ctx.addIssue({ code: 'custom', path: ['expected_state_version'], message: 'Assessment or promotion requires current state version' });
     }),
   get_legal_research: z.object({ research_id: uuid, evidence_ids: z.array(uuid).max(4).optional(),
     view: z.enum(researchViewNames).optional(), limit: z.number().int().min(1).max(20).default(10), cursor: ResearchCursor.optional(),
@@ -152,11 +150,11 @@ export const researchRoutes: Record<ResearchTool, string> = {
 };
 const publishedDescriptions: Record<ResearchTool, string> = {
   start_legal_research: '사건 판단 연구를 시작하고 쟁점·필수 사실·기준일을 등록합니다. 응답의 next_step_guide를 따르세요.',
-  update_legal_research: '계획 교체, 요건 필요성 평가(requirement_assessments), 또는 독립 안내 승격 중 하나를 반영합니다.',
+  update_legal_research: '계획 교체, 요건 필요성 평가(requirement_assessments), 또는 독립 안내 승격 중 하나를 반영합니다. 최신 응답의 revision과 state_version을 expected_revision과 expected_state_version에 넣으세요.',
   get_legal_research: '현재 연구 요약, 페이지별 목록(worklist/requirements/evidence_index 등), 또는 선택 원문(evidence_ids)을 조회합니다.',
   reuse_legal_evidence: '계획 revision 변경 후 보관 중인 기존 원문을 현재 쟁점에 다시 연결합니다.',
   answer_legal_question: 'interview.next_question에 대한 사용자 답변(사실·날짜·미확인) 1건을 기록합니다.',
-  research_legal_sources: '공식 법령·판례·예규 도구를 호출해 연구에 귀속된 evidence_id와 원문을 확보합니다.',
+  research_legal_sources: '공식 법령·판례·예규 도구를 호출해 연구에 귀속된 evidence_id와 원문을 확보합니다. 지방세 유권해석 목록 조회 시 arguments.limit에 페이지당 건수(기본 10)를 지정하세요.',
   run_required_legal_research: '확보된 법령 조문 앵커로 필수 판례·예규·후속 검색을 최대 4단계 자동 진행합니다.',
   review_legal_reasoning: '최종 초안의 주장·원문 인용·반론·적용 시점·범위 연결 구조를 검사합니다.',
   prepare_reasoning_review: '저장된 v2 분석과 답변으로 재검토 자료 묶음(review_packet)을 생성합니다.',
@@ -175,8 +173,8 @@ export const researchTools: Tool[] = (Object.keys(researchSchemas) as ResearchTo
     properties: { ...('properties' in inputSchema ? inputSchema.properties as object : {}), client_session: publicSessionSchema },
     ...(name === 'update_legal_research' ? { oneOf: [
       { required: ['plan'], not: { anyOf: [{ required: ['requirement_assessments'] }, { required: ['scope_promotions'] }] } },
-      { required: ['requirement_assessments', 'expected_state_version'], not: { anyOf: [{ required: ['plan'] }, { required: ['scope_promotions'] }] } },
-      { required: ['scope_promotions', 'expected_state_version'], not: { anyOf: [{ required: ['plan'] }, { required: ['requirement_assessments'] }] } },
+      { required: ['requirement_assessments'], not: { anyOf: [{ required: ['plan'] }, { required: ['scope_promotions'] }] } },
+      { required: ['scope_promotions'], not: { anyOf: [{ required: ['plan'] }, { required: ['requirement_assessments'] }] } },
     ] } : {}) } as Tool['inputSchema'],
     annotations: { readOnlyHint: name === 'get_legal_research', destructiveHint: false, idempotentHint: name === 'get_legal_research' || name === 'run_required_legal_research', openWorldHint: name === 'research_legal_sources' || name === 'run_required_legal_research' } };
 });

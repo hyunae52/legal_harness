@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { digest, ServiceError } from './contracts.js';
 import type { Plan, RequirementAssessmentInput } from './researchContracts.js';
 import type { ResearchEvidence } from './researchEvidence.js';
+import { hasOneHomeBeforeAcquisition, otherHomesDisposalDate } from './researchProfiles.js';
 
 export interface Requirement {
   requirement_id: string; revision: number; issue_id: string; issue_question: string;
@@ -18,7 +19,7 @@ const normal = (value: string) => value.replace(/\s+/g, ' ').trim();
 function registeredProfile(issue: Plan['issues'][number], kind: 'fact' | 'date', id: string) {
   if (issue.profile !== 'temporary_two_homes') return undefined;
   const items = kind === 'fact' ? ['housing_timeline', 'homes_before_new_acquisition', 'housing_special_exceptions']
-    : ['old_home_acquired', 'new_home_acquired', 'old_home_transferred', 'other_homes_disposed'];
+    : ['old_home_acquired', 'new_home_acquired', 'old_home_transferred', otherHomesDisposalDate];
   return items.includes(id) ? `temporary_two_homes/v1/${kind}/${id}` : undefined;
 }
 
@@ -39,14 +40,23 @@ export function makeRequirements(plan: Plan, revision: number, previous: Require
         reason: profile ? '서버가 등록한 사건 연혁 확인 항목입니다.' : '법적 필요성은 원문과 질문 범위로 평가해야 합니다.' });
     }
   }
-  // Renaming/deleting a declaration cannot silently discharge an unresolved condition.
-  for (const old of previous.filter(r => !used.has(r.requirement_id))) out.push({ ...old, revision,
-    scope_status: 'unmapped', status: 'unresolved', basis: undefined,
-    reason: '계획 변경으로 연결이 끊겼습니다. 현재 질문 범위와 원문으로 철회·재연결 이유를 검토하세요.' });
+  const knownSingle = hasOneHomeBeforeAcquisition(plan);
+  for (const old of previous.filter(r => !used.has(r.requirement_id))) {
+    if (knownSingle && old.target.kind === 'date' && old.target.id === otherHomesDisposalDate && old.basis?.kind === 'profile'
+      && plan.issues.some(issue => issue.id === old.issue_id && issue.profile === 'temporary_two_homes')) {
+      out.push({ ...old, revision, scope_status: 'withdrawn', status: 'not_required_for_question',
+        reason: '신규 취득 직전 1주택이라는 사용자 답변을 반영해 프로필의 다른 주택 처분일 확인 항목을 철회했습니다.' });
+      continue;
+    }
+    // Renaming/deleting a declaration cannot silently discharge an unresolved condition.
+    out.push({ ...old, revision, scope_status: 'unmapped', status: 'unresolved', basis: undefined,
+      reason: '계획 변경으로 연결이 끊겼습니다. 현재 질문 범위와 원문으로 철회·재연결 이유를 검토하세요.' });
+  }
   return out;
 }
 export function requirementMissing(r: Requirement, plan: Plan) {
   if (r.scope_status === 'unmapped') return true;
+  if (r.scope_status === 'withdrawn' && r.basis?.kind === 'profile') return false;
   return r.target.kind === 'fact' ? plan.facts.find(f => f.id === r.target.id)?.status !== 'provided'
     : !plan.event_dates.some(d => d.role === r.target.id && d.basis === 'provided' && d.precision === 'day');
 }

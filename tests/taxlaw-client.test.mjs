@@ -26,6 +26,20 @@ test('pinned lookup schema exposes duplicate-number context', () => {
   assert.equal(lookup.inputSchema.additionalProperties, false);
 });
 
+test('OLTA list calls send the provider default for an omitted limit and preserve explicit limits', async () => {
+  const limits = [];
+  const client = new TaxLawClient({ callTool: async (_name, args) => {
+    limits.push(args.limit);
+    return { result: response('OK', { total: 0, items: [] }) };
+  } });
+  const query = { query: 'fixture' };
+  await client.callTool('search_local_tax_interpretations', query);
+  await client.callTool('search_local_tax_decisions', { ...query, limit: 5 });
+  await client.callTool('search_tax_interpretations', query);
+  assert.deepEqual(limits, [10, 5, undefined]);
+  assert.equal(Object.hasOwn(query, 'limit'), false);
+});
+
 test('NTS application failures cannot become successful retrievals even when MCP isError is false', () => {
   for (const [code, status] of Object.entries({ NOT_FOUND: 404, DETAIL_NOT_AVAILABLE: 502, UPSTREAM_ERROR: 502, PARSE_ERROR: 502, RATE_LIMITED: 429, INVALID_INPUT: 400, AMBIGUOUS_DOCUMENT_NUMBER: 409, LOOKUP_INCOMPLETE: 502, TIMEOUT: 504 })) {
     assert.throws(() => normalizeTaxLawResult(response(code, { ok: false, error: { code, message: 'source result' } })), error =>

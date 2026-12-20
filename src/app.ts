@@ -27,7 +27,7 @@ import { reasoningPolicy } from './reasoningContracts.js';
 import { globalInstructions } from './stageGuides.js';
 import { FOLDED_LAW_TOOLS, FOLDED_TAXLAW_TOOLS } from './taxLawClient.js';
 import { meterSourceClient, type UsageRecorder } from './usage.js';
-import { WorkAdmission, type WorkQueueOptions } from './workAdmission.js';
+import { WorkAdmission, type WorkOperation, type WorkQueueOptions, type WorkRetention } from './workAdmission.js';
 
 interface Options {
   law: Pick<KoreanLawClient, 'listTools' | 'callTool' | 'close' | 'releaseVersion'> & {
@@ -87,7 +87,7 @@ export function createApp(options: Options) {
     };
   };
   const version = law.releaseVersion ?? 'unidentified';
-  const work = <T>(operation: () => Promise<T>, mayWait = false, signal?: AbortSignal) => admission.run(operation, mayWait, signal);
+  const work = <T>(operation: WorkOperation<T>, mayWait = false, signal?: AbortSignal) => admission.run(operation, mayWait, signal);
   const errorBody = (error: unknown) => {
     if (error instanceof ServiceError && error.code === 'AT_CAPACITY') return { status: 429,
       body: { code: error.code, retryable: true, retry_after_ms: 5000 } };
@@ -153,7 +153,8 @@ export function createApp(options: Options) {
     if (!options.failures) throw new ServiceError(503, 'MAINTENANCE_UNAVAILABLE');
     return options.failures.submit(actor, input);
   };
-  const runResearch = async (name: ResearchTool, actor: Actor, input: unknown, checkMaterial?: (data: Record<string, unknown>) => void) => {
+  const runResearch = async (name: ResearchTool, actor: Actor, input: unknown, retain: WorkRetention,
+    checkMaterial?: (data: Record<string, unknown>) => void) => {
     const scoped = publicAccess.scope(actor, input, name === 'start_legal_research');
     assertNoPublicSession(scoped.input);
     // Bind request errors to this tool's public contract, before any provider or service execution.
@@ -166,7 +167,7 @@ export function createApp(options: Options) {
     const present = (state: Record<string, unknown>) => publicAccess.result(presentResearch(name, scoped.input, state, presentOpts), scoped.token);
     return present(await research.run(name, scoped.actor, scoped.input, state => {
       const data = present(state); JSON.stringify(data); checkMaterial?.(data);
-    }));
+    }, retain));
   };
   const checkSources = (actor: Actor, input: unknown) => {
     assertNoPublicSession(input);
@@ -177,7 +178,7 @@ export function createApp(options: Options) {
   app.get('/', (_req, res) => res.set(landingHeaders).type('html').send(landingHtml));
   for (const [name, route] of Object.entries(researchRoutes)) {
     app.post('/api/research/' + route, protectedRoute(async (req, res, actor) =>
-      res.json(await work(() => runResearch(name as ResearchTool, actor, req.body)))));
+      res.json(await work(retain => runResearch(name as ResearchTool, actor, req.body, retain)))));
   }
   const publicHeaders = { 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'no-cache' };
   app.get('/setup.md', (_req, res) => res.set(publicHeaders).type('text/plain').send(setupMarkdown));
@@ -198,7 +199,7 @@ export function createApp(options: Options) {
       } else if (error) res.destroy();
     });
   });
-  app.get('/health', (_req, res) => res.json({ status: stopping ? 'stopping' : 'ok', version: '2.5.0', active_requests: admission.active,
+  app.get('/health', (_req, res) => res.json({ status: stopping ? 'stopping' : 'ok', version: '2.5.0', active_requests: admission.activeWork,
     queued_requests: admission.queued,
     usage_accounting: options.usage?.status() ?? { enabled: false, healthy: false, failed_writes: 0 },
     retrieval_outcomes: law.retrievalOutcomeMode ?? { enabled: false },
@@ -247,8 +248,8 @@ export function createApp(options: Options) {
   ]);
   options.usage?.registerTools([...customNames, ...FOLDED_LAW_TOOLS, ...FOLDED_TAXLAW_TOOLS]);
   function mcpServer(actor: Actor, guard: RequestGuard = operation => operation()) {
-    const mcpWork = <T>(operation: () => Promise<T>, mayWait = false, signal?: AbortSignal) =>
-      guard(() => work(() => guard(operation), mayWait, signal));
+    const mcpWork = <T>(operation: WorkOperation<T>, mayWait = false, signal?: AbortSignal) =>
+      guard(() => work(retain => guard(() => operation(retain)), mayWait, signal));
     const server = new Server({ name: 'taxlab-legal-harness', version: '2.5.0' }, { capabilities: { tools: {} },
       instructions: globalInstructions });
     const visible: Tool[] = [...researchToolsFor(actor), checkLegalSourcesTool, ...(actor.kind === 'anonymous' ? [] : [submitFailureTool])];
@@ -256,11 +257,11 @@ export function createApp(options: Options) {
     const measured = <T>(name: string, operation: () => Promise<T>) => options.usage ? options.usage.measure('mcp', name, operation) : operation();
     server.setRequestHandler(CallToolRequestSchema, (request, extra) => measured(request.params.name, async () => {
       try {
-        return await mcpWork(async () => {
+        return await mcpWork(async retain => {
           const { name, arguments: args = {} } = request.params;
           if (removedMcpTools.has(name)) throw new LawMcpError(400, 'MCP_UNKNOWN_TOOL', 'Unknown tool.');
           if (Object.hasOwn(researchSchemas, name)) {
-            const data = await runResearch(name as ResearchTool, actor, args, data => {
+            const data = await runResearch(name as ResearchTool, actor, args, retain, data => {
               const envelope = { jsonrpc: '2.0', id: extra.requestId, result: { content: [{ type: 'text', text: JSON.stringify(data) }], structuredContent: data } };
               if (Buffer.byteLength(JSON.stringify(envelope)) > budgets.limits.responseBytes) throw new ServiceError(502, 'RESPONSE_TOO_LARGE');
             });
@@ -327,11 +328,11 @@ export function createApp(options: Options) {
     stopping = true;
     admission.stop();
     const until = performance.now() + timeoutMs;
-    while (admission.active || authActive || dispatchActive) {
+    while (admission.activeWork || authActive || dispatchActive) {
       if (performance.now() >= until) throw new ServiceError(503, 'DRAIN_TIMEOUT');
       await new Promise(resolve => setTimeout(resolve, 10));
     }
-    return { status: 'drained', active_requests: admission.active, active_authentications: authActive, active_dispatches: dispatchActive };
+    return { status: 'drained', active_requests: admission.activeWork, active_authentications: authActive, active_dispatches: dispatchActive };
   };
   return { app, drain, close: async () => { await drain(); clearInterval(timer); research.close(); await Promise.allSettled([...sessions.values()].map(s => s.server.close())); sessions.clear(); await Promise.allSettled([law.close(),options.sources?.close()]); } };
 }

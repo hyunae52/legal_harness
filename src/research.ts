@@ -18,6 +18,7 @@ import { makeRequirements, effectiveRequirements, assessRequirements, requiremen
 import { emptyReasoningState, contentHash, recordArtifact, reasoningStatus, acceptedReceipt, admitReceipt, acceptModelReview,
   type ReasoningState, type ReviewSnapshot, type ReviewReceipt } from './reasoningReviewState.js';
 import { preparePacket, assertPacket, packetSummary, readPacketPage } from './reasoningReviewPacket.js';
+import type { WorkRetention } from './workAdmission.js';
 
 export const researchPolicyVersion = coveragePolicy;
 const defaults = { ttlMs: 1_800_000, maxSessions: 50, maxSessionsPerActor: 5, maxReceipts: 32, maxAttempts: 40,
@@ -284,7 +285,8 @@ export class ResearchService {
       jobs: current.jobs.map(j => j.job_id === job.job_id ? result : j) };
     this.save(finished); return this.view(finished, result);
   }
-  async run(name: ResearchTool, actor: Actor, raw: unknown, beforeMaterialCommit?: (response: Record<string, unknown>) => void): Promise<Record<string, unknown>> {
+  async run(name: ResearchTool, actor: Actor, raw: unknown, beforeMaterialCommit?: (response: Record<string, unknown>) => void,
+    retain?: WorkRetention): Promise<Record<string, unknown>> {
     this.purge(); if (this.stopped) throw new ServiceError(503, 'SHUTTING_DOWN');
     if (name === 'start_legal_research') {
       const input = researchSchemas[name].parse(raw);
@@ -338,8 +340,8 @@ export class ResearchService {
     }
     if (name === 'update_legal_research') {
       const input = researchSchemas[name].parse(raw), old = this.get(actor, input.research_id, input.expected_revision, true);
+      if (input.expected_state_version !== old.state_version) throw new ServiceError(409, 'RESEARCH_STATE_CHANGED');
       if (input.scope_promotions) {
-        if (input.expected_state_version !== old.state_version) throw new ServiceError(409, 'RESEARCH_STATE_CHANGED');
         const plan = structuredClone(old.plan), seen = new Set<string>();
         for (const change of input.scope_promotions) {
           const track = plan.scope_review?.tracks.find(t => t.id === change.track_id);
@@ -355,7 +357,6 @@ export class ResearchService {
         this.save(next); return this.view(next);
       }
       if (input.requirement_assessments) {
-        if (input.expected_state_version !== old.state_version) throw new ServiceError(409, 'RESEARCH_STATE_CHANGED');
         if (old.manifests.some(m => !verifyManifest(m, old.evidence))) throw new ServiceError(409, 'RESEARCH_MANIFEST_INVALID');
         const requirements = assessRequirements(old.requirements, input.requirement_assessments, old.plan, old.revision, this.evidence(old));
         if (digest(requirements) === digest(old.requirements)) return this.view(old);
@@ -413,6 +414,7 @@ export class ResearchService {
           tool: 'tool' in input ? input.tool : 'run_required_legal_research', arguments_hash: inputHash, status: 'pending' }] }, false);
       this.save(admitted);
       const running = this.work(actor, admitted, job, input);
+      retain?.(running);
       let timer: ReturnType<typeof setTimeout> | undefined;
       try {
         return await Promise.race([running, new Promise<Record<string, unknown>>(resolve => { timer = setTimeout(() => {

@@ -6,7 +6,8 @@ import { z } from 'zod';
 import { assertNoOutputPath, KoreanLawClient, LawMcpError, type LawMcpOptions } from './koreanLawClient.js';
 import { documentParserFromEnv, parserPin } from './documentParser.js';
 import { attachmentTool, TaxAttachmentClient } from './taxAttachment.js';
-import { classifyRetrieval, outcomeEnabled, supportsNtsProof, OUTCOME_VERSION, type OutcomeEvent, type ProviderIdentity } from './retrievalOutcome.js';
+import { classifyRetrieval, outcomeEnabled, supportsNtsProof, OLTA_LIST_DEFAULT_LIMIT, OUTCOME_VERSION,
+  type OutcomeEvent, type ProviderIdentity } from './retrievalOutcome.js';
 
 const pin = JSON.parse(readFileSync(new URL('../upstreams/korean-taxlaw-mcp.json', import.meta.url), 'utf8')) as { commit: string; version: string };
 // Input schemas and descriptions come from the pinned server's real tools/list.
@@ -83,8 +84,10 @@ export class TaxLawClient {
   async listTools() { return { server: { name: 'korean-taxlaw', version: pin.version }, tools: taxLawTools }; }
   async callTool(name: string, args: Record<string, unknown>): Promise<Awaited<ReturnType<ManagedClient['callTool']>>> {
     if (!taxLawToolNames.has(name)) throw new LawMcpError(400, 'MCP_UNKNOWN_TOOL', 'Unknown tax-law tool.');
+    const localList = name === 'search_local_tax_interpretations' || name === 'search_local_tax_decisions';
+    const providerArgs = localList && args.limit === undefined ? { ...args, limit: OLTA_LIST_DEFAULT_LIMIT } : args;
     let response;
-    try { response = await this.client.callTool(name, args); }
+    try { response = await this.client.callTool(name, providerArgs); }
     catch (error) {
       // Some transports throw isError before the tax string envelope is decoded.
       if (this.normalizeThrown && error instanceof LawMcpError && error.result) normalizeTaxLawResult(error.result);

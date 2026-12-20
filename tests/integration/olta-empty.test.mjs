@@ -61,5 +61,13 @@ test('OLTA raw HTTP reaches the reviewed parser, stdio, MCP/REST and research; d
       tool: 'search_local_tax_interpretations', arguments: { query: '__zero__' } });
     assert.equal(state.attempts.at(-1).status, 'empty'); assert.equal(state.attempts.at(-1).search.page_size, 10);
     assert.equal(state.legal_verification, 'unverified'); assert.notEqual(state.retrieval_progress.state, 'ready_for_analysis');
+
+    const positive = await research.run('research_legal_sources', coverageActor, { research_id: initial.research_id,
+      expected_revision: initial.revision, request_id: randomUUID(), issue_ids: ['case'], purpose: 'support',
+      tool: 'search_local_tax_interpretations', arguments: { query: '__positive__' } });
+    const observed = positive.attempts.at(-1).search;
+    assert.equal(observed.page_size, 10);
+    assert.ok(observed.hits.length > 0);
+    assert.ok(positive.coverage.candidates.some(candidate => candidate.identity.namespace === 'olta'));
   } finally { research.close(); }
 });

@@ -90,7 +90,7 @@ Windows에서는 `scripts/install-mcp.ps1 -Package C:\Downloads\k-tax-agent-back
 1. `start_legal_research`: 쟁점, 필수 사실, 사건 날짜의 역할·정밀도를 등록합니다. 사건 판단에서는 `scope_review`에 당사자, 법적 질문, 근거 사실, 요청 답변과의 차단 관계를 함께 기록합니다.
 2. `research_legal_sources`: 기존 법제처·국세청 도구를 읽고 서버가 보관한 `evidence_id`, 정확한 `passage_id/text`를 받습니다. 지지 자료와 반대 자료의 조회 목적을 구분합니다.
 3. `review_legal_reasoning`: 최종 초안, 주장별 인용·연결 이유, 반론 처리, 미확인점과 `scope_assessments`를 제출합니다. 등록한 필수 사실이나 범위 트랙을 분석에서 빼도 누락 검사를 피할 수 없습니다.
-4. `get_legal_research`로 현재 상태를 확인하고 `update_legal_research`로 계획을 바꿀 수 있습니다. 계획 교체는 기존 원문·검토를 무효화하며, 추가 조회도 이전 검토의 현재 효력을 없앱니다.
+4. `get_legal_research`로 현재 상태를 확인하고 `update_legal_research`에 최신 `revision`과 `state_version`을 각각 `expected_revision`과 `expected_state_version`으로 보내 계획을 바꿀 수 있습니다. 계획 교체는 기존 원문·검토를 무효화하며, 추가 조회도 이전 검토의 현재 효력을 없앱니다.
 
 REST/GPT Actions에는 같은 계약의 POST `/api/research/start`, `/retrieve`, `/review`, `/status`, `/update`가 있습니다. 입력 스키마는 MCP 목록과 [OpenAPI](https://law.taxlab.kr/openapi.json)에 제공됩니다. 기존 `/api/analyze`와 초안 검사도 유지합니다.
 
