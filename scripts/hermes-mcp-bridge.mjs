@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { SSEClientTransport } from '@modelcontextprotocol/sdk/client/sse.js';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
@@ -11,7 +12,10 @@ if ((origin.protocol !== 'https:' && !(loopback && process.env.TAXLAB_ALLOW_LOOP
   throw new Error('TAXLAB_SERVER_URL must be an HTTPS origin without credentials or query parameters.');
 }
 const token = process.env.TAXLAB_API_KEY || process.env.TAXLAB_AUTH_TOKEN;
-const headers = process.env.TAXLAB_AUTH_TOKEN ? {authorization:'Bearer '+process.env.TAXLAB_AUTH_TOKEN} : token ? {'x-api-key':token} : {};
+const doctor = process.argv.includes('--doctor');
+const headers = {...(process.env.TAXLAB_AUTH_TOKEN ? {authorization:'Bearer '+process.env.TAXLAB_AUTH_TOKEN} : token ? {'x-api-key':token} : {}),
+  // One-shot diagnostics must release HTTP sockets and let Node exit normally.
+  ...(doctor ? {connection:'close'} : {})};
 const connectTimeout=Number(process.env.TAXLAB_CONNECT_TIMEOUT_MS||15000);
 if(!Number.isInteger(connectTimeout)||connectTimeout<250||connectTimeout>30000)throw new Error('Invalid bridge connection timeout.');
 // Providers can use 60s; the server reserves 15s for cleanup/response delivery.
@@ -29,7 +33,11 @@ async function getRemote(timeoutMs=connectTimeout) {
   connecting=(async()=>{
     const client=new Client({name:'taxlab-stdio-bridge',version:'2.5.0'});
     client.onclose=()=>{if(remote===client) remote=undefined;};
-    const transport=new SSEClientTransport(new URL('/sse',origin),{requestInit:{headers},fetch:safeFetch});
+    // Diagnostics use the server's stateless endpoint so a one-shot command does
+    // not retain an SSE connection. The long-running stdio bridge still uses SSE.
+    const transport=doctor
+      ? new StreamableHTTPClientTransport(new URL('/mcp',origin),{requestInit:{headers},fetch:safeFetch})
+      : new SSEClientTransport(new URL('/sse',origin),{requestInit:{headers},fetch:safeFetch});
     // SDK request timeout starts after transport.start(). Bound the full SSE
     // startup too: an open stream without an endpoint must not hang forever.
     let timer,expired=false;
@@ -48,16 +56,17 @@ let local;
 async function close(){if(stopped)return;stopped=true;await remote?.close();await local?.close();}
 process.once('SIGINT',()=>void close());process.once('SIGTERM',()=>void close());
 try {
-  if(process.argv.includes('--doctor')) {
-    const health=await safeFetch(new URL('/health',origin),{headers,signal:AbortSignal.timeout(10000)});
-    await health.body?.cancel();
-    if(!health.ok) throw new Error('Health failed');
+  if(doctor) {
+    const healthAbort=new AbortController(), healthTimer=setTimeout(()=>healthAbort.abort(),10000);
+    try {
+      const health=await safeFetch(new URL('/health',origin),{headers,signal:healthAbort.signal});
+      await health.arrayBuffer();
+      if(!health.ok) throw new Error('Health failed');
+    } finally {clearTimeout(healthTimer);}
     const tools=await(await getRemote()).listTools(undefined,requestOptions);
     if(!tools.tools.some(t=>t.name==='search_law')) throw new Error('Catalog missing law tools');
     await close();
-    // This one-shot command must exit after flushing its result, even if the HTTP
-    // stack retains an idle connection timer after the MCP session is closed.
-    process.stdout.write(JSON.stringify({status:'ok',origin:origin.origin,tools:tools.tools.length})+'\n',()=>process.exit(0));
+    console.log(JSON.stringify({status:'ok',origin:origin.origin,tools:tools.tools.length}));
   } else {
     const instructions=(await getRemote(Math.min(connectTimeout,2000)).then(c=>c.getInstructions()).catch(()=>undefined))||defaultInstructions;
     local=new Server({name:'taxlab-legal-bridge',version:'2.5.0'},{capabilities:{tools:{}},instructions});
