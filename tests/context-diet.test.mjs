@@ -889,3 +889,46 @@ test('CD-09: real korean-law-mcp handshake stays <= 42,000 chars (public, auth, 
     }
   }
 });
+
+test('CD-10: published tax/law tools strip FastMCP nullable boilerplate, pin concise descriptions, and keep raw taxLawTools intact', async () => {
+  const rawLookup = taxLawTools.find(t => t.name === 'lookup_tax_document');
+  const rawQueryBefore = JSON.stringify(rawLookup.inputSchema.properties.context_query);
+
+  const fakeLaw = {
+    releaseVersion: '4.15.58',
+    listTools: async () => ({
+      server: { name: 'korean-law', version: '4.15.58' },
+      tools: [
+        { name: 'search_law', description: 'A'.repeat(400), inputSchema: { type: 'object', properties: { query: { type: 'string' } } } },
+        { name: 'get_law_text', description: 'B'.repeat(400), inputSchema: { type: 'object', properties: { mst: { type: 'string' } } } },
+        { name: 'search_decisions', description: 'C'.repeat(600), inputSchema: { type: 'object', properties: { domain: { type: 'string' } } } },
+      ],
+    }),
+    callTool: async () => ({ server: { name: 'korean-law', version: '4.15.58' }, result: { isError: false, content: [] } }),
+    close: async () => {},
+  };
+  const fakeTax = {
+    releaseVersion: '2.1.0.post3',
+    commit: '2f0f1d00eb2afab69c94d10963a649556405a6d5',
+    listTools: async () => ({ server: { name: 'korean-taxlaw', version: '2.1.0.post3' }, tools: taxLawTools }),
+    callTool: async () => ({ server: { name: 'korean-taxlaw', version: '2.1.0.post3' }, result: { isError: false, content: [] } }),
+    close: async () => {},
+  };
+  const retrieval = new LegalRetrievalClient(fakeLaw, fakeTax);
+  const { tools } = await retrieval.listTools();
+
+  const decisions = tools.find(t => t.name === 'search_tax_decisions');
+  assert.equal('default' in decisions.inputSchema.properties.query, false, 'optional FastMCP default:null should be stripped');
+  assert.equal(decisions.inputSchema.properties.query.type, 'string', 'single nullable anyOf should collapse to direct type');
+  assert.equal('anyOf' in decisions.inputSchema.properties.query, false);
+  assert.equal(decisions.inputSchema.properties.tax_type.anyOf.some(b => b.type === 'null'), false, 'multi-branch anyOf should drop null branch');
+  assert.equal(decisions.inputSchema.additionalProperties, false, 'strict additionalProperties:false must stay intact');
+  assert.ok(decisions.description.length <= 160, `search_tax_decisions description should stay concise, got ${decisions.description.length}`);
+
+  const lawDecisions = tools.find(t => t.name === 'search_decisions');
+  assert.ok(lawDecisions.description.length <= 160, `search_decisions description should be pinned concisely, got ${lawDecisions.description.length}`);
+  assert.ok(tools.find(t => t.name === 'get_law_text').description.includes('부칙'));
+
+  // Raw pinned taxLawTools snapshot must never be mutated
+  assert.equal(JSON.stringify(rawLookup.inputSchema.properties.context_query), rawQueryBefore);
+});

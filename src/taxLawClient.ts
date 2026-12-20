@@ -144,13 +144,51 @@ export const FOLDED_TAXLAW_TOOLS: ReadonlySet<string> = new Set(
 const FOLDED_EXPOSED_LINE = new RegExp(`^(\\s*-\\s*)(${[...FOLDED_LAW_TOOLS].join('|')})(:\\s*)노출 도구[^\\n]*`, 'gm');
 const DIRECT_CALL_FOOTER = /(^|\n)([a-z0-9_, ]+)는 그대로 호출하세요\.(\s*나머지는 execute_tool 경유입니다\.)?/g;
 
-const META_DESCRIPTIONS: Record<string, string> = {
+const PUBLISHED_DESCRIPTIONS: Record<string, string> = {
   discover_tools: '접힌 법령·세법 도구(별표 get_annexes, 조례 ordinance_radar, 세법 서식 search_tax_forms, 집행기준, 통합검색)와 법제처 전문도구 80+개를 의도(intent)로 검색합니다.',
   execute_tool: 'discover_tools로 찾은 접힌 법령·세법 도구 또는 법제처 전문도구를 tool_name과 params로 실행합니다.',
+  search_law: '법령·조례·행정규칙명 키워드 검색으로 lawId·mst를 찾습니다. 약칭 자동 변환 및 폐지·시행예정 개정 병기.',
+  get_law_text: 'mst 또는 lawId로 법령 조문 전문 조회. jo는 "제148조의2"·"부칙" 자연어 표기 지원, 과거 시점은 efYd(YYYYMMDD) 지정.',
+  search_decisions: '판례·해석례·헌재·행심·조세심판·부처해석 등 23개 도메인 통합 검색(domain 선택). 판례 법리·사실관계 탐색은 options.search="both", 본문 포함은 options.includeText=true.',
+  lookup_tax_document: '국세청 문서번호로 해석례·판례·결정례 원문 정확 일치 조회(표기 편차 자동 정규화). 중복 번호는 context_query로 구분, 문서번호를 알면 검색보다 우선 사용.',
+  search_tax_interpretations: '국세청 세법해석례(예규·질의회신·사전답변 등) 목록 검색(본문은 get_tax_document). 공백=AND, match="any"=OR. 문서번호를 알면 lookup_tax_document 사용.',
+  search_tax_decisions: '국세청·조세심판원·법원·헌재·감사원(audit_appeal)·납보위(taxpayer_protection) 판례·결정례 목록 검색(본문은 get_tax_document). 사건번호는 case_number 정확 조회.',
+  get_tax_document: 'ntst_dcm_id(검색 결과 ID) 또는 document_number로 국세청 문서 1건 본문 조회.',
+  search_local_tax_interpretations: '지방세(취득세·재산세 등) 행정안전부·법제처 유권해석 목록 검색(본문은 lookup_local_tax_document). 국세는 search_tax_interpretations 사용.',
+  search_local_tax_decisions: '지방세 불복 결정례·판례(조세심판원·감사원·법원·헌재) 목록 검색(본문은 lookup_local_tax_document). 국세는 search_tax_decisions 사용.',
+  lookup_local_tax_document: '지방세 문서를 document_number 또는 document_id+kind로 정확 일치 본문 조회(표기 편차 자동 정규화).',
 };
 
 const isPlainObject = (v: unknown): v is Record<string, unknown> =>
   Boolean(v && typeof v === 'object' && !Array.isArray(v));
+
+const isNullSchema = (v: unknown): boolean =>
+  isPlainObject(v) && Object.keys(v).length === 1 && v.type === 'null';
+
+function compactFastMcpSchema(schema: Tool['inputSchema']): Tool['inputSchema'] {
+  if (!isPlainObject(schema) || !isPlainObject(schema.properties)) return schema;
+  const required = new Set(Array.isArray(schema.required) ? schema.required.map(String) : []);
+  const cleanProps: Record<string, unknown> = {};
+  for (const [key, rawProp] of Object.entries(schema.properties as Record<string, unknown>)) {
+    if (!isPlainObject(rawProp) || required.has(key)) {
+      cleanProps[key] = rawProp;
+      continue;
+    }
+    const prop: Record<string, unknown> = { ...rawProp };
+    if (prop.default === null) delete prop.default;
+    if (Array.isArray(prop.anyOf)) {
+      const nonNull = prop.anyOf.filter(branch => !isNullSchema(branch));
+      if (nonNull.length === 1 && isPlainObject(nonNull[0])) {
+        delete prop.anyOf;
+        cleanProps[key] = { ...nonNull[0], ...prop };
+        continue;
+      }
+      if (nonNull.length < prop.anyOf.length) prop.anyOf = nonNull;
+    }
+    cleanProps[key] = prop;
+  }
+  return { ...schema, properties: cleanProps } as Tool['inputSchema'];
+}
 
 const OUTPUT_PATH_HINT = /\s*로컬 실행에서는\s+outputPath[^.\n]*\.?/g;
 
@@ -187,9 +225,15 @@ export class LegalRetrievalClient {
         this.foldedLawDefs.set(tool.name, tool);
         continue;
       }
-      visibleLaw.push(META_DESCRIPTIONS[tool.name] ? { ...tool, description: META_DESCRIPTIONS[tool.name] } : tool);
+      visibleLaw.push(PUBLISHED_DESCRIPTIONS[tool.name] ? { ...tool, description: PUBLISHED_DESCRIPTIONS[tool.name] } : tool);
     }
-    const visibleTax = this.taxlaw ? taxLawTools.filter(t => !FOLDED_TAXLAW_TOOLS.has(t.name)) : [];
+    const visibleTax = this.taxlaw ? taxLawTools
+      .filter(t => !FOLDED_TAXLAW_TOOLS.has(t.name))
+      .map(t => ({
+        ...t,
+        description: PUBLISHED_DESCRIPTIONS[t.name] ?? t.description,
+        inputSchema: compactFastMcpSchema(t.inputSchema),
+      })) : [];
     return { ...base, tools: [...visibleLaw, ...visibleTax, ...(this.attachments ? [attachmentTool] : [])] };
   }
   async callTool(name: string, args: Record<string, unknown>): Promise<Awaited<ReturnType<ManagedClient['callTool']>>> {

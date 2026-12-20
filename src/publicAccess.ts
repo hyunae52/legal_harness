@@ -4,7 +4,7 @@ import type { Request } from 'express';
 import { ServiceError, type Actor } from './contracts.js';
 
 export const publicSessionSchema = { type: 'string', maxLength: 200,
-  description: 'Auto-issued session from start_legal_research; pass unchanged.' };
+  description: 'Session from start_legal_research.' };
 export const actorBudgetKey = (actor: Actor) => actor.kind + ':' + (actor.rateLimitId ?? actor.id);
 // Capabilities remain private even when concatenated with letters or other text.
 export const publicSessionPattern = /v1\.\d{13}\.[a-f0-9]{64}\.[a-f0-9]{64}/;
