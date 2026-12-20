@@ -30,6 +30,8 @@ export interface ResearchAttempt {
   search_scope?: 'required' | 'exploratory'; obligation_purpose?: 'neutral' | 'counter' | 'subsequent' | 'amendment';
   requirement?: { document_key: string; document_number: string | null; document_version: string | null; role: string; date: string | null };
   search?: import('./researchSearch.js').SearchObservation;
+  /** Requested scope, retained even when the provider throws without a response. */
+  search_signature?: string;
   observed_at?: string; response_hash?: string; resolved_by_attempt_id?: string;
   evidence_ids?: string[]; request_key?: string;
   attempt_id: string; revision: number; issue_ids: string[]; purpose: ResearchEvidence['purpose']; tool: string;

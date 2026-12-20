@@ -46,14 +46,19 @@ export function observeSearch(tool: string, args: Record<string, unknown>, respo
   if (result.isError === true) {
     // Pinned NTS tools use NOT_FOUND only after a successfully parsed search; never apply to lookup/compound tools.
     const error = object(data.error);
+    const providerCode = typeof error.code === 'string' ? error.code
+      : /^(?:❌[ \t]*)?\[(NOT_FOUND|RATE_LIMITED|REQUEST_TIMEOUT|EXTERNAL_API_ERROR)\](?=\s|$)/m.exec(contents(result))?.[1];
     if (!verifiedMode && tax && error.code === 'NOT_FOUND' && data.ok === false && obs.page === 1) {
       obs.total = 0; obs.has_more = false; obs.status = 'complete'; delete obs.error_code; return obs;
     }
-    if (error.code === 'RATE_LIMITED') {
+    // A provider's NOT_FOUND text alone cannot prove a successful zero-result search.
+    if (providerCode === 'NOT_FOUND') return fail('SEARCH_EMPTY_UNPROVED');
+    if (providerCode === 'RATE_LIMITED') {
       const seconds = Number(object(error.detail).retryAfterSec);
-      if (Number.isFinite(seconds) && seconds > 0) obs.retry_after_ms = Math.min(60000, Math.ceil(seconds * 1000));
+      obs.retry_after_ms = Number.isFinite(seconds) && seconds > 0 ? Math.min(60000, Math.ceil(seconds * 1000)) : 1000;
       return fail('SEARCH_RATE_LIMITED');
     }
+    if (providerCode === 'REQUEST_TIMEOUT' || providerCode === 'EXTERNAL_API_ERROR') return fail(providerCode);
     return fail('SEARCH_PROVIDER_ERROR');
   }
   if (tax || local) {

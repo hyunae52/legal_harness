@@ -125,7 +125,7 @@ export class ResearchService {
     const binding = s.evidence_bindings.find(b => b.evidence_id === e.evidence_id && b.revision === s.revision);
     return binding ? { ...e, revision: s.revision, issue_ids: binding.issue_ids, cache_of: e.evidence_id, source_revision: e.revision } : e;
   }); }
-  private coverage(s: Session) { return researchCoverage(s.plan, s.revision, this.evidence(s), s.attempts, s.ledger, this.policy, s.review_adopted_evidence_ids); }
+  private coverage(s: Session) { return researchCoverage(s.plan, s.revision, this.evidence(s), s.attempts, s.ledger, this.policy, s.review_adopted_evidence_ids, this.now()); }
   private reasoningSnapshot(s: Session): ReviewSnapshot {
     return { research_id: s.research_id, revision: s.revision, plan: s.plan,
       evidence: this.evidence(s).filter(e => e.revision === s.revision), attempts: s.attempts, manifests: s.manifests, ledger: s.ledger,
@@ -191,6 +191,7 @@ export class ResearchService {
       || o.attempt_ids.some(id => old.attempts.some(a => a.attempt_id === id && a.tool === input.tool && a.search?.signature === search.signature)))) : undefined;
     const attempt: ResearchAttempt = { attempt_id: randomUUID(), revision, issue_ids: input.issue_ids, purpose: input.purpose,
       tool: input.tool, arguments_hash: digest(input.arguments), status: 'pending',
+      ...(search ? { search_signature: search.signature } : {}),
       ...(input.obligation_id ? { obligation_id: input.obligation_id } : {}),
       ...(searchFamily(input.tool, input.arguments) !== 'unknown' ? { search_scope: requiredSearch ? 'required' as const : 'exploratory' as const,
         ...(requiredSearch ? { obligation_id: requiredSearch.obligation_id, obligation_purpose: requiredSearch.purpose } : {}) } : {}),

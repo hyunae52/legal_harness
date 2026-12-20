@@ -29,3 +29,12 @@ C1 (required candidates), C2 (statute/annex parsing), and C4 (bounded retries wi
 - Addenda preserve each amendment header, inline article text and exact source offsets. Annex article numbers do not become main-statute anchors.
 - Provider navigation and injected strategy warnings are excluded from citable statute passages without dropping subsequent articles.
 - Five regressions using the actual pinned korean-law-mcp renderer failed before the fix. All 81 selected integrity, research, requirements and authority tests passed afterward.
+
+### C4: finite required-research retries
+
+- Required-search registration retains its normalized scope even when a provider throws without a result. Automatic retries are counted across job IDs within the same revision.
+- Permanent failures and partial responses stop after one attempt; transient provider failures permit one retry. Rate-limit delays are honored while other executable obligations continue.
+- Unproved NOT_FOUND remains SEARCH_EMPTY_UNPROVED. One broader query may discover usable candidates, but does not silently complete the original unproved search.
+- Failed candidate bodies are not fetched repeatedly; their missing-body/review gaps remain explicit. Source gaps never become a successful review merely because retry work ended.
+- Progress and stage guidance expose waiting_for_retry/retry_after_ms. A new revision has its own retry window and retains previous failures.
+- Eight focused regressions pass, including provider text errors, broader positive results, stalled bodies, rate limits, and revision changes. The initial five failing cases reproduced starvation, repeated body fetches, and ignored rate-limit delays.

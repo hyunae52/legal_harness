@@ -12,6 +12,7 @@ export interface StageGuideContext {
   reviewCurrent?: boolean;
   retrievalAllowed?: boolean;
   hasNextStep?: boolean;
+  retryAfterMs?: number;
   anchorPending?: boolean;
   evidenceCount?: number;
   priorRevisionEvidenceCount?: number;
@@ -117,6 +118,12 @@ export function buildStageGuide(ctx: StageGuideContext): StageGuide | undefined 
     return { stage: 'requirements', rules: reqRules };
   }
 
+  if (canRetrieve && !ctx.hasNextStep && (ctx.retryAfterMs ?? 0) > 0) {
+    return { stage: 'wait', rules: [
+      `공급자 재시도 대기 중입니다. 최소 ${Math.ceil(ctx.retryAfterMs!)}ms 뒤 get_legal_research로 상태를 확인하고 실행 가능한 next_step이 있을 때만 run_required_legal_research를 호출하세요. 대기 중 같은 검색을 반복하지 마세요.`,
+      ...addons,
+    ] };
+  }
   const needsRetrieval = Boolean(
     ctx.retrievalAllowed && ((ctx.evidenceCount ?? 0) === 0 || ctx.anchorPending || ctx.hasNextStep),
   );

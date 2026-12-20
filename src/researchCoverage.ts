@@ -4,12 +4,13 @@ import type { ResearchAttempt, ResearchEvidence } from './researchEvidence.js';
 import { documentKey, type SourceIdentity } from './researchIdentity.js';
 import { normalizedSearch, normalizeQuery, type SearchFamily, type SearchHit } from './researchSearch.js';
 
-export const coveragePolicy = 'research-v8-adopted-documents-20261002';
+export const coveragePolicy = 'research-v9-bounded-retries-20261220';
 export interface Candidate {
   candidate_id: string; key: string; identity: SourceIdentity; title: string; related_laws: string;
   discovered_in: string[]; issue_ids: string[]; first_revision: number; last_revision: number;
   state: 'triage_pending' | 'reassessment_required' | 'out_of_current_scope';
   discovery_role?: 'primary' | 'subsequent' | 'exploratory'; statute?: SearchHit['statute'];
+  retry_exhausted?: boolean; retry_after_ms?: number;
 }
 export interface CandidateLedger { candidates: Candidate[]; overflow: boolean }
 /** These discoveries open their own follow-up only when adopted as current grounds. */
@@ -21,6 +22,7 @@ export interface Obligation {
   channel?: string;
   status: 'not_attempted' | 'failed' | 'partial' | 'completed_with_candidates' | 'completed_no_candidate';
   attempt_ids: string[]; candidate_ids: string[]; next_step: ResearchStep | null; gap?: string;
+  retry_exhausted?: boolean; retry_after_ms?: number;
 }
 export interface Coverage {
   policy_version: string; revision: number; obligations: Obligation[];
@@ -28,6 +30,18 @@ export interface Coverage {
   resolved_attempts: { attempt_id: string; resolved_by_attempt_id: string }[];
   preparation_gaps: { issue_id: string; code: string }[]; candidate_overflow: boolean;
   exploratory_gaps: ResearchAttempt[];
+  retry_after_ms?: number;
+}
+const transientFailures = new Set(['MCP_TIMEOUT', 'MCP_UNAVAILABLE', 'MCP_CONNECTION_ERROR', 'MCP_AT_CAPACITY',
+  'SEARCH_RATE_LIMITED', 'REQUEST_TIMEOUT', 'EXTERNAL_API_ERROR']);
+function retryState(attempts: ResearchAttempt[], now: number) {
+  // Resource admission failures did not establish a provider failure and can recover.
+  const settled = attempts.filter(a => a.status !== 'pending' && !a.capacity_reason), last = settled.at(-1);
+  if (!last) return { exhausted: false };
+  const transient = transientFailures.has(last.error_code ?? last.search?.error_code ?? '');
+  if (settled.length >= (transient ? 2 : 1)) return { exhausted: true };
+  const until = Date.parse(last.observed_at ?? '') + (last.search?.retry_after_ms ?? 0);
+  return { exhausted: false, ...(Number.isFinite(until) && until > now ? { retry_after_ms: until - now } : {}) };
 }
 const complete = (o: Obligation) => o.status === 'completed_with_candidates' || o.status === 'completed_no_candidate';
 export const isCoverageComplete = complete;
@@ -85,7 +99,8 @@ function bodyRequest(candidate: Candidate, coverage: Coverage): Omit<ResearchSte
 export function nextCandidateStep(coverage: Coverage): ResearchStep | null {
   const priority = (c: Candidate) => c.identity.kind === 'supreme_court' ? 0 : c.statute ? 1 : c.discovery_role === 'subsequent' ? 3 : 2;
   for (const c of [...coverage.candidates].sort((a, b) => priority(a) - priority(b))) {
-    if (c.discovery_role === 'exploratory' || c.state === 'out_of_current_scope' || candidateBody(c, coverage.effective_evidence).length) continue;
+    if (c.discovery_role === 'exploratory' || c.state === 'out_of_current_scope' || c.retry_exhausted || c.retry_after_ms
+      || candidateBody(c, coverage.effective_evidence).length) continue;
     const request = bodyRequest(c, coverage);
     if (request) return { ...request, obligation_id: c.candidate_id };
   }
@@ -94,10 +109,10 @@ export function nextCandidateStep(coverage: Coverage): ResearchStep | null {
 
 /** One observed query may cover several issues only when their predeclared source scope is identical. */
 export function nextRequiredResearchStep(coverage: Coverage): ResearchStep | null {
-  const first = coverage.obligations.find(o => o.next_step);
+  const first = coverage.obligations.find(o => o.next_step && !o.retry_after_ms);
   if (!first?.next_step) return nextCandidateStep(coverage);
   const step = first.next_step;
-  const same = coverage.obligations.filter(o => o.next_step && o.anchor_key === first.anchor_key && o.family === first.family
+  const same = coverage.obligations.filter(o => o.next_step && !o.retry_after_ms && o.anchor_key === first.anchor_key && o.family === first.family
     && o.purpose === first.purpose && o.channel === first.channel && o.next_step.tool === step.tool
     && o.next_step.purpose === step.purpose && digest(o.next_step.arguments) === digest(step.arguments));
   return { ...step, issue_ids: [...new Set(same.flatMap(o => o.next_step!.issue_ids))] };
@@ -105,7 +120,7 @@ export function nextRequiredResearchStep(coverage: Coverage): ResearchStep | nul
 
 /** One current-revision calculation shared by reasoning, applicability and scope completion. */
 export function researchCoverage(plan: Plan, revision: number, evidence: ResearchEvidence[], attempts: ResearchAttempt[],
-  storedLedger?: CandidateLedger, policy = coveragePolicy, coreEvidenceIds: string[] = []): Coverage {
+  storedLedger?: CandidateLedger, policy = coveragePolicy, coreEvidenceIds: string[] = [], now = Date.now()): Coverage {
   const current = attempts.filter(a => a.revision === revision), currentEvidence = evidence.filter(e => e.revision === revision);
   // Adoption is specific to this revision's obligations, not a mutation of historical discoveries.
   let ledger = storedLedger ? structuredClone(storedLedger) : { candidates: [], overflow: false };
@@ -176,13 +191,25 @@ export function researchCoverage(plan: Plan, revision: number, evidence: Researc
         const pages = (parameters: Record<string, unknown>, broadened: boolean): boolean => {
           for (let page = 1; page <= (family === 'statute' ? 1 : 2); page++) {
             const queryArgs = family === 'statute' ? parameters : { ...parameters, page }, signature = normalizedSearch(tool, queryArgs).signature;
-            const matching = current.filter(a => a.tool === tool && a.issue_ids.includes(issue.id) && a.search?.signature === signature
+            const matching = current.filter(a => a.tool === tool && a.issue_ids.includes(issue.id) && (a.search?.signature ?? a.search_signature) === signature
               && (purpose !== 'counter' || a.purpose === 'counter'));
             const accepted = [...matching].reverse().find(a => a.search?.status === 'complete' && ['completed', 'empty'].includes(a.status));
             if (!accepted) {
               const last = matching.at(-1); obligation.status = last ? last.status === 'failed' ? 'failed' : 'partial' : 'not_attempted';
               obligation.gap = last?.error_code ?? last?.search?.error_code;
-              obligation.next_step = { tool, arguments: queryArgs, purpose: requestPurpose, issue_ids: [issue.id], obligation_id: obligation.obligation_id };
+              if (obligation.gap === 'SEARCH_EMPTY_UNPROVED' && !broadened && digest(parameters) !== digest(broad)) {
+                pages(broad, true);
+                // A broader discovery may find usable candidates, but it must not
+                // silently turn the original unproved absence into a completed search.
+                obligation.status = 'partial'; obligation.gap = 'SEARCH_EMPTY_UNPROVED';
+                return false;
+              }
+              const retry = retryState(matching, now);
+              if (retry.exhausted) obligation.retry_exhausted = true;
+              else {
+                obligation.next_step = { tool, arguments: queryArgs, purpose: requestPurpose, issue_ids: [issue.id], obligation_id: obligation.obligation_id };
+                if (retry.retry_after_ms) obligation.retry_after_ms = retry.retry_after_ms;
+              }
               return false;
             }
             obligation.attempt_ids.push(accepted.attempt_id);
@@ -233,6 +260,17 @@ export function researchCoverage(plan: Plan, revision: number, evidence: Researc
       }
     }
   }
+  for (const candidate of out.candidates) {
+    if (candidate.discovery_role === 'exploratory' || candidate.state === 'out_of_current_scope'
+      || candidateBody(candidate, out.effective_evidence).length) continue;
+    const request = bodyRequest(candidate, out);
+    if (!request) continue;
+    const retry = retryState(current.filter(a => a.tool === request.tool && a.arguments_hash === digest(request.arguments)), now);
+    if (retry.exhausted) candidate.retry_exhausted = true;
+    if (retry.retry_after_ms) candidate.retry_after_ms = retry.retry_after_ms;
+  }
+  const delays = [...out.obligations, ...out.candidates].map(item => item.retry_after_ms ?? 0).filter(ms => ms > 0);
+  if (delays.length) out.retry_after_ms = Math.min(...delays);
   return out;
 }
 export function candidateGaps(coverage: Coverage, analysis: IssueAnalysisInput): { code: string; detail: string }[] {
