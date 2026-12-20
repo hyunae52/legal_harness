@@ -13,6 +13,11 @@ test('auto-deploy: server identity, archive, command and recovery contracts',asy
   const result=await exec(process.platform==='win32'?'python':'python3',['tests/autodeploy_contract_test.py'],{timeout:20000,windowsHide:true});
   assert.match(result.stderr,/Ran 24 tests/);assert.match(result.stderr,/OK/);
 });
+test('auto-deploy: public catalog and handshake production checks', async () => {
+  const result = await exec(process.platform === 'win32' ? 'python' : 'python3', ['-O', 'tests/autodeploy_smoke_test.py'], { timeout: 20000, windowsHide: true });
+  assert.match(result.stderr, /Ran 3 tests/);
+  assert.match(result.stderr, /OK/);
+});
 test('auto-deploy: actual worker timeout event reaches the rollout uncertainty boundary',async()=>{
   const code=`import pathlib,sys,tempfile,subprocess
 sys.path.insert(0,str(pathlib.Path.cwd()/'deploy/autodeploy'))

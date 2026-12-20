@@ -1,5 +1,5 @@
 // Local evaluation only. Does not bind a public interface or change production configuration.
-import 'dotenv/config';
+import dotenv from 'dotenv';
 import { createServer } from 'node:http';
 import { randomBytes, createHash } from 'node:crypto';
 import { appendFile, writeFile, mkdir } from 'node:fs/promises';
@@ -14,7 +14,13 @@ const [scenario, output] = process.argv.slice(2);
 if (!scenario || !output) throw Error('Usage: scenario output-directory');
 await mkdir(output, { recursive: true });
 const live = ['remaining_two_homes', 'ordinary_two_homes', 'statute_only', 'raw_lookup_only'].includes(scenario);
-const client = createLegalRetrievalClient(new KoreanLawClient(koreanLawOptionsFromEnv(process.env)), process.env);
+// Offer existing .env provider settings to the provider factories without modifying the server's process environment.
+const providerEnv = { ...dotenv.config({ processEnv: {} }).parsed, ...process.env };
+if (!live) {
+  delete providerEnv.LAW_OC;
+  delete providerEnv.KOREAN_LAW_API_KEY;
+}
+const client = createLegalRetrievalClient(new KoreanLawClient(koreanLawOptionsFromEnv(providerEnv)), providerEnv);
 const sha = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const redact = value => JSON.parse(JSON.stringify(value).replace(/v1\.\d{13}\.[a-f0-9]{64}\.[a-f0-9]{64}/g, '[REDACTED_SESSION]'));
 let writes = Promise.resolve();
@@ -60,8 +66,9 @@ const law = {
   },
 };
 const built = createApp({ law,
-  ...(live ? { sources: new SourceVerifier(() => new KoreanLawClient(koreanLawOptionsFromEnv(process.env))) } : {}),
-  env: { TAXLAB_PUBLIC_ACCESS: '1', TAXLAB_PUBLIC_SESSION_SECRET: randomBytes(32).toString('hex') } });
+  ...(live ? { sources: new SourceVerifier(() => new KoreanLawClient(koreanLawOptionsFromEnv(providerEnv))) } : {}),
+  env: { TAXLAB_PUBLIC_ACCESS: '1', TAXLAB_PUBLIC_SESSION_SECRET: randomBytes(32).toString('hex'),
+    REASONING_REVIEW_V2_ENABLED: process.env.REASONING_REVIEW_V2_ENABLED } });
 const server = createServer((req, res) => {
   const started = Date.now(), inputs = [], outputs = []; req.on('data', x => inputs.push(x));
   const write = res.write.bind(res), end = res.end.bind(res);

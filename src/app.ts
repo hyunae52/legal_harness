@@ -2,7 +2,7 @@ import express, { type Request, type Response, type NextFunction } from 'express
 import { fileURLToPath } from 'node:url';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { SSEServerTransport } from '@modelcontextprotocol/sdk/server/sse.js';
-import { CallToolRequestSchema, ListToolsRequestSchema, type Tool } from '@modelcontextprotocol/sdk/types.js';
+import { CallToolRequestSchema, ListToolsRequestSchema, type ListToolsResult, type Tool } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
 import { LawMcpError, type KoreanLawClient } from './koreanLawClient.js';
 import { retrievalOutcomeMetadata, preserveOutcomeMetadata } from './retrievalOutcome.js';
@@ -30,7 +30,8 @@ import { meterSourceClient, type UsageRecorder } from './usage.js';
 import { WorkAdmission, type WorkOperation, type WorkQueueOptions, type WorkRetention } from './workAdmission.js';
 
 interface Options {
-  law: Pick<KoreanLawClient, 'listTools' | 'callTool' | 'close' | 'releaseVersion'> & {
+  law: Pick<KoreanLawClient, 'callTool' | 'close' | 'releaseVersion'> & {
+    listTools(): Promise<Pick<ListToolsResult, 'tools' | '_meta'>>;
     taxlawRelease?: { version?: string; commit: string } | null;
     documentParserRelease?: { name: string; version: string; commit: string } | null;
     retrievalOutcomeMode?: { enabled: boolean; nts_supported: boolean; contract: string };
@@ -253,7 +254,11 @@ export function createApp(options: Options) {
     const server = new Server({ name: 'taxlab-legal-harness', version: '2.5.0' }, { capabilities: { tools: {} },
       instructions: globalInstructions });
     const visible: Tool[] = [...researchToolsFor(actor), checkLegalSourcesTool, ...(actor.kind === 'anonymous' ? [] : [submitFailureTool])];
-    server.setRequestHandler(ListToolsRequestSchema, () => mcpWork(async () => ({ tools: [...(await law.listTools()).tools.filter(t => !customNames.has(t.name)), ...visible] })));
+    server.setRequestHandler(ListToolsRequestSchema, () => mcpWork(async () => {
+      const catalog = await law.listTools();
+      return { tools: [...catalog.tools.filter(t => !customNames.has(t.name)), ...visible],
+        ...(catalog._meta ? { _meta: catalog._meta } : {}) };
+    }));
     const measured = <T>(name: string, operation: () => Promise<T>) => options.usage ? options.usage.measure('mcp', name, operation) : operation();
     server.setRequestHandler(CallToolRequestSchema, (request, extra) => measured(request.params.name, async () => {
       try {

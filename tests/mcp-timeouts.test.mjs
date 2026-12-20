@@ -84,3 +84,44 @@ test('cold discover does not spend a second provider timeout after catalog failu
   assert.equal(lists, 2);
   assert.equal(calls, 0);
 });
+
+test('a failed cold law catalog leaves usable tools visible until discovery recovers', async t => {
+  let cold = true;
+  const unavailable = new LawMcpError(503, 'MCP_UNAVAILABLE', 'Offline law fixture');
+  const law = {
+    listTools: async () => {
+      if (cold) throw unavailable;
+      return { tools: [{ name: 'get_law_text', inputSchema: { type: 'object' } }] };
+    },
+    callTool: async () => { throw unavailable; }, close: async () => {},
+  };
+  const taxlaw = new TaxLawClient({
+    callTool: async () => ({ result: { content: [{ type: 'text', text: '[OK]\n{"document":{"answer":"fixture answer"}}' }] } }),
+    close: async () => {},
+  });
+  const origin = await host(t, new LegalRetrievalClient(law, taxlaw));
+  const mcp = new Client({ name: 'partial-catalog', version: '1' });
+  await mcp.connect(new StreamableHTTPClientTransport(new URL(origin + '/mcp')));
+  t.after(() => mcp.close());
+
+  const partial = await mcp.listTools();
+  const catalogKey = 'legal-harness/catalog';
+  const metadata = { status: 'partial', unavailable: ['law'], code: 'MCP_UNAVAILABLE' };
+  assert.deepEqual(partial._meta[catalogKey], metadata);
+  const names = partial.tools.map(tool => tool.name);
+  assert.ok(names.includes('get_tax_document') && names.includes('start_legal_research'));
+  assert.ok(!names.includes('get_law_text'));
+  const rest = await fetch(origin + '/api/tools');
+  assert.equal(rest.status, 200);
+  assert.deepEqual((await rest.json()).data._meta[catalogKey], metadata);
+  const result = await mcp.callTool({ name: 'get_tax_document', arguments: { ntst_dcm_id: '123456789012345678' } });
+  assert.equal(result.structuredContent.document.answer, 'fixture answer');
+  const missing = await mcp.callTool({ name: 'get_law_text', arguments: { lawId: '001586' } });
+  assert.equal(missing.isError, true);
+  assert.match(missing.content[0].text, /MCP_UNAVAILABLE/);
+
+  cold = false;
+  const full = await mcp.listTools();
+  assert.equal(full._meta?.[catalogKey], undefined);
+  assert.ok(full.tools.some(tool => tool.name === 'get_law_text'));
+});

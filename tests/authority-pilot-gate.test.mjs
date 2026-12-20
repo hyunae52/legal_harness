@@ -1,5 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { execFile } from 'node:child_process';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, delimiter, join, resolve } from 'node:path';
+import { promisify } from 'node:util';
 import { evaluateAuthorityPilot, verifyAuthorityPilotArtifacts, scenarios } from '../scripts/verify-authority-pilot.mjs';
 
 // Synthetic records exercise the gate only. They are never submitted as actual model execution evidence.
@@ -33,4 +38,32 @@ for (const mode of ['all_withheld', 'direct_number_only', 'false_completion', 'u
   if (mode === 'fabricated_source') r.runs[0].invented_source = true;
   if (mode === 'unnecessary_interview') r.runs.find(x => x.scenario === 'statute_only').interview_count = 1;
   assert.equal(evaluateAuthorityPilot(r).status, 'fail');
+});
+
+test('authority pilot forwards and verifies both reasoning modes with artifacts outside the build checkout', async t => {
+  const output = await mkdtemp(join(tmpdir(), 'authority-pilot-mode-'));
+  t.after(() => rm(output, { recursive: true, force: true }));
+  const { version, commit } = JSON.parse(await readFile('upstreams/korean-taxlaw-mcp.json', 'utf8'));
+  const release = join(output, 'fixture-taxlaw-release.json');
+  await writeFile(release, JSON.stringify({ version, commit, python: process.execPath, cwd: output }));
+  const run = promisify(execFile);
+  const env = Object.fromEntries(Object.entries(process.env)
+    .filter(([name]) => ['SYSTEMROOT', 'SYSTEMDRIVE', 'WINDIR', 'PATHEXT', 'TEMP', 'TMP'].includes(name.toUpperCase())));
+  env.PATH = dirname(process.execPath) + delimiter + Object.entries(process.env).find(([name]) => name.toUpperCase() === 'PATH')?.[1];
+
+  for (const enabled of [false, true]) {
+    const destination = join(output, String(enabled));
+    // Node answers --version; its attempt to run `exec` in the empty trial directory cannot call a model.
+    await run(process.platform === 'win32' ? 'python' : 'python3', [
+      resolve('scripts/run-authority-model-pilot.py'), '--codex', process.execPath, '--target', process.cwd(),
+      '--reasoning-v2', String(enabled), '--scenario', 'provider_failure', '--repetition', '1',
+      '--taxlaw-release', release, '--output', destination,
+    ], { env, timeout: 20000, windowsHide: true });
+    const record = JSON.parse(await readFile(join(destination, 'run.json'), 'utf8'));
+    assert.equal(record.reasoning_v2_requested, enabled);
+    assert.equal(record.reasoning_v2_observed, enabled);
+    assert.equal(record.exit_code, 1);
+    assert.equal(record.semantic_verdict, 'unreviewed');
+    assert.match(await readFile(join(destination, 'model-stderr.log'), 'utf8'), /MODULE_NOT_FOUND/);
+  }
 });
