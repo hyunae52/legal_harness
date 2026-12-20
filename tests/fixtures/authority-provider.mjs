@@ -17,7 +17,8 @@ export function providerResponse(name, args, overrides = {}) {
 export function coverageFixture(operation, options = {}) {
   const calls = [], provider = { callTool: async (name, args) => { calls.push({ name, args }); return operation ? operation(name, args) : providerResponse(name, args); } };
   const service = new ResearchService(provider, undefined, options);
-  const api = async (name, s, args = {}) => service.run(name, coverageActor, { research_id: s.research_id, expected_revision: s.revision, ...args });
+  const api = async (name, s, args = {}) => service.run(name, coverageActor, { research_id: s.research_id, expected_revision: s.revision,
+    ...(name === 'update_legal_research' ? { expected_state_version: s.state_version } : {}), ...args });
   const start = async (plan = coveragePlan()) => service.run('start_legal_research', coverageActor, { plan });
   const law = async s => api('research_legal_sources', s, { issue_ids: ['case'], purpose: 'timing', tool: 'get_law_text', arguments: { lawId: '100', jo: '제1조' } });
   const run = async (s, args = {}) => api('run_required_legal_research', s, { request_id: randomUUID(), max_steps: 4, ...args });

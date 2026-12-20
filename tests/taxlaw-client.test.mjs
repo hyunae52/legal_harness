@@ -26,6 +26,34 @@ test('pinned lookup schema exposes duplicate-number context', () => {
   assert.equal(lookup.inputSchema.additionalProperties, false);
 });
 
+test('only OLTA list searches receive a default limit', async () => {
+  const forwarded = [];
+  const client = new TaxLawClient({ callTool: async (_name, args) => {
+    forwarded.push({ ...args });
+    return { result: response('OK', { total: 0, items: [] }) };
+  } });
+  const query = { query: 'fixture' };
+  await client.callTool('search_local_tax_interpretations', query);
+  await client.callTool('search_local_tax_decisions', query);
+  await client.callTool('search_local_tax_decisions', { ...query, limit: 5 });
+  await client.callTool('search_local_tax_interpretations', { document_number: 'fixture-document' });
+  await client.callTool('search_local_tax_decisions', { ...query, case_number: 'fixture-case' });
+  await client.callTool('search_local_tax_interpretations', { document_number: 'fixture-document', limit: 5 });
+  await client.callTool('lookup_local_tax_document', { document_number: 'fixture-document' });
+  await client.callTool('search_tax_interpretations', query);
+  assert.deepEqual(forwarded, [
+    { ...query, limit: 10 },
+    { ...query, limit: 10 },
+    { ...query, limit: 5 },
+    { document_number: 'fixture-document' },
+    { ...query, case_number: 'fixture-case' },
+    { document_number: 'fixture-document', limit: 5 },
+    { document_number: 'fixture-document' },
+    query,
+  ]);
+  assert.equal(Object.hasOwn(query, 'limit'), false);
+});
+
 test('NTS application failures cannot become successful retrievals even when MCP isError is false', () => {
   for (const [code, status] of Object.entries({ NOT_FOUND: 404, DETAIL_NOT_AVAILABLE: 502, UPSTREAM_ERROR: 502, PARSE_ERROR: 502, RATE_LIMITED: 429, INVALID_INPUT: 400, AMBIGUOUS_DOCUMENT_NUMBER: 409, LOOKUP_INCOMPLETE: 502, TIMEOUT: 504 })) {
     assert.throws(() => normalizeTaxLawResult(response(code, { ok: false, error: { code, message: 'source result' } })), error =>

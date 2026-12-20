@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
 import { classifyRetrieval, OUTCOME_META } from '../dist/retrievalOutcome.js';
-import { observeSearch } from '../dist/researchSearch.js';
+import { normalizedSearch, observeSearch } from '../dist/researchSearch.js';
 import { validOutcomeEvent } from '../dist/outcomeStore.js';
 import { LawMcpError } from '../dist/koreanLawClient.js';
 
@@ -52,4 +52,30 @@ test('OLTA: only the reviewed first-page marker normalizes a local list', () => 
     assert.strictEqual(classify(input, positive).result.structuredContent, positive.structuredContent);
     assert.equal(classify(input, positive).result._meta[OUTCOME_META].status, 'unclassified');
   }
+});
+
+test('OLTA: omitted limit shares the same research scope as explicit limit 10 for all outcomes', () => {
+  const name = 'search_local_tax_interpretations', explicit = { ...input, limit: 10 };
+  const scope = normalizedSearch(name, input);
+  assert.equal(scope.page_size, 10);
+  assert.equal(scope.signature, normalizedSearch(name, explicit).signature);
+  assert.notEqual(scope.signature, normalizedSearch(name, { ...input, limit: 5 }).signature);
+
+  const positive = { isError: false, content: [], structuredContent: {
+    total: 1, page: 1, limit: 10, items: [{ id: 'fixture', title: 'Offline OLTA candidate' }],
+  } };
+  const marked = classifyRetrieval(name, input, provider, positive).result;
+  for (const result of [positive, marked]) {
+    const observed = observeSearch(name, input, { result });
+    assert.equal(observed.signature, scope.signature);
+    assert.equal(observed.status, 'complete');
+    assert.equal(observed.hits.length, 1);
+    assert.equal(observed.hits[0].identity.document_id, 'fixture');
+  }
+  const confirmed = classifyRetrieval(name, input, provider, empty()).result;
+  const uncertain = classifyRetrieval(name, input, provider, empty(false)).result;
+  assert.equal(observeSearch(name, input, { result: confirmed }).signature, scope.signature);
+  const failed = observeSearch(name, input, { result: uncertain });
+  assert.equal(failed.signature, scope.signature);
+  assert.equal(failed.error_code, 'SEARCH_EMPTY_UNPROVED');
 });

@@ -3,6 +3,7 @@ import type { Plan, IssueAnalysisInput } from './researchContracts.js';
 import type { ResearchAttempt, ResearchEvidence } from './researchEvidence.js';
 import { documentKey, type SourceIdentity } from './researchIdentity.js';
 import { normalizedSearch, normalizeQuery, type SearchFamily, type SearchHit } from './researchSearch.js';
+import { OLTA_LIST_DEFAULT_LIMIT } from './retrievalOutcome.js';
 
 export const coveragePolicy = 'research-v9-bounded-retries-20261220';
 export interface Candidate {
@@ -175,7 +176,7 @@ export function researchCoverage(plan: Plan, revision: number, evidence: Researc
           args = { query, ...(number ? {} : { law: anchor.name, article }), type: family === 'court' ? 'court' : family === 'adjudication' ? channel ?? 'tribunal' : 'all', page: 1, limit: 20, sort: 'latest' };
           broad = { ...args, query: number ?? (purpose === 'counter' ? (topic ? '신규주택 취득' : '예외') : anchor.name), ...(number ? {} : { law: anchor.name, article }) };
         } else if (family === 'administrative' && local) {
-          tool = 'search_local_tax_interpretations'; args = { query: `${anchor.name} ${article} ${topic || '요건'}`, type: 'all', page: 1, limit: 10 };
+          tool = 'search_local_tax_interpretations'; args = { query: `${anchor.name} ${article} ${topic || '요건'}`, type: 'all', page: 1, limit: OLTA_LIST_DEFAULT_LIMIT };
           broad = { ...args, query: `${anchor.name} ${article}` };
         } else if (family === 'adjudication') {
           // This provider has no auditable page/filter adapter yet; the obligation stays explicit.

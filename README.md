@@ -12,6 +12,12 @@ Streamable HTTP로 연결합니다. 기존 `/sse`와 설치파일도 유지합�
 사건 연구는 빠진 필수 사실을 하나씩 묻고 `answer_legal_question`으로
 답변·모름을 기록합니다. 추가 서버 LLM 키는 필요 없습니다.
 
+일시적 2주택 연구에서는 신규 취득 직전 주택 수와 과거 다른 주택 처분 이력을 따로 확인합니다.
+처분 이력이 확인되면 `housing_timeline` 사실(`status: "provided"`) 또는 해당 질문의
+`answer`에 `other_home_disposals`를 `"none"`(없음) 또는 `"reported"`(있음)로 기록합니다.
+미확인이면 이 필드를 생략하세요. `"none"`은 프로필이 자동 추가한 빈 처분일 요건만 철회하며
+직접 등록한 `other_homes_disposed` 요건은 유지됩니다.
+
 보호 한도는 유지됩니다. 기본값은 실제 작업 3개, 전송 연결 전체 20개/인증 주체별
 5개, 연구 전체 50개/주체별 5개(30분)입니다. 새 요청별 전송은 응답이 끝나면
 연결 자원을 반환합니다. 요청 토큰은 전체 600/주체별 180, 조회 토큰은 120/60의
@@ -90,9 +96,17 @@ Windows에서는 `scripts/install-mcp.ps1 -Package C:\Downloads\k-tax-agent-back
 1. `start_legal_research`: 쟁점, 필수 사실, 사건 날짜의 역할·정밀도를 등록합니다. 사건 판단에서는 `scope_review`에 당사자, 법적 질문, 근거 사실, 요청 답변과의 차단 관계를 함께 기록합니다.
 2. `research_legal_sources`: 기존 법제처·국세청 도구를 읽고 서버가 보관한 `evidence_id`, 정확한 `passage_id/text`를 받습니다. 지지 자료와 반대 자료의 조회 목적을 구분합니다.
 3. `review_legal_reasoning`: 최종 초안, 주장별 인용·연결 이유, 반론 처리, 미확인점과 `scope_assessments`를 제출합니다. 등록한 필수 사실이나 범위 트랙을 분석에서 빼도 누락 검사를 피할 수 없습니다.
-4. `get_legal_research`로 현재 상태를 확인하고 `update_legal_research`로 계획을 바꿀 수 있습니다. 계획 교체는 기존 원문·검토를 무효화하며, 추가 조회도 이전 검토의 현재 효력을 없앱니다.
+4. `get_legal_research`로 현재 상태를 확인하고 `update_legal_research`에 최신 `revision`과 `state_version`을 각각 `expected_revision`과 `expected_state_version`으로 보내 계획을 바꿀 수 있습니다. 계획 교체는 기존 원문·검토를 무효화하며, 추가 조회도 이전 검토의 현재 효력을 없앱니다.
 
 REST/GPT Actions에는 같은 계약의 POST `/api/research/start`, `/retrieve`, `/review`, `/status`, `/update`가 있습니다. 입력 스키마는 MCP 목록과 [OpenAPI](https://law.taxlab.kr/openapi.json)에 제공됩니다. 기존 `/api/analyze`와 초안 검사도 유지합니다.
+
+**기존 클라이언트 전환** — 전체 계획 교체에도 `expected_state_version`이 필수입니다. 이전 서버도 이 인수를 받으므로
+직접 관리하는 클라이언트는 서버 배포 전에 전환할 수 있습니다. GPT Actions에 이전 스키마를 저장했다면
+배포 후 [OpenAPI](https://law.taxlab.kr/openapi.json)를 다시 가져오고 `/api/research/update`의 필수 필드를 확인하세요.
+
+- `get_legal_research`에서 `view: "plan"`으로 읽은 계획을 편집하고, **같은 응답**의 `revision`과 `state_version`을 함께 보내세요.
+- `400 INVALID_INPUT`의 `fields`에 `expected_state_version`이 있으면 입력 누락과 형식을 확인하세요.
+- `409 RESEARCH_STATE_CHANGED`이면 현재 계획을 다시 읽고 의도한 변경을 재적용하세요. 이전 계획에서 버전 값만 바꿔 재전송하면 다른 작업의 변경을 덮어쓸 수 있습니다.
 
 `blocked`는 잘못된 인용·연결·모순을 수정해야 한다는 뜻입니다. `needs_info`는 사실·자료·시점·반론 공백이 남았다는 뜻이며 조건부·유보 답변을 표시하지 말라는 뜻은 아닙니다. `structurally_complete`도 **등록한 계획과 제출한 주장만** 구조가 갖춰졌다는 뜻입니다. 법률적 의미와 독립 AI 검수는 여전히 미검수입니다. quote 일치는 제공자가 반환한 텍스트와의 대조이며 원천 XML의 완전성·최신성·법적 지지를 인증하지 않습니다.
 

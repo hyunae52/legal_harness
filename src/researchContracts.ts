@@ -12,9 +12,12 @@ const id = z.string().regex(/^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/);
 const ids = (max: number) => z.array(id).max(max);
 const uuid = z.guid();
 const unique = (values: string[]) => new Set(values).size === values.length;
+const otherHomeDisposals = z.enum(['none', 'reported']).optional();
 const Fact = z.object({ id, description: text(1000), status: z.enum(['provided', 'unknown', 'assumed']),
-  value: text(2000).nullable(), source: z.string().max(1000) }).strict().refine(v =>
-  v.status === 'unknown' ? v.value === null : v.value !== null && v.source.trim().length > 0, 'Inconsistent fact');
+  value: text(2000).nullable(), source: z.string().max(1000), other_home_disposals: otherHomeDisposals }).strict().refine(v =>
+  v.status === 'unknown' ? v.value === null : v.value !== null && v.source.trim().length > 0, 'Inconsistent fact')
+  .refine(v => !v.other_home_disposals || v.id === 'housing_timeline' && v.status === 'provided',
+    'Disposal history requires a provided housing_timeline');
 const EventDate = z.object({ role: id, value: z.string().max(10).nullable(), precision: z.enum(['day', 'month', 'year', 'unknown']),
   basis: z.enum(['provided', 'assumed', 'unknown']), source: z.string().max(1000) }).strict().refine(v =>
   v.precision === 'unknown' ? v.value === null && v.basis === 'unknown'
@@ -53,7 +56,7 @@ export const ResearchPlan = z.object({ query: text(20_000),
 });
 const ref = { research_id: uuid, expected_revision: z.number().int().positive() };
 const Answer = z.discriminatedUnion('kind', [
-  z.object({ kind: z.literal('fact'), value: text(2000), source: text(1000) }).strict(),
+  z.object({ kind: z.literal('fact'), value: text(2000), source: text(1000), other_home_disposals: otherHomeDisposals }).strict(),
   z.object({ kind: z.literal('date'), value: text(10), precision: z.enum(['day', 'month', 'year']), source: text(1000) }).strict(),
   z.object({ kind: z.literal('unknown'), reason: text(1000) }).strict(),
 ]).refine(a => a.kind !== 'date' || calendarValue(a.value, a.precision), 'Invalid calendar date');
@@ -97,14 +100,12 @@ const ResearchCursor = z.object({ research_id: uuid, revision: z.number().int().
   view: z.enum(researchViewNames), offset: z.number().int().nonnegative() }).strict();
 export const researchSchemas = {
   start_legal_research: z.object({ plan: ResearchPlan }).strict(),
-  update_legal_research: z.object({ ...ref, plan: ResearchPlan.optional(), expected_state_version: z.number().int().positive().optional(),
+  update_legal_research: z.object({ ...ref, plan: ResearchPlan.optional(), expected_state_version: z.number().int().positive(),
     requirement_assessments: z.array(RequirementAssessment).min(1).max(40).optional(),
     scope_promotions: z.array(z.object({ track_id: id, issue_id: id }).strict()).min(1).max(64).optional(),
   }).strict().superRefine((v, ctx) => {
       if ([v.plan, v.requirement_assessments, v.scope_promotions].filter(Boolean).length !== 1)
         ctx.addIssue({ code: 'custom', message: 'Supply exactly one of plan, requirement_assessments or scope_promotions' });
-      if ((v.requirement_assessments || v.scope_promotions) && v.expected_state_version === undefined)
-        ctx.addIssue({ code: 'custom', path: ['expected_state_version'], message: 'Assessment or promotion requires current state version' });
     }),
   get_legal_research: z.object({ research_id: uuid, evidence_ids: z.array(uuid).max(4).optional(),
     view: z.enum(researchViewNames).optional(), limit: z.number().int().min(1).max(20).default(10), cursor: ResearchCursor.optional(),
@@ -152,7 +153,7 @@ export const researchRoutes: Record<ResearchTool, string> = {
 };
 const publishedDescriptions: Record<ResearchTool, string> = {
   start_legal_research: '사건 판단 연구를 시작하고 쟁점·필수 사실·기준일을 등록합니다. 응답의 next_step_guide를 따르세요.',
-  update_legal_research: '계획 교체, 요건 필요성 평가(requirement_assessments), 또는 독립 안내 승격 중 하나를 반영합니다.',
+  update_legal_research: '계획 교체·요건 평가·독립 안내 승격 중 하나를 반영합니다. 최신 revision과 state_version을 expected_revision과 expected_state_version에 넣으세요.',
   get_legal_research: '현재 연구 요약, 페이지별 목록(worklist/requirements/evidence_index 등), 또는 선택 원문(evidence_ids)을 조회합니다.',
   reuse_legal_evidence: '계획 revision 변경 후 보관 중인 기존 원문을 현재 쟁점에 다시 연결합니다.',
   answer_legal_question: 'interview.next_question에 대한 사용자 답변(사실·날짜·미확인) 1건을 기록합니다.',
@@ -175,8 +176,8 @@ export const researchTools: Tool[] = (Object.keys(researchSchemas) as ResearchTo
     properties: { ...('properties' in inputSchema ? inputSchema.properties as object : {}), client_session: publicSessionSchema },
     ...(name === 'update_legal_research' ? { oneOf: [
       { required: ['plan'], not: { anyOf: [{ required: ['requirement_assessments'] }, { required: ['scope_promotions'] }] } },
-      { required: ['requirement_assessments', 'expected_state_version'], not: { anyOf: [{ required: ['plan'] }, { required: ['scope_promotions'] }] } },
-      { required: ['scope_promotions', 'expected_state_version'], not: { anyOf: [{ required: ['plan'] }, { required: ['requirement_assessments'] }] } },
+      { required: ['requirement_assessments'], not: { anyOf: [{ required: ['plan'] }, { required: ['scope_promotions'] }] } },
+      { required: ['scope_promotions'], not: { anyOf: [{ required: ['plan'] }, { required: ['requirement_assessments'] }] } },
     ] } : {}) } as Tool['inputSchema'],
     annotations: { readOnlyHint: name === 'get_legal_research', destructiveHint: false, idempotentHint: name === 'get_legal_research' || name === 'run_required_legal_research', openWorldHint: name === 'research_legal_sources' || name === 'run_required_legal_research' } };
 });

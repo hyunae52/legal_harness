@@ -2,6 +2,8 @@ import { ServiceError } from './contracts.js';
 import { positiveLimit } from './resourceBudgets.js';
 
 export interface WorkQueueOptions { maxQueued?: number; waitMs?: number }
+export type WorkRetention = (completion: Promise<unknown>) => void;
+export type WorkOperation<T> = (retain: WorkRetention) => Promise<T>;
 type Waiting = { start(): void; cancel(error: ServiceError): void };
 
 /** A small FIFO absorbs read bursts without increasing simultaneous provider work. */
@@ -9,6 +11,7 @@ export class WorkAdmission {
   active = 0;
   readonly maxQueued: number;
   readonly waitMs: number;
+  private background = 0;
   private stopped = false;
   private readonly waiting = new Set<Waiting>();
   constructor(private readonly maxActive: number, options: WorkQueueOptions = {}) {
@@ -17,7 +20,8 @@ export class WorkAdmission {
     this.waitMs = positiveLimit(options.waitMs, 2000);
   }
   get queued() { return this.waiting.size; }
-  async run<T>(operation: () => Promise<T>, mayWait = false, signal?: AbortSignal): Promise<T> {
+  get activeWork() { return this.active + this.background; }
+  async run<T>(operation: WorkOperation<T>, mayWait = false, signal?: AbortSignal): Promise<T> {
     if (this.stopped) throw new ServiceError(503, 'SHUTTING_DOWN');
     if (signal?.aborted) throw new ServiceError(409, 'REQUEST_CLOSED');
     if (this.active < this.maxActive) return this.execute(operation);
@@ -48,15 +52,23 @@ export class WorkAdmission {
       signal?.addEventListener('abort', aborted, { once: true });
     });
   }
-  private async execute<T>(operation: () => Promise<T>): Promise<T> {
+  private async execute<T>(operation: WorkOperation<T>): Promise<T> {
     this.active++;
-    try { return await operation(); }
+    const retained: Promise<void>[] = [];
+    try { return await operation(completion => { retained.push(completion.then(() => {}, () => {})); }); }
     finally {
-      // Disconnection does not release work that has already reached a provider.
-      this.active--;
-      while (!this.stopped && this.active < this.maxActive && this.waiting.size) {
-        this.waiting.values().next().value!.start();
+      // A pending response can return before the provider and terminal job record finish.
+      if (retained.length) {
+        this.background++;
+        void Promise.all(retained).then(() => { this.background--; });
       }
+      this.release();
+    }
+  }
+  private release() {
+    this.active--;
+    while (!this.stopped && this.active < this.maxActive && this.waiting.size) {
+      this.waiting.values().next().value!.start();
     }
   }
   stop() {

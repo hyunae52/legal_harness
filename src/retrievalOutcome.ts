@@ -5,6 +5,7 @@ import { usageFailureCode } from './usageFailures.js';
 export const OUTCOME_META = 'legal-harness/retrieval-outcome';
 export const OUTCOME_VERSION = 'retrieval-outcome-v1';
 export const NTS_LIST_DEFAULT_LIMIT = 10;
+export const OLTA_LIST_DEFAULT_LIMIT = 10;
 const trustedMetadata = new WeakMap<object, Record<string, unknown>>();
 /** Only metadata created at our retrieval boundary may cross error sanitization. */
 export const retrievalOutcomeMetadata = (result: object) => trustedMetadata.get(result) ?? {};
@@ -71,7 +72,7 @@ export function ordinaryLawList(name: string, args: Record<string, unknown>): bo
 }
 /** The compact OLTA marker only covers ordinary first-page searches. */
 export function ordinaryLocalList(name: string, args: Record<string, unknown>): boolean {
-  const limit = args.limit ?? NTS_LIST_DEFAULT_LIMIT;
+  const limit = args.limit ?? OLTA_LIST_DEFAULT_LIMIT;
   const types = name === 'search_local_tax_interpretations' ? ['all', 'mois', 'moleg']
     : name === 'search_local_tax_decisions' ? ['all', 'tribunal', 'audit', 'court', 'constitutional'] : [];
   return retrievalOperation(name, args) === 'list_search' && types.includes(String(args.type ?? 'all'))
@@ -136,7 +137,7 @@ export function classifyRetrieval(name: string, args: Record<string, unknown>, p
     && data.total === undefined && data.items === undefined && localDetail.items === undefined
     && (localDetail.total === undefined || localDetail.total === 0)) {
     const payload = { taxLevel: 'local', domain: name === 'search_local_tax_interpretations' ? 'interpretation' : 'decision',
-      total: 0, page: 1, limit, items: [],
+      total: 0, page: 1, limit: args.limit ?? OLTA_LIST_DEFAULT_LIMIT, items: [],
       message: '이 검색 조건과 지방세법령정보시스템 자료원에서 확인된 검색 결과가 0건입니다.',
       guardrail: '해당 호출 범위만 뜻합니다. 다른 자료원의 부존재, 연구 완료 또는 법률 결론의 확정을 뜻하지 않습니다.' };
     result = { isError: false, structuredContent: payload, content: [{ type: 'text', text: JSON.stringify(payload) }] };

@@ -295,7 +295,8 @@ test('AC-17/29: an in-flight replay yields pending without duplicate work and ex
     const replay = await service.run('research_legal_sources', actor, input);
     assert.equal(replay.pending, true); assert.equal(replay.replayed, true); assert.equal(calls, 1);
     const yielded = await running; assert.equal(yielded.job.status, 'pending'); assert.equal(yielded.expires_at, initial.expires_at);
-    await assert.rejects(service.run('update_legal_research', actor, { research_id: initial.research_id, expected_revision: 1, plan: simplePlan() }), e => e.code === 'RESEARCH_BUSY');
+    await assert.rejects(service.run('update_legal_research', actor, { research_id: initial.research_id, expected_revision: 1,
+      expected_state_version: initial.state_version, plan: simplePlan() }), e => e.code === 'RESEARCH_BUSY');
     now = 1101; release.resolve(); await new Promise(r => setTimeout(r, 10));
     await assert.rejects(service.run('get_legal_research', actor, { research_id: initial.research_id }), e => e.code === 'RESEARCH_NOT_FOUND');
     const replacement = await service.run('start_legal_research', actor, { plan: simplePlan() });
@@ -337,6 +338,141 @@ test('AC-15 regression from live model: negated other-home wording must not crea
   const result = applyResearchProfiles(plan);
   assert.ok(!result.issues[0].required_date_roles.includes('other_homes_disposed'));
   assert.ok(!result.event_dates.some(d => d.role === 'other_homes_disposed'));
+});
+
+const homePlan = () => ({ ...simplePlan(), query: '다주택 이력에 따른 일시적 2주택 검토' });
+const disposalRole = 'other_homes_disposed';
+const pendingDisposal = { role: disposalRole, value: null, precision: 'unknown', basis: 'unknown', source: '' };
+const noHistory = { kind: 'fact', value: '종전 주택 취득 후 새 주택 취득. 그 외 주택을 처분한 적 없음.',
+  source: '사용자 진술', other_home_disposals: 'none' };
+const answerNext = (f, s, answer) => f.api('answer_legal_question', s, { expected_state_version: s.state_version,
+  question_id: s.interview.next_question.question_id, answer });
+
+test('AC-15: a household can dispose of earlier homes and own one just before acquiring the new home', async t => {
+  const f = coverageFixture(); t.after(() => f.service.close());
+  const plan = simplePlan(); plan.query = '다주택 처분 후 마지막 2주택의 일시적 2주택 비과세';
+  plan.facts.push({ id: 'housing_timeline', description: '세대 취득·처분 연혁', status: 'provided',
+    value: '3주택 중 2채를 처분한 뒤 새 주택 취득', source: '사용자 진술' });
+  const start = await f.start(plan);
+  const disposal = start.requirements.find(r => r.target.id === disposalRole);
+  assert.equal(disposal.status, 'required');
+  assert.equal(start.interview.next_question.target.id, 'homes_before_new_acquisition');
+  await assert.rejects(answerNext(f, start, noHistory), e => e.code === 'INTERVIEW_ANSWER_KIND');
+  const answered = await answerNext(f, start, { kind: 'fact', value: '1주택', source: '사용자 진술' });
+  assert.ok(answered.plan.issues[0].required_date_roles.includes(disposalRole));
+  assert.ok(answered.interview.unresolved.some(r => r.target.id === disposalRole));
+  const current = answered.requirements.find(r => r.requirement_id === disposal.requirement_id);
+  assert.equal(current.scope_status, 'current');
+  assert.equal(current.status, 'required');
+  assert.equal(current.missing, true);
+  plan.facts.push(answered.plan.facts.find(f => f.id === 'homes_before_new_acquisition'));
+  assert.ok(applyResearchProfiles(plan).issues[0].required_date_roles.includes(disposalRole));
+});
+
+test('AC-15: only confirmed absence of disposals withdraws a generated placeholder across revisions', async t => {
+  const f = coverageFixture(); t.after(() => f.service.close());
+  const start = await f.start(homePlan());
+  const disposal = start.requirements.find(r => r.target.id === disposalRole);
+  assert.equal(start.interview.next_question.target.id, 'housing_timeline');
+  const answered = await answerNext(f, start, noHistory);
+  assert.ok(!answered.plan.issues[0].required_date_roles.includes(disposalRole));
+  assert.ok(!answered.plan.event_dates.some(d => d.role === disposalRole));
+  assert.ok(answered.plan.issues[0].required_date_roles.includes('new_home_acquired'));
+  const counted = await answerNext(f, answered, { kind: 'fact', value: '1주택', source: '사용자 진술' });
+  const plan = structuredClone(counted.plan);
+  plan.facts.find(f => f.id === 'homes_before_new_acquisition').value = '세대 합산 한 채';
+  const revised = await f.api('update_legal_research', counted, { plan });
+  for (const state of [answered, counted, revised]) {
+    const retired = state.requirements.find(r => r.requirement_id === disposal.requirement_id);
+    assert.equal(retired.scope_status, 'withdrawn');
+    assert.equal(retired.status, 'not_required_for_question');
+    assert.equal(retired.missing, false);
+    assert.ok(!state.interview.unresolved.some(r => r.target.id === disposalRole));
+    assert.ok(!state.interview.assessment_pending.some(r => r.target.id === disposalRole));
+  }
+  await assert.rejects(f.api('update_legal_research', revised, { requirement_assessments: [{
+    requirement_id: disposal.requirement_id, status: 'required', reason: '수동 변경', basis: disposal.basis,
+  }] }), e => e.code === 'REQUIREMENT_PROFILE_WITHDRAWN');
+  const history = plan.facts.find(f => f.id === 'housing_timeline');
+  history.value = '주택 한 채를 먼저 처분한 사실 확인';
+  history.other_home_disposals = 'reported';
+  plan.query = '일시적 2주택 검토';
+  const corrected = await f.api('update_legal_research', revised, { plan });
+  assert.equal(corrected.requirements.find(r => r.requirement_id === disposal.requirement_id).scope_status, 'current');
+  assert.ok(corrected.interview.unresolved.some(r => r.target.id === disposalRole));
+});
+
+test('AC-15: an unknown or ambiguous history cannot discharge a date, nor can an assumption', async t => {
+  const f = coverageFixture(); t.after(() => f.service.close());
+  for (const answer of [{ kind: 'unknown', reason: '확인 중' }, { kind: 'fact', value: '다른 주택 처분 이력 없음 여부 미확인', source: '진술' }]) {
+    const result = await answerNext(f, await f.start(homePlan()), answer);
+    assert.ok(result.interview.unresolved.some(r => r.target.id === disposalRole));
+  }
+  const plan = homePlan();
+  plan.facts.push({ id: 'housing_timeline', description: '세대 연혁', status: 'assumed', value: '없음', source: '가정',
+    other_home_disposals: 'none' });
+  await assert.rejects(f.start(plan), /Disposal history requires/);
+});
+
+test('AC-15: preserve an explicitly requested unknown date even when the timeline says none', async t => {
+  const f = coverageFixture(); t.after(() => f.service.close());
+  const plan = homePlan();
+  plan.issues[0].required_date_roles.push(disposalRole);
+  plan.event_dates.push(pendingDisposal);
+  plan.facts.push({ id: 'homes_before_new_acquisition', description: '직전 보유 수', status: 'provided', value: '1주택', source: '진술' });
+  const start = await f.start(plan);
+  const result = await answerNext(f, start, noHistory);
+  for (const s of [start, result]) {
+    assert.ok(s.plan.issues[0].required_date_roles.includes(disposalRole));
+    assert.deepEqual(s.plan.event_dates.find(d => d.role === disposalRole), pendingDisposal);
+    assert.ok(s.interview.unresolved.some(r => r.target.id === disposalRole));
+  }
+});
+
+test('AC-15: an automatic role can retire without deleting another issue’s date or known history', async t => {
+  const f = coverageFixture(); t.after(() => f.service.close());
+  const plan = homePlan(); plan.issues[0].profile = 'temporary_two_homes';
+  plan.issues.push({ id: 'disposal', question: '별도 처분 거래의 신고 시기', required_fact_ids: [], required_date_roles: [disposalRole] });
+  plan.event_dates.push(pendingDisposal);
+  const shared = await answerNext(f, await f.start(plan), noHistory);
+  assert.ok(!shared.plan.issues[0].required_date_roles.includes(disposalRole));
+  assert.deepEqual(shared.plan.issues[1].required_date_roles, [disposalRole]);
+  assert.deepEqual(shared.plan.event_dates.find(d => d.role === disposalRole), pendingDisposal);
+  for (const basis of ['provided', 'assumed']) {
+    const date = { role: disposalRole, value: '2021-11-01', precision: 'day', basis, source: '테스트' };
+    plan.event_dates = [date];
+    const result = await answerNext(f, await f.start(plan), noHistory);
+    assert.ok(result.plan.issues[0].required_date_roles.includes(disposalRole));
+    assert.deepEqual(result.plan.event_dates.find(d => d.role === disposalRole), date);
+  }
+});
+
+test('AC-15: plan replacement retracts only generated dates and respects an explicit re-registration', async t => {
+  const f = coverageFixture(); t.after(() => f.service.close());
+  const start = await f.start(homePlan());
+  const plan = structuredClone(start.plan);
+  Object.assign(plan.facts.find(f => f.id === 'housing_timeline'), { status: 'provided', value: noHistory.value,
+    source: noHistory.source, other_home_disposals: 'none' });
+  const retired = await f.api('update_legal_research', start, { plan });
+  assert.equal(retired.requirements.find(r => r.target.id === disposalRole).scope_status, 'withdrawn');
+  assert.ok(!retired.plan.event_dates.some(d => d.role === disposalRole));
+  const restored = await f.api('update_legal_research', retired, { plan });
+  assert.ok(restored.interview.unresolved.some(r => r.target.id === disposalRole));
+  const updated = await f.api('update_legal_research', restored, { plan: restored.plan });
+  assert.ok(updated.interview.unresolved.some(r => r.target.id === disposalRole));
+});
+
+test('AC-15: a requirement backed by a source survives a no-disposal response', async t => {
+  const f = coverageFixture(); t.after(() => f.service.close());
+  const start = await f.law(await f.start(homePlan()));
+  const date = start.requirements.find(r => r.target.id === disposalRole), source = start.evidence[0];
+  const assessed = await f.api('update_legal_research', start, { requirement_assessments: [{
+    requirement_id: date.requirement_id, status: 'required', reason: '합성 원문에 따른 확인',
+    basis: { kind: 'source', version: source.document_version, citation: cite(source) },
+  }] });
+  const result = await answerNext(f, assessed, noHistory);
+  assert.ok(result.interview.unresolved.some(r => r.target.id === disposalRole));
+  assert.equal(result.requirements.find(r => r.requirement_id === date.requirement_id).scope_status, 'current');
 });
 
 test('AC-27: complete replacement closes the body gap but an old partial citation still fails', async () => {

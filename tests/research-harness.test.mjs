@@ -109,7 +109,7 @@ test('AC-16/23: new reuse operation works across REST and actual HTTP MCP withou
   s = (await f.request('retrieve', { research_id: s.research_id, expected_revision: s.revision, issue_ids: ['cost'], purpose: 'timing',
     tool: 'get_law_text', arguments: { lawId: 'SYNTHETIC-STATUTE', jo: '제1조' } })).body;
   const e = s.evidence[0], calls = f.calls.length;
-  s = (await f.request('update', { research_id: s.research_id, expected_revision: s.revision, plan: plan() })).body;
+  s = (await f.request('update', { research_id: s.research_id, expected_revision: s.revision, expected_state_version: s.state_version, plan: plan() })).body;
   const response = await fetch(f.base + '/mcp', { method: 'POST', headers: { authorization: 'Bearer alice', 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
     body: JSON.stringify({ jsonrpc: '2.0', id: 101, method: 'tools/call', params: { name: 'reuse_legal_evidence',
       arguments: { research_id: s.research_id, expected_revision: s.revision, issue_ids: ['cost'], evidence_ids: [e.evidence_id] } } }) });
@@ -167,7 +167,7 @@ test('CF-02: additional issue reuse keeps narrow acquisition recipes and never t
 
 test('CF-03: old-revision reuse starts with only explicitly requested issues then adds current bindings', async t => {
   const { f, s, reuse } = await completionReuseFixture(t), calls = f.calls.length;
-  let next = (await f.request('update', { research_id: s.research_id, expected_revision: 1, plan: s.plan })).body;
+  let next = (await f.request('update', { research_id: s.research_id, expected_revision: 1, expected_state_version: s.state_version, plan: s.plan })).body;
   next = (await reuse(next, ['I3'])).body;
   assert.deepEqual(next.evidence[0].issue_ids, ['I3']); assert.equal(next.evidence[0].revision, 2);
   assert.equal(next.evidence[0].source_revision, 1); assert.equal(next.evidence[0].observed_at, s.evidence[0].observed_at);
@@ -294,7 +294,7 @@ test('CF-06/12: actual MCP summaries stay bounded, explicit paged metadata is co
   assert.ok(selected.evidence[0].passages.some(passage => passage.text === body));
   assert.ok(selected.manifests.some(m => m.evidence_ids.includes(ids[0]) && m.complete)); assert.equal(f.calls.length, calls);
   assert.equal((await rpc('get_legal_research', { research_id: s.research_id, view: 'evidence_index', cursor: savedCursor }, 'bob')).isError, true);
-  await rpc('update_legal_research', { research_id: s.research_id, expected_revision: s.revision, plan: p });
+  await rpc('update_legal_research', { research_id: s.research_id, expected_revision: s.revision, expected_state_version: s.state_version, plan: p });
   const stale = await rpc('get_legal_research', { research_id: s.research_id, view: 'evidence_index', cursor: savedCursor });
   assert.equal(stale.isError, true); assert.match(stale.content[0].text, /RESEARCH_STATE_CHANGED/);
 });
@@ -379,13 +379,13 @@ const conditional = input => {
 test('RH-02: each session operation enforces actor, revision and same-session evidence', async t => {
   const f = await fixture(t), state = await seed(f), count = f.calls.length;
   for (const [route, body] of [ ['status', { research_id: state.research_id }],
-    ['update', { research_id: state.research_id, expected_revision: 1, plan: plan() }],
+    ['update', { research_id: state.research_id, expected_revision: 1, expected_state_version: state.state_version, plan: plan() }],
     ['retrieve', retrieveInput(state)], ['review', reviewInput(state)] ]) {
     assert.deepEqual(await f.request(route, body, 'bob'), { status: 404, body: { code: 'RESEARCH_NOT_FOUND' } });
   }
   for (const route of ['update', 'retrieve', 'review']) {
     const input = route === 'review' ? reviewInput(state) : route === 'retrieve' ? retrieveInput(state)
-      : { research_id: state.research_id, plan: plan() };
+      : { research_id: state.research_id, expected_state_version: state.state_version, plan: plan() };
     const rejected = await f.request(route, { ...input, expected_revision: 9 });
     assert.equal(rejected.status, 409); assert.equal(rejected.body.code, 'RESEARCH_REVISION_CHANGED');
   }
@@ -430,7 +430,7 @@ test('RH-03/09: exact returned quotes pass structure only; draft and snapshot bi
   assert.notEqual(refreshed.body.snapshot_hash, result.snapshot_hash);
   assert.ok(codes(refreshed.body).includes('COUNTER_NOT_ADDRESSED'));
   const changedPlan = plan(); changedPlan.query += ' 다른 연구 범위';
-  let revised = (await f.request('update', { research_id: state.research_id, expected_revision: 1, plan: changedPlan })).body;
+  let revised = (await f.request('update', { research_id: state.research_id, expected_revision: 1, expected_state_version: refreshed.body.state_version, plan: changedPlan })).body;
   revised = (await f.request('retrieve', retrieveInput(revised))).body;
   revised = (await f.request('retrieve', { ...retrieveInput(revised), purpose: 'counter' })).body;
   assert.notEqual((await f.request('review', reviewInput(revised))).body.plan_hash, result.plan_hash);
@@ -503,10 +503,10 @@ test('RH-07: role dates retain precision and only exact registered day facts rea
   let response = await f.request('retrieve', check);
   assert.equal(response.status, 400); assert.equal(response.body.code, 'RESEARCH_DATE_MISMATCH'); assert.equal(sourceCalls.length, 0);
   p.event_dates[0].precision = 'day'; p.event_dates[0].value = '2025-02-30';
-  assert.equal((await f.request('update', { research_id: state.research_id, expected_revision: 1, plan: p })).status, 400);
+  assert.equal((await f.request('update', { research_id: state.research_id, expected_revision: 1, expected_state_version: state.state_version, plan: p })).status, 400);
   assert.equal((await f.request('status', { research_id: state.research_id })).body.plan.event_dates[0].value, '2025-03');
   p.event_dates[0].value = '2025-03-15';
-  state = (await f.request('update', { research_id: state.research_id, expected_revision: 1, plan: p })).body;
+  state = (await f.request('update', { research_id: state.research_id, expected_revision: 1, expected_state_version: state.state_version, plan: p })).body;
   response = await f.request('retrieve', { ...check, expected_revision: state.revision });
   assert.equal(response.status, 200); assert.deepEqual(sourceCalls[0].event_dates, { transfer: '2025-03-15' });
   assert.equal(response.body.attempts.at(-1).status, 'failed'); assert.equal(response.body.evidence.length, 0);
@@ -527,7 +527,7 @@ test('RH-08/09: delayed retrieval rejects conflicting operations and immediately
     const status = (await f.request('status', { research_id: state.research_id })).body;
     assert.equal(status.last_review.current, false); assert.equal(status.attempts.at(-1).status, 'pending');
     for (const [route, body] of [['retrieve', retrieveInput(state)], ['review', input],
-      ['update', { research_id: state.research_id, expected_revision: 1, plan: plan() }]]) {
+      ['update', { research_id: state.research_id, expected_revision: 1, expected_state_version: status.state_version, plan: plan() }]]) {
       const result = await f.request(route, body); assert.equal(result.status, 409); assert.equal(result.body.code, 'RESEARCH_BUSY');
     }
   } finally { release.resolve(); }
@@ -541,7 +541,7 @@ test('RH-08: lifetime attempt and receipt limits reserve before upstream; update
   let state = (await f.request('start', { plan: plan() })).body;
   state = (await f.request('retrieve', retrieveInput(state))).body;
   assert.equal((await f.request('retrieve', retrieveInput(state))).status, 429);
-  state = (await f.request('update', { research_id: state.research_id, expected_revision: 1, plan: plan() })).body;
+  state = (await f.request('update', { research_id: state.research_id, expected_revision: 1, expected_state_version: state.state_version, plan: plan() })).body;
   assert.equal(state.evidence.length, 1); assert.equal(state.evidence[0].revision, 1); assert.equal(state.attempts.length, 1);
   assert.equal((await f.request('retrieve', retrieveInput(state))).status, 429); assert.equal(f.calls.length, 1);
 });
@@ -705,7 +705,8 @@ test('RH-11: generated Actions schemas accept the real five-tool flow and reject
   const ajv = new Ajv2020({ strict: false, validateFormats: false });
   const state = await seed(f);
   const inputs = { start: { plan: plan() }, status: { research_id: state.research_id },
-    retrieve: retrieveInput(state), review: reviewInput(state), update: { research_id: state.research_id, expected_revision: 1, plan: plan() } };
+    retrieve: retrieveInput(state), review: reviewInput(state),
+    update: { research_id: state.research_id, expected_revision: 1, expected_state_version: state.state_version, plan: plan() } };
   for (const [route, body] of Object.entries(inputs)) {
     const op = schema.paths['/api/research/' + route].post;
     assert.equal(op['x-openai-isConsequential'], false);

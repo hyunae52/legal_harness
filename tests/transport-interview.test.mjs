@@ -103,6 +103,24 @@ test('TI-01/02: stateless SDK client, repeated IDs, authentication and legacy SS
   assert.equal(f.calls(), 0);
 });
 
+test('MCP accepts explicit disposal history on the timeline and returns it in the plan', async t => {
+  const f = await fixture(t), c = await f.client();
+  const homes = { query: '다주택 이력과 일시적 2주택', facts: [], event_dates: [],
+    issues: [{ id: 'homes', question: '일시적 2주택 여부', required_fact_ids: [], required_date_roles: [] }] };
+  const started = await c.callTool({ name: 'start_legal_research', arguments: { plan: homes } });
+  const state = started.structuredContent;
+  assert.equal(state.interview.next_question.target.id, 'housing_timeline');
+  assert.match(state.next_step_guide.profile_note, /other_home_disposals/);
+  const result = await c.callTool({ name: 'answer_legal_question', arguments: answer(state, {
+    kind: 'fact', value: '종전 주택과 새 주택 외 다른 주택 처분 없음', source: '사용자 진술', other_home_disposals: 'none',
+  }) });
+  assert.equal(result.isError, undefined);
+  const read = await c.callTool({ name: 'get_legal_research', arguments: { research_id: state.research_id, view: 'plan' } });
+  const updated = read.structuredContent.plan;
+  assert.equal(updated.facts.find(f => f.id === 'housing_timeline').other_home_disposals, 'none');
+  assert.ok(!updated.event_dates.some(d => d.role === 'other_homes_disposed'));
+});
+
 test('TI-03: SSE and in-flight HTTP share admission; disconnection holds real work until settled', async t => {
   const pending = Promise.withResolvers(); let entered = false;
   t.after(() => pending.resolve());
@@ -175,7 +193,8 @@ test('TI-05/06/07: one question, reuse known facts, revision bound answers and c
   assert.equal(state.interview.unresolved_count, 2);
   assert.equal(state.expires_at, expiry); assert.equal(state.legal_verification, 'unverified');
   assert.equal(f.calls(), 1, 'only the initial legal basis is fetched; assessment and answers do not refetch it');
-  const updated = await ask(f, 'update', { research_id: state.research_id, expected_revision: state.revision, plan: state.plan });
+  const updated = await ask(f, 'update', { research_id: state.research_id, expected_revision: state.revision,
+    expected_state_version: state.state_version, plan: state.plan });
   assert.equal((await ground(f, updated.body)).interview.next_question.target.id, 'amount');
 });
 
@@ -223,13 +242,18 @@ test('TI-09: interview works through a real stateless MCP call and advertised Ac
   const valid = answer(state, { kind: 'unknown', reason: '합성 미상' });
   assert.equal(validate(valid), true); assert.equal(validate({ ...valid, answer: { kind: 'unknown', reason: '', value: 'forbidden' } }), false);
   const updateSchema = schema.paths['/api/research/update'].post.requestBody.content['application/json'].schema;
+  const download = (await f.request('/downloads/chatgpt-actions.json')).body;
+  assert.deepEqual(download.paths['/api/research/update'], schema.paths['/api/research/update']);
   const toolSchema = (await c.listTools()).tools.find(t => t.name === 'update_legal_research').inputSchema;
   for (const contract of [updateSchema, toolSchema]) {
     const update = new Ajv2020({ strict: false, validateFormats: false }).compile(contract);
     assert.equal(update(necessity), true, JSON.stringify(update.errors));
     assert.equal(update({ ...necessity, expected_state_version: undefined }), false);
     assert.equal(update({ ...necessity, plan: plan() }), false);
-    assert.equal(update({ research_id: state.research_id, expected_revision: state.revision, plan: plan() }), true);
+    const replacement = { research_id: state.research_id, expected_revision: state.revision,
+      expected_state_version: state.state_version, plan: plan() };
+    assert.equal(update(replacement), true);
+    assert.equal(update({ ...replacement, expected_state_version: undefined }), false);
   }
   assert.equal(f.calls(), 1);
 });
@@ -261,6 +285,27 @@ test('SP-07: real MCP and REST promotion agree with both public exclusive-input 
   const state = (await ask(f, 'status', { research_id: s.research_id })).body;
   assert.equal(state.plan.scope_review.tracks[1].lifecycle, 'active');
   assert.equal((await ask(f, 'update', good)).body.code, 'RESEARCH_STATE_CHANGED');
+  const legacyPlan = { research_id: s.research_id, expected_revision: s.revision, plan: p };
+  const missing = await ask(f, 'update', legacyPlan);
+  assert.equal(missing.status, 400);
+  assert.equal(missing.body.code, 'INVALID_INPUT');
+  assert.deepEqual(missing.body.fields, ['expected_state_version']);
+  const mcpMissing = await c.callTool({ name: 'update_legal_research', arguments: legacyPlan });
+  assert.equal(mcpMissing.isError, true);
+  assert.equal(JSON.parse(mcpMissing.content[0].text).code, 'INVALID_INPUT');
+  const stalePlan = { ...legacyPlan, expected_state_version: s.state_version };
+  const restStale = await ask(f, 'update', stalePlan);
+  assert.equal(restStale.status, 409);
+  assert.equal(restStale.body.code, 'RESEARCH_STATE_CHANGED');
+  const mcpStale = await c.callTool({ name: 'update_legal_research', arguments: stalePlan });
+  assert.equal(mcpStale.isError, true);
+  assert.equal(JSON.parse(mcpStale.content[0].text).code, 'RESEARCH_STATE_CHANGED');
+  const current = (await ask(f, 'status', { research_id: s.research_id })).body;
+  assert.equal(current.plan.scope_review.tracks[1].lifecycle, 'active');
+  assert.equal(current.state_version, state.state_version);
+  const saved = await ask(f, 'update', { ...stalePlan, expected_state_version: current.state_version, plan: current.plan });
+  assert.equal(saved.status, 200);
+  assert.equal(saved.body.revision, s.revision + 1);
   const second = (await ask(f, 'start', { plan: p })).body;
   assert.equal((await ask(f, 'update', { ...good, research_id: second.research_id, expected_state_version: second.state_version })).status, 200);
   assert.equal(f.calls(), 0);

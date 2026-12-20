@@ -34,7 +34,7 @@ export const globalInstructions =
   '3) 사건 적용 판단: start_legal_research로 시작하고 각 응답의 next_step_guide를 따르세요. 조회·구조 검사는 법률 정답 인증이 아닙니다.';
 
 const TEMPORARY_TWO_HOMES_NOTE =
-  'temporary_two_homes 프로필: housing_timeline, homes_before_new_acquisition, housing_special_exceptions와 old_home_acquired/new_home_acquired/old_home_transferred 날짜 역할을 확인하세요. 다른 주택 처분이 없으면 other_homes_disposed를 필수로 만들지 마세요.';
+  'temporary_two_homes 프로필: housing_timeline, homes_before_new_acquisition, housing_special_exceptions와 old_home_acquired/new_home_acquired/old_home_transferred 날짜 역할을 확인하세요. 취득 직전 주택 수로 과거 처분 여부를 추정하지 마세요. housing_timeline 사실 또는 그 답변에 다른 주택 처분 이력이 명시적으로 확인된 경우에만 other_home_disposals를 none(없음) 또는 reported(있음)로 기록하세요.';
 
 export function buildStageGuide(ctx: StageGuideContext): StageGuide | undefined {
   const addons: string[] = [];
