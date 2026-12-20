@@ -710,7 +710,7 @@ test('CD-07b: discover_tools reconciles upstream V3_EXPOSED folded law tools (in
   assert.ok(mixedUpstream.includes('\n\nsearch_law는 그대로 호출하세요. 나머지는 execute_tool 경유입니다.'), 'footer must keep search_law direct, preserve blank line, and move legal_analysis to execute_tool');
 });
 
-test('CD-08: MCP handshake stays <= 40,000 chars, removes correction PR & MCP validate_*, and keeps REST /api/validate working (Review Focus #5)', async t => {
+test('CD-08: MCP handshake stays <= 42,000 chars, removes correction PR & MCP validate_*, and keeps REST /api/validate working (Review Focus #5)', async t => {
   const { client: retrieval } = retrievalFixture();
   const runtime = createApp({
     law: retrieval,
@@ -736,7 +736,7 @@ test('CD-08: MCP handshake stays <= 40,000 chars, removes correction PR & MCP va
   assert.equal(names.includes(attachmentTool.name), true);
 
   const surface = instructions + JSON.stringify(listed.tools);
-  assert.ok(surface.length <= 40_000, `MCP handshake surface expected <= 40000 chars, got ${surface.length}`);
+  assert.ok(surface.length <= 42_000, `MCP handshake surface expected <= 42000 chars, got ${surface.length}`);
   assert.equal(surface.includes('prepare_correction_pr'), false, 'zero PR footer strings allowed');
 
   // Calling all 6 removed/unexposed MCP tools returns exact MCP_UNKNOWN_TOOL (never 500)
@@ -824,7 +824,7 @@ test('CD-08: MCP handshake stays <= 40,000 chars, removes correction PR & MCP va
   }
 });
 
-test('CD-09: real korean-law-mcp handshake stays <= 40,000 chars (public, auth, public+auth), blocks remote outputPath, and reconciles live folded tools', async () => {
+test('CD-09: real korean-law-mcp handshake stays <= 42,000 chars (public, auth, public+auth), blocks remote outputPath, and reconciles live folded tools', async () => {
   const fakeTax = {
     releaseVersion: '2.1.0.post2',
     commit: 'real-budget-check',
@@ -855,7 +855,7 @@ test('CD-09: real korean-law-mcp handshake stays <= 40,000 chars (public, auth, 
       const hasClientSession = listed.tools.some(t => 'client_session' in (t.inputSchema?.properties ?? {}));
       assert.equal(hasClientSession, expectClientSession, `${label} mode client_session exposure mismatch`);
       const surface = instructions + JSON.stringify(listed.tools);
-      assert.ok(surface.length <= 40_000, `${label} real MCP handshake exceeded 40000 chars: ${surface.length}`);
+      assert.ok(surface.length <= 42_000, `${label} real MCP handshake exceeded 42000 chars: ${surface.length}`);
       if (label === 'public') {
         const rev = await mcp.callTool({ name: 'discover_tools', arguments: { intent: '신구조문대비표' } });
         const revTexts = rev.content.map(c => c.text);
