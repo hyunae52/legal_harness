@@ -1,4 +1,5 @@
 {
+  "law": { "version": "4.15.58" },
   "nts": {
     "version": "2.1.0.post2",
     "commit": "99539cc6561df324914452dce93cb1af119e1e09",

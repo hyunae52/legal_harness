@@ -55,7 +55,7 @@ export class KoreanLawClient {
   constructor(private readonly options: LawMcpOptions) {}
 
   get releaseVersion(): string | undefined {
-    return this.options.releaseVersion;
+    return this.options.releaseVersion ?? this.connection?.client.getServerVersion()?.version;
   }
 
   private async retire(connection: Connection): Promise<void> {

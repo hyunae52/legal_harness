@@ -15,7 +15,7 @@
         "express": "4.22.3",
         "js-yaml": "^5.4.2",
         "kordoc": "4.25.106",
-        "korean-law-mcp": "4.15.55",
+        "korean-law-mcp": "4.15.58",
         "nodemailer": "10.2.1",
         "pdfjs-dist": "4.10.38",
         "zod": "4.6.7",
@@ -3576,9 +3576,9 @@
       }
     },
     "node_modules/korean-law-mcp": {
-      "version": "4.15.55",
-      "resolved": "https://registry.npmjs.org/korean-law-mcp/-/korean-law-mcp-4.15.55.tgz",
-      "integrity": "sha512-ClDppWBVKcokt02QVaGvl2cJAk+6kdGFNSZhVeHbMXXYbPB5boCFacykSg7GlouB3kzTDMV4xABqP8CPHAxSGw==",
+      "version": "4.15.58",
+      "resolved": "https://registry.npmjs.org/korean-law-mcp/-/korean-law-mcp-4.15.58.tgz",
+      "integrity": "sha512-fnCs/KzFg3YF+OMnWEYlMRALz3E+82gd2MnH4VznTy9NLp3hWHm6sEgAvLG3RZJ4p+W9Z1R7eRQQjz5wBin+WA==",
       "license": "MIT",
       "dependencies": {
         "@modelcontextprotocol/sdk": "^1.27.1",
