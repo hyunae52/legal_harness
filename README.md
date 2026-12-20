@@ -100,6 +100,14 @@ Windows에서는 `scripts/install-mcp.ps1 -Package C:\Downloads\k-tax-agent-back
 
 REST/GPT Actions에는 같은 계약의 POST `/api/research/start`, `/retrieve`, `/review`, `/status`, `/update`가 있습니다. 입력 스키마는 MCP 목록과 [OpenAPI](https://law.taxlab.kr/openapi.json)에 제공됩니다. 기존 `/api/analyze`와 초안 검사도 유지합니다.
 
+**기존 클라이언트 전환** — 전체 계획 교체에도 `expected_state_version`이 필수입니다. 이전 서버도 이 인수를 받으므로
+직접 관리하는 클라이언트는 서버 배포 전에 전환할 수 있습니다. GPT Actions에 이전 스키마를 저장했다면
+배포 후 [OpenAPI](https://law.taxlab.kr/openapi.json)를 다시 가져오고 `/api/research/update`의 필수 필드를 확인하세요.
+
+- `get_legal_research`에서 `view: "plan"`으로 읽은 계획을 편집하고, **같은 응답**의 `revision`과 `state_version`을 함께 보내세요.
+- `400 INVALID_INPUT`의 `fields`에 `expected_state_version`이 있으면 입력 누락과 형식을 확인하세요.
+- `409 RESEARCH_STATE_CHANGED`이면 현재 계획을 다시 읽고 의도한 변경을 재적용하세요. 이전 계획에서 버전 값만 바꿔 재전송하면 다른 작업의 변경을 덮어쓸 수 있습니다.
+
 `blocked`는 잘못된 인용·연결·모순을 수정해야 한다는 뜻입니다. `needs_info`는 사실·자료·시점·반론 공백이 남았다는 뜻이며 조건부·유보 답변을 표시하지 말라는 뜻은 아닙니다. `structurally_complete`도 **등록한 계획과 제출한 주장만** 구조가 갖춰졌다는 뜻입니다. 법률적 의미와 독립 AI 검수는 여전히 미검수입니다. quote 일치는 제공자가 반환한 텍스트와의 대조이며 원천 XML의 완전성·최신성·법적 지지를 인증하지 않습니다.
 
 `question_scope_complete`는 요청한 질문과 그 답변 의존 트랙만, `declared_scope_review_complete`는 독립 안내를 포함해 등록한 전체 범위를 봅니다. 두 값은 후보 하나의 해결 여부가 아니라 범위 전체의 완료 여부입니다. `supported` 또는 근거가 검증된 `excluded`만 닫힌 상태로 계산하며, `conditional`, `unresolved`, `pending`, `deferred`, `overflow`, 누락 평가와 승격되지 않은 후보는 `false`를 유지합니다. `scope_review`를 사용하지 않은 기존 요청도 완료로 오인되지 않도록 두 값은 `false`, 상태는 `not_configured`입니다.

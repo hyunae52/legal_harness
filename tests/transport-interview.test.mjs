@@ -242,6 +242,8 @@ test('TI-09: interview works through a real stateless MCP call and advertised Ac
   const valid = answer(state, { kind: 'unknown', reason: '합성 미상' });
   assert.equal(validate(valid), true); assert.equal(validate({ ...valid, answer: { kind: 'unknown', reason: '', value: 'forbidden' } }), false);
   const updateSchema = schema.paths['/api/research/update'].post.requestBody.content['application/json'].schema;
+  const download = (await f.request('/downloads/chatgpt-actions.json')).body;
+  assert.deepEqual(download.paths['/api/research/update'], schema.paths['/api/research/update']);
   const toolSchema = (await c.listTools()).tools.find(t => t.name === 'update_legal_research').inputSchema;
   for (const contract of [updateSchema, toolSchema]) {
     const update = new Ajv2020({ strict: false, validateFormats: false }).compile(contract);
@@ -283,7 +285,15 @@ test('SP-07: real MCP and REST promotion agree with both public exclusive-input 
   const state = (await ask(f, 'status', { research_id: s.research_id })).body;
   assert.equal(state.plan.scope_review.tracks[1].lifecycle, 'active');
   assert.equal((await ask(f, 'update', good)).body.code, 'RESEARCH_STATE_CHANGED');
-  const stalePlan = { research_id: s.research_id, expected_revision: s.revision, expected_state_version: s.state_version, plan: p };
+  const legacyPlan = { research_id: s.research_id, expected_revision: s.revision, plan: p };
+  const missing = await ask(f, 'update', legacyPlan);
+  assert.equal(missing.status, 400);
+  assert.equal(missing.body.code, 'INVALID_INPUT');
+  assert.deepEqual(missing.body.fields, ['expected_state_version']);
+  const mcpMissing = await c.callTool({ name: 'update_legal_research', arguments: legacyPlan });
+  assert.equal(mcpMissing.isError, true);
+  assert.equal(JSON.parse(mcpMissing.content[0].text).code, 'INVALID_INPUT');
+  const stalePlan = { ...legacyPlan, expected_state_version: s.state_version };
   const restStale = await ask(f, 'update', stalePlan);
   assert.equal(restStale.status, 409);
   assert.equal(restStale.body.code, 'RESEARCH_STATE_CHANGED');
