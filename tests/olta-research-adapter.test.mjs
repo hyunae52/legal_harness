@@ -48,13 +48,41 @@ test('OLTA exact reads keep preamble and body with exact offsets and preserve pa
   for (const [tool, args] of [[lookup, {}], [interpretations, { document_number: interpretation.documentNumber }]]) {
     const e = adaptResearchEvidence(tool, args, detail(document));
     assert.equal(e.document_id, interpretation.documentId);
-    assert.equal(e.document_version, 'unknown');
+    assert.equal(e.identity.date, null);
+    assert.equal(e.identity.olta.registration_date, interpretation.registrationDate);
+    assert.equal(e.document_version, 'olta:snapshot:' + e.response_hash);
+    assert.equal(e.units[0].document_version, e.document_version);
     assert.equal(e.body_scope, 'body_returned');
     assert.deepEqual(e.passages.map(p => [p.field, p.text, p.start, p.end]),
       [['document.preamble', document.preamble, 0, document.preamble.length], ['document.body', document.body, 0, document.body.length]]);
   }
   assert.equal(adaptResearchEvidence(lookup, { detail: 'compact' }, detail(document)).body_scope, 'partial');
   assert.equal(adaptResearchEvidence(lookup, {}, detail({ ...document, body: undefined })).body_scope, 'partial');
+});
+
+test('OLTA snapshots identify one complete undated response without replacing observed dates', () => {
+  const read = (changes, args = {}) => adaptResearchEvidence(lookup, args, detail({
+    ...interpretation, registrationDate: undefined, body: '확인한 본문', ...changes,
+  }));
+  const original = read({});
+  assert.equal(original.identity.date, null);
+  assert.equal(original.identity.olta.registration_date, null);
+  assert.match(original.document_version, /^olta:snapshot:[a-f0-9]{64}$/);
+  assert.equal(read({}).document_version, original.document_version);
+  assert.notEqual(read({ body: '수정된 본문' }).document_version, original.document_version);
+  for (const date of ['productionDate', 'decisionDate']) {
+    const dated = read({ [date]: '2026-04-01' });
+    assert.equal(dated.document_version, '2026-04-01');
+    assert.equal(dated.identity.date, '2026-04-01');
+  }
+  for (const incomplete of [read({ documentId: undefined }), read({ bodyUnavailable: true }),
+    read({ body: undefined, preamble: '원문 서두' }), read({}, { detail: 'compact' }),
+    read({ ...court, relationshipNum: undefined }),
+    read({ ...court, sourceUrl: courtUrl(court.documentId, '60099211') })]) {
+    assert.equal(incomplete.document_version, 'unknown');
+  }
+  const nts = adaptResearchEvidence('get_tax_document', {}, detail({ ntstDcmId: '99', answer: '국세 회신' }));
+  assert.equal(nts.document_version, 'unknown');
 });
 
 test('OLTA court source reads bind missing display numbers only to the matching native candidate', async t => {

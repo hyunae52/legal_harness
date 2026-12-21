@@ -1,5 +1,5 @@
 import { digest } from './contracts.js';
-import { observeIdentity, type SourceIdentity, contents, object } from './researchIdentity.js';
+import { documentKey, observeIdentity, type SourceIdentity, contents, object } from './researchIdentity.js';
 import { retrievalOperation } from './retrievalOutcome.js';
 
 export type BodyScope = 'body_returned' | 'discovery_only' | 'partial' | 'unknown';
@@ -177,6 +177,12 @@ export function adaptResearchEvidence(tool: string, args: RecordValue, response:
           u.body_scope = meta.body_scope === 'partial' || args.detail === 'compact' || args.include_full_text === false
             || (values.length === 1 && values[0] === 'preamble')
             || values.some(key => shortened(doc[key] as string)) ? 'partial' : 'body_returned';
+          // OLTA registration dates do not establish a ruling date. Bind an undated
+          // full text to this provider response without changing its authority or date.
+          if (local && u.document_version === 'unknown' && u.body_scope === 'body_returned'
+            && adapted.identity?.olta && adapted.identity.status !== 'conflict' && documentKey(adapted.identity)) {
+            u.document_version = 'olta:snapshot:' + adapted.response_hash;
+          }
           for (const key of values) add(u, 'document.' + key, doc[key] as string);
         }
       }

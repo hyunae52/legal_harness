@@ -82,7 +82,40 @@ test('OLTA raw HTTP reaches the reviewed parser, stdio, MCP/REST and research; d
     const e = read.evidence.find(e => e.document_id === candidate.identity.document_id);
     assert.equal(e?.identity.document_number, candidate.identity.document_number);
     assert.equal(e?.identity.kind, 'unknown');
-    assert.equal(e?.document_version, 'unknown');
-    assert.ok(e?.passages.some(p => p.field === 'document.preamble'));
+    assert.equal(e.identity.date, null);
+    assert.equal(e.document_version, 'olta:snapshot:' + e.response_hash);
+    const assess = (current, evidence, field, version = evidence.document_version) => {
+      const passage = evidence.passages.find(p => p.field === field);
+      assert.ok(passage);
+      return research.run('update_legal_research', coverageActor, { research_id: current.research_id,
+        expected_revision: current.revision, expected_state_version: current.state_version,
+        requirement_assessments: [{ requirement_id: current.requirements[0].requirement_id, status: 'required',
+          reason: '합성 요건의 근거 확인', basis: { kind: 'source', version,
+            citation: { evidence_id: evidence.evidence_id, passage_id: passage.passage_id, quote: passage.text.slice(0, 50),
+              relation: 'direct', reason: '원문 인용' } } }] });
+    };
+    // A captured snapshot does not establish the court's authority.
+    assert.equal(e.body_scope, 'body_returned');
+    assert.equal(e.identity.status, 'unknown');
+    await assert.rejects(assess(read, e, 'document.preamble'), { status: 409, code: 'REQUIREMENT_SOURCE_INCOMPLETE' });
+
+    const ruling = positive.coverage.candidates.find(c => c.identity.document_id === '60098758');
+    assert.equal(ruling?.identity.olta.kind, 'interpretation');
+    const detail = await research.run('research_legal_sources', coverageActor, { research_id: initial.research_id,
+      expected_revision: initial.revision, request_id: randomUUID(), issue_ids: ['case'], purpose: 'support',
+      candidate_id: ruling.candidate_id, tool: 'lookup_local_tax_document',
+      arguments: { document_id: ruling.identity.document_id, kind: 'interpretation' } });
+    const source = detail.evidence.find(item => item.document_id === ruling.identity.document_id);
+    assert.equal(source?.body_scope, 'body_returned');
+    assert.equal(source.identity.olta.registration_date, '2026-04-06');
+    assert.equal(source.identity.date, null);
+    assert.equal(source.document_version, 'olta:snapshot:' + source.response_hash);
+    assert.equal(source.units[0].document_version, source.document_version);
+    await assert.rejects(assess(detail, source, 'document.answer', e.document_version),
+      { status: 400, code: 'REQUIREMENT_VERSION_MISMATCH' });
+    const assessed = await assess(detail, source, 'document.answer');
+    assert.equal(assessed.requirements[0].status, 'required');
+    assert.equal(assessed.requirements[0].basis.version, source.document_version);
+    assert.equal(assessed.requirements[0].basis.evidence_id, source.evidence_id);
   } finally { research.close(); }
 });
