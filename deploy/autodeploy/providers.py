@@ -1,6 +1,34 @@
 """Stage immutable provider selections without touching the running service."""
 import hashlib, json, os, pathlib, re, secrets, shutil, signal, socket, subprocess, time, urllib.request
-from protocol import require
+from protocol import Rejected, require
+
+SMOKE_CODES = frozenset({
+    'INVALID_SMOKE_PORT', 'MCP_SMOKE_RPC_FAILED', 'SMOKE_PUBLIC_ACCESS_REQUIRED',
+    'SMOKE_REASONING_V2_ENABLED_OR_UNKNOWN', 'SMOKE_PARTIAL_CATALOG',
+    'SMOKE_PUBLIC_CATALOG_MISMATCH', 'SMOKE_MCP_HANDSHAKE_OVER_LIMIT',
+    'SMOKE_INPUT_VALIDATION_FAILED', 'SMOKE_LAW_LOOKUP_FAILED',
+    'SMOKE_TAX_BODY_UNAVAILABLE', 'SMOKE_TAX_LOOKUP_FAILED',
+})
+
+def run_smoke(binary, env=None):
+    try:
+        output = subprocess.check_output(['python3', str(binary / 'smoke.py')], env=env,
+                                         stderr=subprocess.PIPE, text=True, timeout=180)
+    except subprocess.CalledProcessError as error:
+        # Only smoke.py's documented rejection can cross the phase boundary.
+        # Preserve signals and unknown exits for the rollout uncertainty gate.
+        if error.returncode != 1 or not isinstance(error.stdout, str) or len(error.stdout) > 1024:
+            raise
+        try:
+            report = json.loads(error.stdout)
+        except ValueError:
+            report = None
+        if isinstance(report, dict) and report.get('status') == 'failed':
+            code = report.get('error_code')
+            if isinstance(code, str) and code in SMOKE_CODES:
+                raise Rejected(code) from None
+        raise
+    return json.loads(output)
 
 def version(value):
     require(isinstance(value, str) and re.fullmatch(r'\d+\.\d+\.\d+(?:\.post[1-9]\d*)?', value), 'INVALID_PROVIDER_VERSION')
@@ -111,8 +139,8 @@ def preflight(candidate, selection, current_environment, binary, log_directory):
                     break
                 except (OSError, ValueError):
                     require(time.monotonic() < until, 'PREFLIGHT_NOT_READY'); time.sleep(.3)
-            result = subprocess.run(['python3', str(binary/'smoke.py')], env={**env,'SMOKE_PORT':port}, capture_output=True, text=True, timeout=180, check=True)
-            report = json.loads(result.stdout); require(report['status'] == 'pass', 'PREFLIGHT_RETRIEVAL_FAILED')
+            report = run_smoke(binary, {**env, 'SMOKE_PORT': port})
+            require(report['status'] == 'pass', 'PREFLIGHT_RETRIEVAL_FAILED')
             return report
         finally:
             try: os.killpg(child.pid, signal.SIGTERM)
