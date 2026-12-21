@@ -1,6 +1,6 @@
 import { digest } from './contracts.js';
 import { object, short, contents, identityFromDocument, documentKey, type SourceIdentity } from './researchIdentity.js';
-import { OUTCOME_META, OUTCOME_VERSION, ordinaryNtsList, ordinaryLawList, retrievalOperation, NTS_LIST_DEFAULT_LIMIT, OLTA_LIST_DEFAULT_LIMIT } from './retrievalOutcome.js';
+import { OUTCOME_META, OUTCOME_VERSION, ordinaryNtsList, ordinaryLawList, retrievalOperation, isNtsDocumentRead, NTS_LIST_DEFAULT_LIMIT, OLTA_LIST_DEFAULT_LIMIT } from './retrievalOutcome.js';
 
 export type SearchFamily = 'court' | 'administrative' | 'adjudication' | 'statute';
 export interface SearchHit { key: string; identity: SourceIdentity; title: string; related_laws: string; source_url: string | null;
@@ -13,6 +13,7 @@ export interface SearchObservation {
   indexed_scope: string; provider_internal_calls: 'unobserved';
 }
 export function searchFamily(tool: string, args: Record<string, unknown>): SearchObservation['family'] {
+  if (isNtsDocumentRead(tool, args)) return 'unknown';
   if (tool === 'search_law') return 'statute';
   if (tool === 'search_decisions') return args.domain === 'precedent' ? 'court' : args.domain === 'tax_tribunal' ? 'adjudication' : 'unknown';
   if (tool === 'search_tax_decisions') return args.type === 'court' ? 'court' : ['review', 'tribunal'].includes(String(args.type)) ? 'adjudication' : 'unknown';

@@ -12,7 +12,7 @@ import { observeSearch, searchFamily, normalizedSearch } from './researchSearch.
 import { splitDocument, storedBytes as bytes, verifyManifest, type DocumentManifest } from './researchStorage.js';
 import { researchProgress } from './researchProgress.js';
 import { documentKey, matchesDocumentNumber, matchesOltaLookup, object, short } from './researchIdentity.js';
-import { retrievalOperation } from './retrievalOutcome.js';
+import { isNtsDocumentRead, retrievalOperation } from './retrievalOutcome.js';
 import { ResearchCapacityError, type CapacityReason } from './researchRecovery.js';
 import { profileRequirements, effectiveRequirements, assessRequirements, requirementMissing, type Requirement, type RequirementHistory } from './researchRequirements.js';
 import { emptyReasoningState, contentHash, recordArtifact, reasoningStatus, acceptedReceipt, admitReceipt, acceptModelReview,
@@ -191,10 +191,14 @@ export class ResearchService {
       if (matching.length > 1) throw new ServiceError(409, 'CANDIDATE_DOCUMENT_AMBIGUOUS');
       return matching[0];
     };
+    // A displayed number can occur in several registries and even on multiple NTS records.
+    const ntsId = short(input.arguments.ntst_dcm_id);
+    const ntsNumber = short(input.arguments.document_number ?? input.arguments.case_number);
+    const ntsCandidates = !input.candidate_id && isNtsDocumentRead(input.tool, input.arguments)
+      ? old.ledger.candidates.filter(({ identity }) => identity.namespace === 'nts' && identity.family === 'tax_document'
+        && (ntsId ? identity.document_id === ntsId : ntsNumber && identity.document_number === ntsNumber)) : [];
     const expectedCandidate = input.candidate_id ? old.ledger.candidates.find(c => c.candidate_id === input.candidate_id)
-      : localLookup ? localCandidate(localNumber)
-      : old.ledger.candidates.find(c => c.identity.namespace !== 'olta' && (c.identity.document_id === input.arguments.ntst_dcm_id
-        || (c.identity.document_number && c.identity.document_number === input.arguments.document_number)));
+      : localLookup ? localCandidate(localNumber) : ntsCandidates.length === 1 ? ntsCandidates[0] : undefined;
     if (input.candidate_id && !expectedCandidate) throw new ServiceError(400, 'CANDIDATE_NOT_FOUND');
     const search = searchFamily(input.tool, input.arguments) !== 'unknown' ? normalizedSearch(input.tool, input.arguments) : undefined;
     const requiredSearch = search ? this.coverage(old).obligations.find(o => input.issue_ids.includes(o.issue_id)
@@ -258,6 +262,9 @@ export class ResearchService {
             if (resolved && resolved.key !== documentKey(identity)) throw new ServiceError(409, 'CANDIDATE_DOCUMENT_MISMATCH');
           }
         }
+        if (ntsCandidates.length > 1 && !ntsCandidates.some(c => adapted.identity
+          && documentKey(adapted.identity) === c.key && matchesDocumentNumber(c.identity, adapted.identity)))
+          throw new ServiceError(409, 'CANDIDATE_DOCUMENT_MISMATCH');
         if (expectedCandidate && !expectedCandidate.statute) {
           const identity = adapted.identity;
           if (!identity || documentKey(identity) !== expectedCandidate.key || !matchesDocumentNumber(expectedCandidate.identity, identity))

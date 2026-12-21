@@ -1,6 +1,6 @@
 import { digest } from './contracts.js';
 import { documentKey, observeIdentity, type SourceIdentity, contents, object } from './researchIdentity.js';
-import { retrievalOperation } from './retrievalOutcome.js';
+import { isNtsDocumentRead, retrievalOperation } from './retrievalOutcome.js';
 
 export type BodyScope = 'body_returned' | 'discovery_only' | 'partial' | 'unknown';
 export interface Passage {
@@ -164,7 +164,7 @@ export function adaptResearchEvidence(tool: string, args: RecordValue, response:
         }
         if (doc.fullText.slice(previousEnd).trim() || !adapted.passages.length) invalid();
       }
-    } else if (bodyTools.has(tool) || (tool.includes('local_tax') && retrievalOperation(tool, args) === 'exact_lookup')
+    } else if (isNtsDocumentRead(tool, args) || (tool.includes('local_tax') && retrievalOperation(tool, args) === 'exact_lookup')
       || (tool === 'get_decision_text' && args.domain === 'nts' && Object.keys(doc).length)) {
       const local = adapted.identity?.namespace === 'olta';
       const u = unit('document', null, label(local ? adapted.identity?.document_id : doc.ntstDcmId ?? doc.documentNumber),

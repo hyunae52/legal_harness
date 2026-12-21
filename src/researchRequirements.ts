@@ -24,14 +24,33 @@ function registeredProfile(issue: Plan['issues'][number], kind: 'fact' | 'date',
   return items.includes(id) ? `temporary_two_homes/v1/${kind}/${id}` : undefined;
 }
 
+// Profile application precedes normal target matching. A withdrawn date no longer
+// appears in required_date_roles, so match the issue before deciding its origin.
+function alignDisposalIssues(input: Plan, previous: Requirement[]) {
+  const current = new Map(previous.filter(r => r.scope_status === 'current').map(r => [r.issue_id, normal(r.issue_question)]));
+  const retained = new Set(input.issues.map(issue => issue.id));
+  const incoming = input.issues.filter(issue => !current.has(issue.id));
+  if (!incoming.length) return previous;
+  const outgoing = [...current].filter(([id]) => !retained.has(id));
+  return previous.map(r => {
+    if (retained.has(r.issue_id) || r.scope_status === 'unmapped' || !r.profile_addition
+      || r.basis?.kind !== 'profile' || r.target.kind !== 'date' || r.target.id !== otherHomesDisposalDate) return r;
+    const question = current.get(r.issue_id);
+    const matches = incoming.filter(issue => normal(issue.question) === question);
+    if (matches.length !== 1 || outgoing.filter(([, text]) => text === question).length !== 1) return r;
+    return { ...r, issue_id: matches[0].id, issue_question: matches[0].question };
+  });
+}
+
 export function profileRequirements(input: Plan, revision: number, previous: Requirement[] = []) {
+  const aligned = alignDisposalIssues(input, previous);
   // A registered profile key identifies the rule, not who supplied the role.
   // Remember additions across plan round trips only while the placeholder is untouched.
   const additions = new Map<string, ProfileAddition>();
   if (hasNoRecordedDisposalDate(input)) {
     const hasDate = input.event_dates.some(d => d.role === otherHomesDisposalDate);
     for (const issue of input.issues) {
-      const old = previous.find(r => r.issue_id === issue.id && r.scope_status === 'current'
+      const old = aligned.find(r => r.issue_id === issue.id && r.scope_status === 'current'
         && r.target.kind === 'date' && r.target.id === otherHomesDisposalDate);
       if (old) {
         if (old.profile_addition && old.basis?.kind === 'profile') additions.set(issue.id, old.profile_addition);
@@ -41,7 +60,7 @@ export function profileRequirements(input: Plan, revision: number, previous: Req
     }
   }
   const plan = applyResearchProfiles(input, additions);
-  return { plan, requirements: makeRequirements(plan, revision, previous, additions) };
+  return { plan, requirements: makeRequirements(plan, revision, aligned, additions) };
 }
 
 function withdrawnByProfile(r: Requirement, plan: Plan) {
