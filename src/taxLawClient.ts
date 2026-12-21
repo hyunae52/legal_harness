@@ -216,7 +216,7 @@ export class LegalRetrievalClient {
   get retrievalOutcomeMode() { return { enabled: this.outcomes.enabled === true, contract: OUTCOME_VERSION,
     nts_supported: !!this.taxlaw && supportsNtsProof({ version: this.taxlaw.releaseVersion, commit: this.taxlaw.commit }) }; }
   get documentParserRelease() { return this.attachments ? { name: parserPin.package, version: parserPin.version, commit: parserPin.commit } : null; }
-  async listTools() {
+  private async listLawTools() {
     const base = await this.law.listTools();
     const visibleLaw: Tool[] = [];
     this.foldedLawDefs.clear();
@@ -227,14 +227,25 @@ export class LegalRetrievalClient {
       }
       visibleLaw.push(PUBLISHED_DESCRIPTIONS[tool.name] ? { ...tool, description: PUBLISHED_DESCRIPTIONS[tool.name] } : tool);
     }
-    const visibleTax = this.taxlaw ? taxLawTools
+    return { ...base, tools: visibleLaw };
+  }
+
+  async listTools() {
+    const visibleTax: Tool[] = this.taxlaw ? taxLawTools
       .filter(t => !FOLDED_TAXLAW_TOOLS.has(t.name))
       .map(t => ({
         ...t,
         description: PUBLISHED_DESCRIPTIONS[t.name] ?? t.description,
         inputSchema: compactFastMcpSchema(t.inputSchema),
       })) : [];
-    return { ...base, tools: [...visibleLaw, ...visibleTax, ...(this.attachments ? [attachmentTool] : [])] };
+    if (this.attachments) visibleTax.push(attachmentTool);
+    try {
+      const base = await this.listLawTools();
+      return { ...base, tools: [...base.tools, ...visibleTax] };
+    } catch (error) {
+      if (!(error instanceof LawMcpError) || !['MCP_UNAVAILABLE', 'MCP_TIMEOUT', 'MCP_CONNECTION_ERROR'].includes(error.code)) throw error;
+      return { tools: visibleTax, _meta: { 'legal-harness/catalog': { status: 'partial', unavailable: ['law'], code: error.code } } };
+    }
   }
   async callTool(name: string, args: Record<string, unknown>): Promise<Awaited<ReturnType<ManagedClient['callTool']>>> {
     // Defense-in-depth (C3): never allow STDIO child-process local HWPX file writes from remote requests.
@@ -278,7 +289,7 @@ export class LegalRetrievalClient {
       }
       let catalogFailure: { error: unknown } | undefined;
       if (!this.foldedLawDefs.size) {
-        try { await this.listTools(); } catch (error) { catalogFailure = { error }; }
+        try { await this.listLawTools(); } catch (error) { catalogFailure = { error }; }
       }
       const foldedCandidates: Tool[] = [
         ...this.foldedLawDefs.values(),

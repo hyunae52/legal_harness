@@ -1045,16 +1045,19 @@ Expected: Candidate prints `instructions_chars <= 600`, `tool_count == 23`, `tot
 
 - [ ] **Step 2: Run all 8 scenarios from `docs/evidence/authority-pilot-protocol-20261001.json` on Baseline (`origin/main`, v2 ON) and Candidate (`feat/phase1-context-diet`, v1 compact + dynamic guides)**
 
-Run in PowerShell (saving raw artifacts to scratch, never committing them to git):
+Run both arms with this same evaluator and protocol. Prepare the baseline and candidate checkouts with their own installed dependencies and builds. The runner verifies the actual v2 setting through loopback health before starting the model and records requested and observed settings in each trial. Store raw artifacts in scratch.
 ```powershell
-$taxlaw = 'C:\repos\simdorei\legal_harness\.runtime\taxlaw\active.json'
-$outRoot = 'C:\Users\ihavg\.gemini\antigravity-cli\brain\038103da-a845-4eca-80c0-1334256eabac\scratch\phase1-ab-trials'
+$baseline = 'C:\repos\legal-harness-baseline'
+$candidate = 'C:\repos\legal-harness-candidate'
+$taxlaw = 'C:\repos\legal-harness-candidate\.runtime\taxlaw\active.json'
+$outRoot = 'C:\scratch\phase1-ab-trials'
 $scenarios = @('statute_only','raw_lookup_only','remaining_two_homes','ordinary_two_homes','amended_rule','administrative_only','provider_failure','subsequent_change')
 foreach ($s in $scenarios) {
-  python scripts/run-authority-model-pilot.py --scenario $s --repetition 1 --taxlaw-release $taxlaw --output "$outRoot\candidate\$s-r1"
+  python scripts/run-authority-model-pilot.py --target $baseline --reasoning-v2 true --scenario $s --repetition 1 --taxlaw-release $taxlaw --output "$outRoot\baseline\$s-r1"
+  python scripts/run-authority-model-pilot.py --target $candidate --reasoning-v2 false --scenario $s --repetition 1 --taxlaw-release $taxlaw --output "$outRoot\candidate\$s-r1"
 }
 ```
-Run the matching Baseline loop from a detached `origin/main` (`2a26265`) checkout with `REASONING_REVIEW_V2_ENABLED=true` into `"$outRoot\baseline\$s-r1"`. For any scenario showing divergence between Baseline and Candidate, run repetitions 2 and 3 to separate noise from real regressions.
+Use the same provider versions and settings for both arms. If the two builds pin different tax provider releases, prepare matching provider manifests and record their versions when interpreting the comparison. For any scenario showing divergence between Baseline and Candidate, run repetitions 2 and 3 to separate noise from real regressions.
 
 - [ ] **Step 3: Analyze results & write `docs/evidence/phase1-diet-ab-report-20261218.md`**
 
