@@ -1,8 +1,8 @@
 import type { IssueAnalysisInput } from './researchContracts.js';
-import type { ResearchAttempt, ResearchEvidence } from './researchEvidence.js';
+import type { ResearchEvidence } from './researchEvidence.js';
 import type { CheckTargetInput } from './reasoningContracts.js';
 
-export function inspectConflicts(a: IssueAnalysisInput, evidence: ResearchEvidence[], attempts: ResearchAttempt[],
+export function inspectConflicts(a: IssueAnalysisInput, evidence: ResearchEvidence[], counterAttemptIds: ReadonlySet<string>,
   block: (code: string, detail: string, target?: CheckTargetInput) => void, gap: (code: string, detail: string, target?: CheckTargetInput) => void) {
   const conflicts = a.authority_conflicts ?? [];
   if (new Set(conflicts.map(c => c.id)).size !== conflicts.length) block('DUPLICATE_CONFLICT', a.issue_id);
@@ -20,10 +20,6 @@ export function inspectConflicts(a: IssueAnalysisInput, evidence: ResearchEviden
     if (!a.counter_evidence.some(c => c.evidence_id === opposition.evidence_id)) block('OPPOSITION_NOT_ADDRESSED', opposition.evidence_id);
   } else {
     if (a.counter_evidence.some(c => c.disposition !== 'irrelevant') || conflicts.length) block('OPPOSITION_DECLARATION_CONTRADICTION', a.issue_id);
-    for (const id of opposition.search_attempt_ids) {
-      const attempt = attempts.find(t => t.attempt_id === id && t.issue_ids.includes(a.issue_id));
-      if (!attempt || !attempt.search || !['empty', 'completed'].includes(attempt.status)
-        || attempt.obligation_purpose !== 'counter') block('OPPOSITION_SEARCH_INVALID', id);
-    }
+    for (const id of opposition.search_attempt_ids) if (!counterAttemptIds.has(id)) block('OPPOSITION_SEARCH_INVALID', id);
   }
 }

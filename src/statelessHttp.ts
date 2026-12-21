@@ -4,14 +4,22 @@ import type { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { ServiceError } from './contracts.js';
 
 export type RequestGuard = <T>(operation: () => Promise<T>) => Promise<T>;
+export type ObserveDelivery = (finish: (failure?: string) => void) => void;
 interface LifetimeOptions { responseMs: number; responseBytes: number; release: () => void }
 type Connection = Pick<Server, 'connect' | 'close'>;
 
 /** Transport lifetime and real application work are deliberately separate. */
 export async function serveStateless(req: Request, res: Response,
-  makeServer: (guard: RequestGuard) => Connection, options: LifetimeOptions,
+  makeServer: (guard: RequestGuard, observe: ObserveDelivery) => Connection, options: LifetimeOptions,
   transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true })) {
   let closed = false, server: Connection | undefined, closing: Promise<void> | undefined;
+  // One request per stateless transport. Classify the final SDK envelope before
+  // completing the usage record, even when the handler outlives the response.
+  let delivery: ((failure?: string) => void) | undefined, failure: string | undefined;
+  const observe: ObserveDelivery = finish => {
+    if (closed) finish('REQUEST_CLOSED');
+    else delivery = finish;
+  };
   let settled!: () => void;
   const responseEnded = new Promise<void>(resolve => { settled = resolve; });
   const guard: RequestGuard = async operation => {
@@ -21,6 +29,7 @@ export async function serveStateless(req: Request, res: Response,
   const cleanup = () => {
     if (closing) return closing;
     closed = true;
+    delivery?.(failure ?? (res.writableFinished ? undefined : 'REQUEST_CLOSED'));
     clearTimeout(timer);
     res.off('finish', end); res.off('close', end);
     options.release(); settled();
@@ -36,15 +45,18 @@ export async function serveStateless(req: Request, res: Response,
   transport.send = async (message, sendOptions) => {
     if (closed) return;
     if (Buffer.byteLength(JSON.stringify(message)) > options.responseBytes) {
-      if ('id' in message) return send({ jsonrpc: '2.0', id: message.id,
-        error: { code: -32000, message: 'RESPONSE_TOO_LARGE' } }, sendOptions);
+      if ('id' in message) {
+        failure = 'RESPONSE_TOO_LARGE';
+        return send({ jsonrpc: '2.0', id: message.id, error: { code: -32000, message: failure } }, sendOptions);
+      }
       throw new ServiceError(502, 'RESPONSE_TOO_LARGE');
     }
+    if ('error' in message) failure = 'INTERNAL_ERROR';
     return send(message, sendOptions);
   };
   try {
     if (res.destroyed || res.writableEnded) return;
-    server = makeServer(guard);
+    server = makeServer(guard, observe);
     await Promise.race([server.connect(transport), responseEnded]);
     if (closed) return;
     await Promise.race([transport.handleRequest(req, res, req.body), responseEnded]);

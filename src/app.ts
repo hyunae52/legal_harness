@@ -20,14 +20,14 @@ import { actionsSchema, antigravityConfig, desktopConfig, geminiConfig, gptInstr
 import { ResearchService, researchPolicyVersion, type ResearchOptions } from './research.js';
 import { publishedResearchTools, researchRoutes, researchSchemas, type ResearchTool } from './researchContracts.js';
 import { ResourceBudgets, positiveLimit, type ResourceOptions } from './resourceBudgets.js';
-import { serveStateless, type RequestGuard } from './statelessHttp.js';
+import { serveStateless, type ObserveDelivery, type RequestGuard } from './statelessHttp.js';
 import { PublicAccess, actorBudgetKey, assertNoPublicSession } from './publicAccess.js';
 import { inputDiagnostics, ToolInputError } from './inputDiagnostics.js';
 import { reasoningPolicy } from './reasoningContracts.js';
 import { globalInstructions } from './stageGuides.js';
 import { FOLDED_LAW_TOOLS, FOLDED_TAXLAW_TOOLS } from './taxLawClient.js';
 import { meterSourceClient, type UsageRecorder } from './usage.js';
-import { WorkAdmission, type WorkOperation, type WorkQueueOptions, type WorkRetention } from './workAdmission.js';
+import { WorkAdmission, type WorkMode, type WorkOperation, type WorkQueueOptions, type WorkRetention } from './workAdmission.js';
 
 interface Options {
   law: Pick<KoreanLawClient, 'callTool' | 'close' | 'releaseVersion'> & {
@@ -88,7 +88,7 @@ export function createApp(options: Options) {
     };
   };
   const version = law.releaseVersion ?? 'unidentified';
-  const work = <T>(operation: WorkOperation<T>, mayWait = false, signal?: AbortSignal) => admission.run(operation, mayWait, signal);
+  const work = <T>(operation: WorkOperation<T>, mode: WorkMode = false, signal?: AbortSignal) => admission.run(operation, mode, signal);
   const errorBody = (error: unknown) => {
     if (error instanceof ServiceError && error.code === 'AT_CAPACITY') return { status: 429,
       body: { code: error.code, retryable: true, retry_after_ms: 5000 } };
@@ -138,10 +138,13 @@ export function createApp(options: Options) {
     });
   };
   const validate = (input: unknown) => gates.validate(DraftSchema.parse(input), version);
-  const retrieve = async (actor: Actor, name: string, args: Record<string, unknown>, dates: Record<string, string> = {}) => {
+  const retrieve = async (actor: Actor, name: string, args: Record<string, unknown>, dates: Record<string, string> = {}, responseDeadline?: number) => {
     assertNoPublicSession(args);
     budgets.consume(actor, 'lookup');
-    const result = await law.callTool(name, args);
+    // Pass durations to both the retrieval adapter and standalone source clients.
+    const timeoutMs = name === 'discover_tools' && responseDeadline !== undefined
+      ? Math.floor(responseDeadline - performance.now()) : undefined;
+    const result = await law.callTool(name, args, timeoutMs);
     const evidence = { ...retrievalEnvelope(name, args, result.result, result.server?.version ?? version, dates),
       upstream_name: result.server?.name ?? 'unidentified' };
     const reference = rawStatuteNavigation(name, args, result.result);
@@ -179,7 +182,7 @@ export function createApp(options: Options) {
   app.get('/', (_req, res) => res.set(landingHeaders).type('html').send(landingHtml));
   for (const [name, route] of Object.entries(researchRoutes)) {
     app.post('/api/research/' + route, protectedRoute(async (req, res, actor) =>
-      res.json(await work(retain => runResearch(name as ResearchTool, actor, req.body, retain)))));
+      res.json(await work(retain => runResearch(name as ResearchTool, actor, req.body, retain), name === 'get_legal_research' ? 'status' : false))));
   }
   const publicHeaders = { 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'no-cache' };
   app.get('/setup.md', (_req, res) => res.set(publicHeaders).type('text/plain').send(setupMarkdown));
@@ -248,9 +251,9 @@ export function createApp(options: Options) {
     'prepare_correction_pr', 'create_correction_pr', 'get_correction_pr', 'find_legal_corrections',
   ]);
   options.usage?.registerTools([...customNames, ...FOLDED_LAW_TOOLS, ...FOLDED_TAXLAW_TOOLS]);
-  function mcpServer(actor: Actor, guard: RequestGuard = operation => operation()) {
-    const mcpWork = <T>(operation: WorkOperation<T>, mayWait = false, signal?: AbortSignal) =>
-      guard(() => work(retain => guard(() => operation(retain)), mayWait, signal));
+  function mcpServer(actor: Actor, guard: RequestGuard = operation => operation(), observe?: ObserveDelivery, responseDeadline?: number) {
+    const mcpWork = <T>(operation: WorkOperation<T>, mode: WorkMode = false, signal?: AbortSignal) =>
+      guard(() => work(retain => guard(() => operation(retain)), mode, signal));
     const server = new Server({ name: 'taxlab-legal-harness', version: '2.5.0' }, { capabilities: { tools: {} },
       instructions: globalInstructions });
     const visible: Tool[] = [...researchToolsFor(actor), checkLegalSourcesTool, ...(actor.kind === 'anonymous' ? [] : [submitFailureTool])];
@@ -259,7 +262,20 @@ export function createApp(options: Options) {
       return { tools: [...catalog.tools.filter(t => !customNames.has(t.name)), ...visible],
         ...(catalog._meta ? { _meta: catalog._meta } : {}) };
     }));
-    const measured = <T>(name: string, operation: () => Promise<T>) => options.usage ? options.usage.measure('mcp', name, operation) : operation();
+    const measured = async <T>(name: string, operation: () => Promise<T>) => {
+      if (!options.usage) return operation();
+      if (!observe) return options.usage.measure('mcp', name, operation);
+      const finish = options.usage.start('mcp', name);
+      try {
+        const result = await operation();
+        const code = (result as { isError?: boolean })?.isError ? usageFailureCode(result) : undefined;
+        observe(failure => finish(!failure && !code, failure ?? code));
+        return result;
+      } catch (error) {
+        finish(false, usageFailureCode(error, true));
+        throw error;
+      }
+    };
     server.setRequestHandler(CallToolRequestSchema, (request, extra) => measured(request.params.name, async () => {
       try {
         return await mcpWork(async retain => {
@@ -281,13 +297,13 @@ export function createApp(options: Options) {
             const data = await submit(actor, args);
             return { content: [{ type: 'text' as const, text: JSON.stringify(data) }], structuredContent: data };
           }
-          const data = await retrieve(actor, name, args);
+          const data = await retrieve(actor, name, args, {}, responseDeadline);
           const readingGuide = sourceReadingGuide(name, data.result, '', (data.retrieval_reference ? 1 : 0) + 1);
           return { ...data.result, content: [...(data.retrieval_reference ? [{ type: 'text' as const, text: JSON.stringify({ retrieval_reference: data.retrieval_reference }) }] : []),
             ...(readingGuide ? [{ type: 'text' as const, text: JSON.stringify({ source_reading_guide: readingGuide }) }] : []),
             ...data.result.content],
             _meta: { ...data.result._meta, 'legal-harness/evidence': data.evidence } };
-        }, ['get_law_text', 'search_decisions'].includes(request.params.name), extra.signal);
+        }, request.params.name === 'get_legal_research' ? 'status' : ['get_law_text', 'search_decisions'].includes(request.params.name), extra.signal);
       } catch (error) {
         if(error instanceof LawMcpError && error.code==='MCP_TOOL_ERROR' && error.result)return withUsageFailureCode({...safeToolDiagnostic(error.result,env),_meta:{'legal-harness/error':error.code,...retrievalOutcomeMetadata(error.result)}}, error);
         return { isError: true, content: [{ type: 'text', text: JSON.stringify(errorBody(error).body) }] };
@@ -306,7 +322,8 @@ export function createApp(options: Options) {
   app.post('/mcp', protectedRoute(async (req, res, actor) => {
     if (Array.isArray(req.body)) throw new ServiceError(400, 'BATCH_NOT_SUPPORTED');
     const release = admitTransport(actor);
-    await serveStateless(req, res, guard => mcpServer(actor, guard), { ...budgets.limits, release });
+    const deadline = performance.now() + budgets.limits.responseMs;
+    await serveStateless(req, res, (guard, observe) => mcpServer(actor, guard, observe, deadline), { ...budgets.limits, release });
   }));
   app.all('/mcp', protectedRoute(async (_req, res) => res.set('Allow', 'POST').status(405).json({ code: 'METHOD_NOT_ALLOWED' })));
   app.post('/messages', protectedRoute(async (req, res, actor) => {

@@ -130,7 +130,11 @@ export function inspectResearch(input: ReviewInput, plan: Plan, evidence: Resear
     if (input.reasoning_contract_version === 2) {
       for (const citation of reasoningCitations(analysis, input.answer_blocks)) checkCitation(citation, 'reasoning_v2');
       inspectApplication(analysis, plan, evidence, requirements, block, gap);
-      inspectConflicts(analysis, evidence, attempts, block, gap);
+      // Coverage includes only accepted pages for this issue and revision.
+      // A draft can reference those pages while COUNTER_RESEARCH_REQUIRED
+      // still blocks completion until all outstanding searches are finished.
+      const counterAttemptIds = new Set(counterSearch.flatMap(o => o.attempt_ids));
+      inspectConflicts(analysis, evidence, counterAttemptIds, block, gap);
     }
     inspectLegalApplicability(analysis, { ...effectiveIssue, required_date_roles: [...new Set([...effectiveIssue.required_date_roles, ...newDateRoles(analysis)])] },
       plan, evidence, checkCitation, block, gap, coverage, (input.answer_blocks ?? []).filter(b => b.issue_id === issue.id).flatMap(b => b.citations));

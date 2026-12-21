@@ -63,6 +63,9 @@ for (const transport of ['REST', 'MCP']) {
     assert.equal(during.active_dispatches, 0);
     assert.equal(during.active_requests, 1, 'the installed deployment worker uses this counter');
     assert.equal((await request('status', 'get_legal_research', { research_id: initial.research_id })).pending, true);
+    const blocked = await fetch(base + '/api/tools');
+    assert.equal(blocked.status, 429, 'the pending provider still holds the only work slot');
+    assert.equal((await blocked.json()).code, 'AT_CAPACITY');
 
     await assert.rejects(runtime.drain(30), { code: 'DRAIN_TIMEOUT' });
     assert.equal((await fetch(base + '/api/tools')).status, 503);

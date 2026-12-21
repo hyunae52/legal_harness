@@ -176,20 +176,20 @@ export function configuredUsage(env: NodeJS.ProcessEnv) {
   }
 }
 
-type SourceClient = { listTools(): Promise<{ tools: { name: string }[] }>; callTool(name: string, args: Record<string, unknown>): Promise<unknown> };
+type SourceClient = { listTools(): Promise<{ tools: { name: string }[] }>; callTool(name: string, args: Record<string, unknown>, timeoutMs?: number): Promise<unknown> };
 /** Preserve class getters/receivers. Only trusted provider catalogs can create tool labels. */
 export function meterSourceClient<T extends SourceClient>(source: T, usage?: UsageRecorder): T {
   if (!usage) return source;
   const catalog = async () => { const result = await source.listTools(); usage.registerTools(result.tools.map(t => t.name)); return result; };
   return new Proxy(source, { get(target, key) {
     if (key === 'listTools') return catalog;
-    if (key === 'callTool') return (name: string, args: Record<string, unknown>) => {
+    if (key === 'callTool') return (name: string, args: Record<string, unknown>, timeoutMs?: number) => {
       const label = name === 'execute_tool' && typeof args?.tool_name === 'string' && args.tool_name.trim()
         ? args.tool_name.trim() : name;
       return usage.measure('source', label, async () => {
         // Do not add discovery I/O or make tax retrieval depend on law-provider availability.
         // A returned result comes from an adapter that validates its own tool catalog.
-        const result = await source.callTool(name, args);
+        const result = await source.callTool(name, args, timeoutMs);
         if (!failed(result)) usage.registerTools([label]);
         return result;
       });
