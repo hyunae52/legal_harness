@@ -31,6 +31,20 @@ def handler(request):
         html = ZERO
     return httpx.Response(200, text=html)
 
+def court_detail(request):
+    if (request.url.params.get("num"), request.url.params.get("relationshipNum")) != ("20002922", "60099210"):
+        return httpx.Response(404)
+    with gzip.open(source / "tests/fixtures/olta_detail_court.html.gz", "rt", encoding="utf-8") as stream:
+        return httpx.Response(200, text=stream.read())
+
+def interpretation_detail(request):
+    if request.url.params.get("num") != "60098758":
+        return httpx.Response(404)
+    with gzip.open(source / "tests/fixtures/olta_detail_interpretation.html.gz", "rt", encoding="utf-8") as stream:
+        return httpx.Response(200, text=stream.read())
+
 with respx.mock(assert_all_called=False) as mock:
     mock.post(re.compile(re.escape(OLTA_ORIGIN) + r"/explainInfo/.*")).mock(side_effect=handler)
+    mock.get(re.compile(re.escape(OLTA_ORIGIN) + r"/explainInfo/detailView/decisionDtlView\.do")).mock(side_effect=court_detail)
+    mock.get(re.compile(re.escape(OLTA_ORIGIN) + r"/explainInfo/authoInterpretationDetail\.do")).mock(side_effect=interpretation_detail)
     mcp.run(transport="stdio", show_banner=False)

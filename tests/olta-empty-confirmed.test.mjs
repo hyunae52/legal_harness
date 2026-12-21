@@ -23,9 +23,8 @@ test('OLTA: only the reviewed first-page marker normalizes a local list', () => 
     assert.equal(result.result.structuredContent.total, 0); assert.equal(result.result.structuredContent.limit, 10);
     assert.deepEqual(result.result.structuredContent.items, []);
     const obs = observeSearch(name, input, { result: result.result });
-    if (name === tools[0]) {
-      assert.equal(obs.status, 'complete'); assert.equal(obs.total, 0); assert.equal(obs.page_size, 10);
-    } else assert.equal(obs.status, 'partial'); // No new research family is introduced.
+    assert.equal(obs.status, 'complete'); assert.equal(obs.total, 0); assert.equal(obs.page_size, 10);
+    assert.equal(obs.family, name === tools[0] ? 'administrative' : 'mixed');
     for (const args of [{ ...input, page: 2 }, { ...input, page: '1' }, { ...input, limit: 0 },
       { ...input, limit: 51 }, { ...input, type: 'local_gov' }, { ...input, ignored: true },
       { ...input, document_number: 'fixture-1' }, { ...input, case_number: 'fixture-1' }, { ...input, emptyConfirmed: true }])
@@ -47,7 +46,7 @@ test('OLTA: only the reviewed first-page marker normalizes a local list', () => 
     const noMarker = empty(); delete noMarker.structuredContent.error.detail.emptyConfirmed;
     const missed = classify(input, noMarker);
     assert.equal(missed.recovered, false);
-    if (name === tools[0]) assert.equal(observeSearch(name, input, { result: missed.result }).error_code, 'SEARCH_EMPTY_UNPROVED');
+    assert.equal(observeSearch(name, input, { result: missed.result }).error_code, 'SEARCH_EMPTY_UNPROVED');
     const positive = { isError: false, content: [], structuredContent: { total: 1, page: 1, limit: 10, items: [{ id: 'fixture' }] } };
     assert.strictEqual(classify(input, positive).result.structuredContent, positive.structuredContent);
     assert.equal(classify(input, positive).result._meta[OUTCOME_META].status, 'unclassified');

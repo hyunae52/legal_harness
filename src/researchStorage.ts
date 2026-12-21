@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { digest, ServiceError } from './contracts.js';
 import type { ResearchEvidence, Passage } from './researchEvidence.js';
+import { documentKey } from './researchIdentity.js';
 export const storedBytes = (v: unknown) => Buffer.byteLength(JSON.stringify(v));
 export interface DocumentManifest {
   manifest_id: string; path: 'single_response'; response_hash: string; document_key: string;
@@ -37,7 +38,8 @@ export function splitDocument(receipt: ResearchEvidence, byteLimit: number): { e
   }
   if (chunk.passages.length || !evidence.length) push();
   const manifest: DocumentManifest = { manifest_id: manifestId, path: 'single_response', response_hash: receipt.response_hash,
-    document_key: `${receipt.identity?.namespace ?? 'unknown'}:${receipt.identity?.family ?? 'unknown'}:${receipt.document_id}`,
+    document_key: receipt.identity?.olta ? documentKey(receipt.identity) ?? 'olta:local_tax:unknown'
+      : `${receipt.identity?.namespace ?? 'unknown'}:${receipt.identity?.family ?? 'unknown'}:${receipt.document_id}`,
     snapshot_id: receipt.evidence_id, snapshot_basis: 'captured_response', complete: receipt.body_scope === 'body_returned'
       && receipt.units.every(u => u.source_access === 'available' && u.body_scope === 'body_returned'), evidence_ids: evidence.map(e => e.evidence_id), ranges };
   if (!verifyManifest(manifest, evidence)) throw new ServiceError(500, 'RESEARCH_MANIFEST_INVALID');

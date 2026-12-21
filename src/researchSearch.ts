@@ -1,22 +1,29 @@
 import { digest } from './contracts.js';
 import { object, short, contents, identityFromDocument, documentKey, type SourceIdentity } from './researchIdentity.js';
-import { OUTCOME_META, OUTCOME_VERSION, ordinaryNtsList, ordinaryLawList, NTS_LIST_DEFAULT_LIMIT, OLTA_LIST_DEFAULT_LIMIT } from './retrievalOutcome.js';
+import { OUTCOME_META, OUTCOME_VERSION, ordinaryNtsList, ordinaryLawList, retrievalOperation, NTS_LIST_DEFAULT_LIMIT, OLTA_LIST_DEFAULT_LIMIT } from './retrievalOutcome.js';
 
 export type SearchFamily = 'court' | 'administrative' | 'adjudication' | 'statute';
 export interface SearchHit { key: string; identity: SourceIdentity; title: string; related_laws: string; source_url: string | null;
   statute?: { law_id: string; mst: string; name: string; effective_date: string | null } }
 export interface SearchObservation {
-  family: SearchFamily | 'unknown'; namespace: string; query: string; filters: Record<string, unknown>;
+  family: SearchFamily | 'mixed' | 'unknown'; namespace: string; query: string; filters: Record<string, unknown>;
   signature: string; status: 'complete' | 'partial' | 'failed'; error_code?: string;
   page: number; page_size: number; total: number | null; has_more: boolean | null; hits: SearchHit[];
   retry_after_ms?: number;
   indexed_scope: string; provider_internal_calls: 'unobserved';
 }
-export function searchFamily(tool: string, args: Record<string, unknown>): SearchFamily | 'unknown' {
+export function searchFamily(tool: string, args: Record<string, unknown>): SearchObservation['family'] {
   if (tool === 'search_law') return 'statute';
   if (tool === 'search_decisions') return args.domain === 'precedent' ? 'court' : args.domain === 'tax_tribunal' ? 'adjudication' : 'unknown';
   if (tool === 'search_tax_decisions') return args.type === 'court' ? 'court' : ['review', 'tribunal'].includes(String(args.type)) ? 'adjudication' : 'unknown';
-  if (tool === 'search_tax_interpretations' || tool === 'search_local_tax_interpretations') return 'administrative';
+  if (tool === 'search_tax_interpretations') return 'administrative';
+  if (tool.startsWith('search_local_tax_') && retrievalOperation(tool, args) === 'list_search') {
+    if (tool === 'search_local_tax_interpretations') return 'administrative';
+    const type = args.type ?? 'all';
+    if (type === 'court' || type === 'constitutional') return 'court';
+    if (type === 'tribunal' || type === 'audit') return 'adjudication';
+    if (type === 'all') return 'mixed';
+  }
   return 'unknown';
 }
 export const normalizeQuery = (v: unknown) => typeof v === 'string' ? v.normalize('NFKC').trim().replace(/\s+/g, ' ') : '';
@@ -74,7 +81,6 @@ export function observeSearch(tool: string, args: Record<string, unknown>, respo
     obs.total = Number(data.total);
     for (const raw of data.items) {
       const doc = object(raw), identity = identityFromDocument(doc, obs.namespace, local ? 'local_tax' : 'tax_document');
-      if (local && identity.document_id === 'unknown') identity.document_id = identity.document_number ?? 'unknown';
       const key = documentKey(identity);
       obs.hits.push({ key: key ?? 'unknown:' + digest(doc), identity, title: short(doc.title, 1000) ?? '',
         related_laws: short(doc.relatedLawsText ?? doc.relatedLaws, 3000) ?? '', source_url: short(doc.sourceUrl, 1024) });
