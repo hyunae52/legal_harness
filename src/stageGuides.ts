@@ -118,7 +118,7 @@ export function buildStageGuide(ctx: StageGuideContext): StageGuide | undefined 
     }
     const reqRules = [];
     if (sources) {
-      reqRules.push('requirement_sources.issues에서 평가할 쟁점의 action을 따르세요. assess의 evidence_id는 원문 후보입니다. 실제로 요건을 뒷받침하는 직접 인용을 확인하세요.');
+      reqRules.push('requirement_sources.issues에서 평가할 쟁점의 action을 따르세요. assess의 evidence_id는 원문 후보입니다. 실제로 요건을 뒷받침하는 직접 인용을 확인하세요. 재확인한 법령으로 요건을 제외하려면 같은 쟁점에서 get_law_text로 해당 조문을 먼저 조사하세요.');
       if (sources.reuse_manifests) {
         reqRules.push('reuse는 원문이 대상 쟁점과 관련 있는 경우에만 reuse_legal_evidence를 호출하세요. 같은 manifest_id의 reuse_manifests.evidence_ids를 모두 전달하고 대상 issue_id는 issue_ids에 넣으세요.');
       }

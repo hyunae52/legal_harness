@@ -19,8 +19,8 @@ export interface EvidenceUnit {
 export interface AdaptedEvidence {
   identity?: SourceIdentity;
   statute_anchor?: { law_id: string; mst?: string; name: string; articles: string[]; version: string };
-  /** A lawId refresh or addendum has an observed name, but does not create article searches. */
-  statute_lookup?: { name: string; addenda: boolean };
+  /** Refreshes, addenda and unnumbered statutes have an observed name without an article anchor. */
+  statute_lookup?: { name: string; addenda: boolean; mst?: string };
   upstream_name: string; upstream_version: string; upstream_commit: string | null; response_hash: string; body_scope: BodyScope;
   document_id: string; document_version: string; source_url: string | null;
   source_kind: 'provider_formatted_text' | 'extracted_attachment'; completeness: 'unverified'; units: EvidenceUnit[]; passages: Passage[];
@@ -35,12 +35,15 @@ export interface ResearchAttempt {
   capacity_reason?: import('./researchRecovery.js').CapacityReason;
   obligation_id?: string;
   search_scope?: 'required' | 'exploratory'; obligation_purpose?: 'neutral' | 'counter' | 'subsequent' | 'amendment';
-  requirement?: { document_key: string; document_number: string | null; document_version: string | null; role: string; date: string | null; article?: string };
+  requirement?: { document_key: string; document_number: string | null; document_version: string | null; role: string; date: string | null;
+    statute?: import('./statuteRead.js').StatuteTarget };
   search?: import('./researchSearch.js').SearchObservation;
   /** Requested scope, retained even when the provider throws without a response. */
   search_signature?: string;
   /** Set when a single request also lists issues outside the required search. */
   required_issue_ids?: string[];
+  /** Additional obligations sharing this exact search, beyond obligation_id. */
+  required_obligation_ids?: string[];
   /** Fully validated page sets for retry recovery and replay of late adoptions. */
   confirmed_pages?: { issue_id: string; purpose: NonNullable<ResearchAttempt['obligation_purpose']>; document_key?: string; attempt_ids: string[] }[];
   observed_at?: string; response_hash?: string; resolved_by_attempt_id?: string;
@@ -81,7 +84,7 @@ export function adaptResearchEvidence(tool: string, args: RecordValue, response:
     adapted.units.push(value); return value;
   };
   const law = (raw: RecordValue, role: string, date: string | null, lawArgs: RecordValue) => {
-    const { version, scope, ranges, name, mismatch, addenda } = statuteText(raw, lawArgs.jo);
+    const { version, scope, ranges, name, mismatch, addenda, unnumbered } = statuteText(raw, lawArgs.jo);
     const u = unit(role, date, label(lawArgs.mst ?? lawArgs.lawId), version, scope);
     if (raw.isError === true || mismatch) {
       u.source_access = 'unavailable'; u.body_scope = 'unknown';
@@ -99,8 +102,8 @@ export function adaptResearchEvidence(tool: string, args: RecordValue, response:
       && u.document_id !== 'unknown' && version !== 'unknown') {
       adapted.statute_anchor = { law_id: u.document_id, ...(lawArgs.mst ? { mst: u.document_id } : {}),
         name, articles: [...articles], version };
-    } else if (!lawArgs.mst && name && name.length <= 200 && (current || addenda)) {
-      adapted.statute_lookup = { name, addenda: !!addenda };
+    } else if (name && name.length <= 200 && (current || addenda || unnumbered)) {
+      adapted.statute_lookup = { name, addenda: !!addenda, ...(lawArgs.mst ? { mst: u.document_id } : {}) };
     }
   };
   if (tool === 'check_legal_sources') {
@@ -168,12 +171,16 @@ export function adaptResearchEvidence(tool: string, args: RecordValue, response:
     } else if (isNtsDocumentRead(tool, args) || (tool.includes('local_tax') && retrievalOperation(tool, args) === 'exact_lookup')
       || (tool === 'get_decision_text' && args.domain === 'nts' && Object.keys(doc).length)) {
       const local = adapted.identity?.namespace === 'olta';
-      const u = unit('document', null, label(local ? adapted.identity?.document_id : doc.ntstDcmId ?? doc.documentNumber),
+      const u = unit('document', null, label(local ? adapted.identity?.document_id : doc.ntstDcmId ?? adapted.identity?.document_number),
         observedDocumentDate(doc.productionDate ?? doc.decisionDate) ?? 'unknown', 'unknown');
       adapted.source_url = label(doc.sourceUrl) === 'unknown' ? null : label(doc.sourceUrl);
       const { fields, scope } = taxDocumentBody(doc, args, local, meta.body_scope);
-      if (scope === 'unavailable') { adapted.outcome = 'failed'; adapted.error_code = 'DETAIL_NOT_AVAILABLE'; u.source_access = 'unavailable'; }
-      else if (fields.length) {
+      if (scope === 'unavailable') {
+        // An unrecognized envelope conveys no information about availability of a specific document.
+        if (data.document !== undefined || meta.body_scope === 'unavailable') {
+          adapted.outcome = 'failed'; adapted.error_code = 'DETAIL_NOT_AVAILABLE'; u.source_access = 'unavailable';
+        }
+      } else {
         u.body_scope = scope === 'provided' ? 'body_returned' : 'partial';
         // OLTA registration dates do not establish a ruling date. Bind an undated
         // full text to this provider response without changing its authority or date.

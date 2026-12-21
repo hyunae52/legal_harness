@@ -1,5 +1,6 @@
-import { CalendarDay } from './dates.js';
-import { textBlocks } from './providerText.js';
+import { observedDocumentDate, textBlocks } from './providerText.js';
+import { decisionHeader, statuteHeader } from './molegText.js';
+export { observedDocumentDate, documentDateIso } from './providerText.js';
 
 /** Provider fields and document headers only. A quotation mentioning a court is not an issuer. */
 export type AuthorityKind = 'supreme_court' | 'lower_court' | 'constitutional_court' | 'tax_appeal' | 'administrative_interpretation' | 'other';
@@ -19,19 +20,10 @@ export const object = (v: unknown): Record<string, unknown> => v !== null && typ
 export const short = (v: unknown, max = 300): string | null => typeof v === 'string' && v.trim() && v.length <= max ? v.trim() : null;
 export const contents = (result: Record<string, unknown>) => textBlocks(result).map(block => block.text).join('\n');
 
-/** The pinned provider prints N/A in both search rows and decision headers. */
-function observedNumber(raw: unknown) {
+/** Ignore missing-value markers in both search rows and document headers. */
+function observedLabel(raw: unknown) {
   const value = short(raw);
-  return value && !/^N\/A$/i.test(value) ? value : null;
-}
-
-/** Validate version dates without rewriting the provider's label or inventing a missing day. */
-export function observedDocumentDate(raw: unknown) {
-  const value = short(raw);
-  if (!value || value.startsWith('0000')) return null;
-  const parts = /^(\d{4})(\d{2})(\d{2})$/.exec(value) ?? /^(\d{4})\.\s*(\d{1,2})\.\s*(\d{1,2})\.?$/.exec(value);
-  const iso = parts ? [parts[1], parts[2].padStart(2, '0'), parts[3].padStart(2, '0')].join('-') : value;
-  return CalendarDay.safeParse(iso).success ? value : null;
+  return value && !/^(?:N\/A|[-–—]+|(?:해당\s*)?없음)$/i.test(value) ? value : null;
 }
 export function documentKey(i: Pick<SourceIdentity, 'namespace' | 'family' | 'document_id' | 'olta'>) {
   if (i.document_id === 'unknown' || (i.olta?.kind === 'court' && !i.olta.relationship_num)) return null;
@@ -40,9 +32,12 @@ export function documentKey(i: Pick<SourceIdentity, 'namespace' | 'family' | 'do
   return `${i.namespace}:${i.family}:${suffix}`;
 }
 export function matchesDocumentNumber(expected: SourceIdentity, actual: SourceIdentity) {
-  // Some OLTA court detail pages omit the public number even when the native document is identified.
-  return !expected.document_number || expected.document_number === actual.document_number
-    || (expected.olta?.kind === 'court' && actual.olta?.kind === 'court' && !actual.document_number);
+  return matchesNativeDocumentNumber(expected.document_number, actual, expected.olta?.kind === 'court');
+}
+/** Only after verifying the native key. Some OLTA court details omit the public case number. */
+export function matchesNativeDocumentNumber(expected: string | null, actual: SourceIdentity, allowMissingCourtNumber = true) {
+  return !expected || expected === actual.document_number
+    || (allowMissingCourtNumber && actual.olta?.kind === 'court' && !actual.document_number);
 }
 const oltaNumericId = (value: unknown) => {
   const id = short(value, 32);
@@ -62,7 +57,7 @@ function courtRelationshipFromUrl(value: unknown, documentId: string | null) {
 }
 export function identityFromDocument(doc: Record<string, unknown>, namespace: string, family: string): SourceIdentity {
   const agencies = [...new Set([short(doc.issuingAgency), short(doc.court)].filter((s): s is string => Boolean(s)))];
-  const documentNumber = observedNumber(doc.documentNumber), caseNumber = observedNumber(doc.caseNumber);
+  const documentNumber = observedLabel(doc.documentNumber), caseNumber = observedLabel(doc.caseNumber);
   const agency = agencies[0] ?? null, number = documentNumber ?? caseNumber;
   const type = short(doc.documentType), level = short(doc.authorityLevel), kinds = new Set<SourceIdentity['kind']>();
   // Cross-check independent type and issuer observations; do not trust authorityLevel alone.
@@ -107,14 +102,27 @@ export function observeIdentity(tool: string, args: Record<string, unknown>, res
     const local = tool.includes('local_tax');
     return identityFromDocument(doc, local ? 'olta' : 'nts', local ? 'local_tax' : 'tax_document');
   }
-  const isLaw = tool === 'get_law_text', domain = short(args.domain) ?? 'unknown';
-  // Match only the provider's basic-information header, before any substantive body.
-  const header = text.slice(0, 4000).split(/^[ \t]*(?:【|\[|■|▶|(?:판시사항|판결요지|판결내용|판결전문|참조조문|참조판례|전문|이유|주문|결정요지|회신|질의|사실관계):)/m, 1)[0];
-  const value = (label: string) => short(new RegExp('^[ \\t]*' + label + ':[ \\t]*([^\\r\\n]+)', 'm').exec(header)?.[1]);
-  const i = identityFromDocument({ id: short(args.id ?? args.mst ?? args.lawId), court: value('법원'), caseNumber: value('사건번호'), decisionDate: value('선고일') },
-    'moleg', isLaw ? 'statute' : domain);
-  i.observations = i.observations.map(o => ({ ...o, location: 'provider_header.' + o.field }));
-  if (isLaw) { i.kind = 'other'; i.status = /^법령명:\s*\S/m.test(text) ? 'observed' : 'unknown'; }
-  if (domain === 'tax_tribunal' && /^\s*(?:사건번호|청구번호):\s*\S/m.test(header)) { i.kind = 'tax_appeal'; i.status = 'observed'; }
+  const id = short(args.id ?? args.mst ?? args.lawId);
+  if (tool === 'get_law_text') {
+    const i = identityFromDocument({ id }, 'moleg', 'statute');
+    i.kind = 'other'; i.status = statuteHeader(text).name ? 'observed' : 'unknown';
+    return i;
+  }
+  const domain = short(args.domain) ?? 'unknown', header = decisionHeader(text);
+  const value = (label: string) => observedLabel(new RegExp('^[ \\t]*' + label + ':[ \\t]*([^\\r\\n]+)', 'm').exec(header)?.[1]);
+  const tribunal = domain === 'tax_tribunal';
+  const interpretation = ['interpretation', 'mois', 'customs', 'moel', 'ministry'].includes(domain);
+  // The tribunal prints both numbers and often uses N/A for the first.
+  const number = interpretation ? value('해석례번호') ?? value('안건번호')
+    : value('사건번호') ?? (tribunal ? value('청구번호') : null);
+  const decisionDate = ['선고일', '의결일자', '의결일', '종국일자', '회신일자', '해석일자', '결정일자']
+    .map(label => observedDocumentDate(value(label))).find(Boolean);
+  const i = identityFromDocument({
+    id, caseNumber: number, decisionDate, court: value('법원'),
+    issuingAgency: value('재결청') ?? value('해석기관'),
+    documentType: number && (tribunal ? '심판' : interpretation ? '유권해석' : null),
+  }, 'moleg', domain);
+  i.observations = i.observations.map(o => ({ ...o, location: o.field === 'documentType'
+    ? 'provider_header.' + domain : 'provider_header.' + o.field }));
   return i;
 }

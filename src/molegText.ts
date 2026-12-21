@@ -1,6 +1,4 @@
-import { lawJoCode } from 'korean-law-mcp/lib/law-jo';
-import { shortened, textBlocks, type BodyScope } from './providerText.js';
-import { observedDocumentDate } from './researchIdentity.js';
+import { observedDocumentDate, shortened, textBlocks, type BodyScope } from './providerText.js';
 
 interface TextRange {
   index: number;
@@ -15,13 +13,23 @@ interface ParsedText {
   ranges: TextRange[];
 }
 
-/** Match the public JO conversion used by get_law_text, including six-digit JO and branch numbers. */
+/** Only accept a complete article reference. The upstream converter also extracts digits from unrelated text. */
 export function requestedArticle(jo: unknown): string | undefined {
-  if (typeof jo !== 'string' || !jo.trim() || jo.trim() === '부칙') return;
-  try {
-    const code = lawJoCode(jo), branch = Number(code.slice(4));
-    return '제' + Number(code.slice(0, 4)) + '조' + (branch ? '의' + branch : '');
-  } catch { return; }
+  if (typeof jo !== 'string') return;
+  const value = jo.trim();
+  const match = /^(\d{4})(\d{2})$/.exec(value) ?? /^(\d{1,4})(?:-(\d{1,2}))?$/.exec(value)
+    ?? /^제?\s*(\d{1,4})\s*조(?:\s*의\s*(\d{1,2}))?(?:\s*제?\s*\d+\s*항)?(?:\s*제?\s*\d+\s*호)?(?:\s*[가-하]\s*목)?$/.exec(value);
+  if (!match || !Number(match[1])) return;
+  const branch = Number(match[2]);
+  return '제' + Number(match[1]) + '조' + (branch ? '의' + branch : '');
+}
+
+export type Section = { section: 'article'; article: string } | { section: 'addenda' | 'full' | 'invalid' };
+export function requestedSection(args: Record<string, unknown>): Section {
+  if (args.jo === undefined) return { section: 'full' };
+  if (typeof args.jo === 'string' && args.jo.trim() === '부칙') return { section: 'addenda' };
+  const article = requestedArticle(args.jo);
+  return article ? { section: 'article', article } : { section: 'invalid' };
 }
 
 // The renderer puts a title after a space, or emits only an article number.
@@ -31,29 +39,75 @@ const articleHeading = /^(제\d+조(?:의\d+)?)(?:[ \t]+[^\r\n]*|\([^\r\n]*\)[ \
 const addendumHeading = /^부칙(?=[ \t<(\r\n]|$)(?![ \t]+\d+건)[^\r\n]*(?:\r?\n|$)/gm;
 const providerHint = /^(?:특정 조문 조회:|여러 조문 일괄 조회:|나머지 조문 조회:|부칙[ \t]+\d+건:[ \t]*get_law_text|\[응답 크기 제한\]|⚠️[ \t]*\[위험신호\])/m;
 
+/** Read dates only in the opening metadata, never from a quotation in the body. */
+export function statuteHeader(text: string) {
+  const header = /^법령명:[^\r\n]*(?:\r?\n(?:\(구 법령명:|공포일:|시행일:|ℹ️ |⚠️ )[^\r\n]*)*/m.exec(text)?.[0] ?? '';
+  return {
+    name: /^법령명:[ \t]*([^\r\n]+)/m.exec(header)?.[1]?.trim(),
+    effective: observedDocumentDate(/^시행일:[ \t]*(\d{8})[ \t]*$/m.exec(header)?.[1]),
+    promulgation: observedDocumentDate(/^공포일:[ \t]*(\d{8})[ \t]*$/m.exec(header)?.[1]),
+    header,
+  };
+}
+
+function followsEmptyArticle(previous: RegExpExecArray, current: RegExpExecArray) {
+  if (previous.index + previous[0].length !== current.index) return false;
+  // An empty article has no blank separator. Only infer a new header for
+  // the next sequential article/branch and a title, never a prose sentence.
+  const [article, branch = 0] = previous[1].match(/\d+/g)!.map(Number);
+  const [next, sub = 0] = current[1].match(/\d+/g)!.map(Number);
+  if (!(next === article + 1 && !sub) && !(next === article && sub === branch + 1)) return false;
+  const title = current[0].slice(current[1].length).trim();
+  return !title || /^\(.+\)$/.test(title) || /^[^\s.!?]+$/.test(title);
+}
+
+function mainHeadings(text: string, singleArticle: boolean) {
+  const headings: RegExpExecArray[] = [];
+  for (const m of text.matchAll(articleHeading)) {
+    const previous = headings.at(-1);
+    // JO requests return one article. Its first body line can start with
+    // any cross-reference, even the number of the next article.
+    if (!previous || /\r?\n\r?\n$/.test(text.slice(Math.max(0, m.index - 4), m.index))
+      || (!singleArticle && followsEmptyArticle(previous, m))) headings.push(m);
+  }
+  return headings;
+}
+
 export function statuteText(result: Record<string, unknown>, jo: unknown):
-    ParsedText & { version: string; name?: string; mismatch?: boolean; addenda?: boolean } {
+    ParsedText & { version: string; name?: string; mismatch?: boolean; addenda?: boolean; unnumbered?: boolean } {
   const blocks = textBlocks(result), joined = blocks.map(b => b.text).join('\n');
-  const version = observedDocumentDate(/^시행일:[ \t]*(\d{8})[ \t]*$/m.exec(joined)?.[1]) ?? 'unknown';
+  const { name, effective, header } = statuteHeader(joined);
+  const version = effective ?? 'unknown';
+  const target = requestedSection({ jo });
+  const requested = target.section === 'article' ? target.article : undefined;
+  const mismatch = { version, scope: 'unknown' as const, ranges: [], mismatch: true };
+  if (target.section === 'invalid') return mismatch;
   if (/^목차[ \t]*\(총[ \t]*\d+개 조문[ \t]*[),]/m.test(joined)) {
     return { version, scope: 'discovery_only', ranges: blocks.map(b => ({ ...b, start: 0, end: b.text.length })) };
   }
-  const name = /^법령명:[ \t]*([^\r\n]+)/m.exec(joined)?.[1]?.trim();
   if (!name) return { version, scope: 'unknown', ranges: [] };
-  const addenda = (typeof jo === 'string' && jo.trim() === '부칙') || /^부칙[ \t]+\d+건[ \t]*\(최근 공포부터\)/m.test(joined);
-  const requested = requestedArticle(jo);
+  const annex = joined.search(addendumHeading), main = joined.search(articleHeading);
+  const annexFirst = annex >= 0 && (main < 0 || annex < main);
+  if ((requested && annexFirst) || (target.section === 'addenda' && !annexFirst && main >= 0)) return mismatch;
+  const addenda = target.section === 'addenda' || annexFirst || /^부칙[ \t]+\d+건[ \t]*\(최근 공포부터\)/m.test(joined);
   const partial = shortened(joined);
   const ranges: TextRange[] = [];
   for (const { index, text } of blocks) {
-    // In a multi-article result each rendered body ends with a blank line.
-    // In particular the first body line, even a spaced cross-reference, is never a new heading.
-    const headings = addenda ? [...text.matchAll(addendumHeading)] : [...text.matchAll(articleHeading)]
-      .filter((m, n) => !n || /\r?\n\r?\n$/.test(text.slice(Math.max(0, m.index - 4), m.index)));
+    const headings = addenda ? [...text.matchAll(addendumHeading)] : mainHeadings(text, !!requested);
+    // A short decree can consist of one unnumbered 전문. Require the renderer's
+    // header separator and exclude navigation, diagnostic text and empty titles.
+    if (!headings.length && !addenda && !requested && blocks.length === 1 && text.startsWith(header)) {
+      const separator = /^\r?\n\r?\n/.exec(text.slice(header.length));
+      const start = header.length + (separator?.[0].length ?? 0);
+      const body = text.slice(start).split(providerHint, 1)[0].trimEnd();
+      if (separator && body && !/^(?:부칙|제\s*\d+\s*(?:편|장|절|관|조)|목차|\[|⚠️|ℹ️|→)/.test(body.trimStart())) {
+        ranges.push({ index, text, start, end: start + body.length });
+        return { name, version, unnumbered: true, scope: partial ? 'partial' : 'body_returned', ranges };
+      }
+    }
     for (let n = 0; n < headings.length; n++) {
       const heading = headings[n];
-      if (requested && (addenda || requestedArticle(heading[1]) !== requested)) {
-        return { version, scope: 'unknown', ranges: [], mismatch: true };
-      }
+      if (requested && (addenda || requestedArticle(heading[1]) !== requested)) return mismatch;
       const bodyStart = heading.index + heading[0].length;
       let end = headings[n + 1]?.index ?? text.length;
       const hint = providerHint.exec(text.slice(bodyStart, end));
@@ -70,12 +124,25 @@ export function statuteText(result: Record<string, unknown>, jo: unknown):
   return { name, version, addenda, scope: !ranges.length ? 'unknown' : partial ? 'partial' : 'body_returned', ranges };
 }
 
-const section = /^(?:【([^】\r\n]+)】|\[([^\]\r\n]+)\]|(?:■|▶)[ \t]*([^\r\n]+)|([가-힣]+):)[ \t]*\r?\n/gm;
+// The last two source labels can put a URL or attribution on the same line.
+const section = /^[ \t]*(?:【([^】\r\n]+)】|\[([^\]\r\n]+)\]|(?:■|▶)[ \t]*([^\r\n]+)|([가-힣]+):|(원문[ \t]*링크|출처):[^\r\n]*)[ \t]*(?:\r?\n|$)/gm;
 const decisionSections = new Map([
-  ['판결내용', 'opinion'], ['판결전문', 'opinion'], ['전문', 'opinion'], ['이유', 'nested'], ['주문', 'nested'],
+  ['판결내용', 'opinion'], ['판결전문', 'opinion'], ['전문', 'opinion'], ['본문', 'opinion'], ['결정내용', 'opinion'], ['의결내용', 'opinion'],
+  ['이유', 'reason'], ['재결이유', 'reason'], ['결정이유', 'reason'], ['주문', 'order'],
   ['판시사항', 'summary'], ['판결요지', 'summary'], ['참조조문', 'summary'], ['결정요지', 'summary'],
-  ['회신', 'body'], ['질의', 'body'], ['사실관계', 'body'], ['참조판례', 'references'],
+  ['재결요지', 'summary'], ['요지', 'summary'], ['청구취지', 'summary'], ['판정사항', 'summary'],
+  ['질의', 'summary'], ['질의요지', 'summary'], ['사실관계', 'summary'],
+  ['회신', 'reply'], ['회신내용', 'reply'], ['회답', 'reply'],
+  ['참조판례', 'references'], ['관련법령', 'references'], ['관계법령', 'references'], ['따른결정', 'references'],
+  ['참조결정', 'references'], ['원문링크', 'references'], ['출처', 'references'],
 ]);
+
+/** Do not treat a quoted case number or issuing agency as metadata. */
+export function decisionHeader(text: string) {
+  const prefix = text.slice(0, 4000);
+  const boundary = prefix.search(section);
+  return boundary === -1 ? prefix : prefix.slice(0, boundary);
+}
 
 export function decisionText(result: Record<string, unknown>, args: Record<string, unknown>): ParsedText {
   const blocks = textBlocks(result), ranges: TextRange[] = [];
@@ -85,16 +152,18 @@ export function decisionText(result: Record<string, unknown>, args: Record<strin
     // Filter before computing the end of a section. A numbered paragraph [1]
     // or [2] belongs to the preceding section, including its exact line breaks.
     const sections = [...text.matchAll(section)].flatMap(m => {
-      const kind = decisionSections.get((m[1] ?? m[2] ?? m[3] ?? m[4]).replace(/\s+/g, ''));
-      return kind ? [{ kind, index: m.index, start: m.index + m[0].length }] : [];
+      const kind = decisionSections.get((m[1] ?? m[2] ?? m[3] ?? m[4] ?? m[5]).replace(/\s+/g, ''));
+      return kind ? [{ kind, topLevel: !!m[4], index: m.index, start: m.index + m[0].length }] : [];
     });
     let inOpinion = false;
     for (let n = 0; n < sections.length; n++) {
-      const { kind, start } = sections[n], end = sections[n + 1]?.index ?? text.length;
-      if (kind !== 'nested') inOpinion = kind === 'opinion';
+      const { kind, topLevel, start } = sections[n], end = sections[n + 1]?.index ?? text.length;
+      if (kind !== 'reason' && kind !== 'order') inOpinion = kind === 'opinion';
       if (kind === 'references' || !text.slice(start, end).trim()) continue;
-      // A heading alone or an order quoted inside a summary cannot establish a full opinion.
-      if (precedent ? inOpinion : kind !== 'summary') hasBody = true;
+      // Only an opinion, its reasons, or a separately rendered reply/reason
+      // establishes a body. Orders and questions remain inspectable context.
+      if (kind === 'opinion' || (kind === 'reason' && inOpinion)
+        || (!precedent && topLevel && (kind === 'reason' || kind === 'reply'))) hasBody = true;
       ranges.push({ index, text, start, end });
     }
   }

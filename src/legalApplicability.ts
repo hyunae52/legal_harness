@@ -1,5 +1,6 @@
 import type { CitationInput, IssueAnalysisInput, Plan } from './researchContracts.js';
 import type { ResearchEvidence } from './researchEvidence.js';
+import type { Requirement } from './researchRequirements.js';
 import { documentKey } from './researchIdentity.js';
 import { hasObservedBody } from './researchBodyPolicy.js';
 import { candidateBody, isCoverageComplete, requiresCoreAdoption, type Coverage } from './researchCoverage.js';
@@ -9,14 +10,24 @@ import type { CheckTargetInput } from './reasoningContracts.js';
 type Finding = (code: string, detail: string, target?: CheckTargetInput) => void;
 const isStatute = (e: ResearchEvidence | undefined) => e?.tool === 'get_law_text' || e?.tool === 'check_legal_sources';
 
+/** One receipt can contain many provisions. Numbered fragments can share an
+ * assessment within one observed unit. Unnumbered text binds to the exact passage. */
+function provisionKey(byId: Map<string, ResearchEvidence>, ref: Pick<CitationInput, 'evidence_id' | 'passage_id'>) {
+  const p = byId.get(ref.evidence_id)?.passages.find(p => p.passage_id === ref.passage_id);
+  return p && JSON.stringify([ref.evidence_id, p.unit_id, p.article ?? null, p.article ? null : p.passage_id]);
+}
+
 /** Checks submitted links against this session's receipts. Authority and legal meaning remain model assertions. */
 export function inspectLegalApplicability(analysis: IssueAnalysisInput, issue: Plan['issues'][number], plan: Plan,
-  evidence: ResearchEvidence[], checkCitation: (citation: CitationInput, label: string) => boolean, block: Finding, gap: Finding, coverage?: Coverage,
+  byId: Map<string, ResearchEvidence>, assessed: Requirement[],
+  checkCitation: (citation: CitationInput, label: string) => boolean, block: Finding, gap: Finding, coverage: Coverage,
   answerCitations: CitationInput[] = []) {
   const basis = analysis.legal_basis;
   if (!basis) { gap('LEGAL_BASIS_REQUIRED', '적용 법령 버전·시점·판례/해석례 연결을 legal_basis로 제출하세요.'); return; }
-  const byId = new Map(evidence.map(e => [e.evidence_id, e]));
+  // Document-level references (an authority's related statutes, a counter receipt)
+  // have no passage ID. A citation or a necessity assessment always has one.
   const statuteIds = new Set(basis.statutes.map(s => s.citation.evidence_id));
+  const reviewed = new Map<string, string>();
   if (!basis.statutes.length) gap('STATUTE_BASIS_REQUIRED', '적용 법령의 실제 본문과 버전이 필요합니다.');
   const coveredDates = new Set<string>();
   const statuteKeys = new Set<string>();
@@ -28,6 +39,8 @@ export function inspectLegalApplicability(analysis: IssueAnalysisInput, issue: P
     checkCitation(ref, 'legal_basis.statutes');
     const passage = receipt?.passages.find(p => p.passage_id === ref.passage_id);
     const unit = receipt?.units.find(u => u.unit_id === passage?.unit_id);
+    const provision = provisionKey(byId, ref);
+    if (provision) reviewed.set(provision, statute.version);
     const key = ref.evidence_id + '/' + ref.passage_id;
     if (statuteKeys.has(key)) block('DUPLICATE_STATUTE', key);
     statuteKeys.add(key);
@@ -51,17 +64,32 @@ export function inspectLegalApplicability(analysis: IssueAnalysisInput, issue: P
 
   const authorities = new Map(basis.authorities.map(a => [a.evidence_id, a]));
   if (authorities.size !== basis.authorities.length) block('DUPLICATE_AUTHORITY', '같은 자료는 한 번만 평가하세요.');
+  for (const r of assessed) {
+    const source = r.basis;
+    if (source?.kind !== 'source') continue;
+    const authority = authorities.get(source.evidence_id);
+    const linked = isStatute(byId.get(source.evidence_id))
+      ? reviewed.get(provisionKey(byId, source) ?? '') === source.version
+      : authority?.statute_evidence_ids.length && authority.law_version_relation !== 'unverified' && authority.disposition !== 'unresolved';
+    if (!linked) gap('REQUIREMENT_APPLICABILITY_LINK_REQUIRED', r.requirement_id + ': 필요성 근거도 최종 legal_basis의 적용·구별 검토에 연결하세요.');
+  }
   const cited = [...substantiveCitations(analysis), ...answerCitations];
   // Timing, counter resolution and subsequent-treatment sources can change a
   // conclusion too. Their receipts must not bypass the same applicability map.
   const allCitations = [...cited, ...basis.authorities.flatMap(a => a.subsequent_review.citations)];
-  const required = new Set([...allCitations.map(c => c.evidence_id), ...analysis.counter_evidence.map(c => c.evidence_id)]);
-  for (const id of required) {
-    const e = byId.get(id);
-    if (isStatute(e)) {
-      if (!statuteIds.has(id)) gap('STATUTE_REVIEW_REQUIRED', id);
-    } else if (e && !authorities.has(id)) gap('AUTHORITY_REVIEW_REQUIRED', id);
+  const missingStatutes = new Set<string>(), missingAuthorities = new Set<string>();
+  for (const ref of [...allCitations, ...analysis.counter_evidence]) {
+    const id = ref.evidence_id, e = byId.get(id);
+    if (!e) continue;
+    if (!isStatute(e)) {
+      if (!authorities.has(id)) missingAuthorities.add(id);
+    } else if ('passage_id' in ref) {
+      const key = provisionKey(byId, ref);
+      if (key && !reviewed.has(key)) missingStatutes.add(id + '/' + ref.passage_id);
+    } else if (!statuteIds.has(id)) missingStatutes.add(id);
   }
+  for (const ref of missingStatutes) gap('STATUTE_REVIEW_REQUIRED', ref);
+  for (const id of missingAuthorities) gap('AUTHORITY_REVIEW_REQUIRED', id);
   for (const authority of basis.authorities) {
     const id = authority.evidence_id, receipt = byId.get(id);
     const block: Finding = (code, detail) => emitBlock(code, detail, { kind: 'evidence', id });

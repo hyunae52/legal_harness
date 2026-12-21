@@ -5,6 +5,7 @@ import { LawMcpError, type KoreanLawClient } from './koreanLawClient.js';
 import { classifyRetrieval, type OutcomeEvent } from './retrievalOutcome.js';
 import { meterSourceClient, type UsageRecorder } from './usage.js';
 import { CalendarDay } from './dates.js';
+import { requestedSection, statuteHeader } from './molegText.js';
 
 const date=CalendarDay;
 export const SourceRequest=z.object({law_name:z.string().trim().min(1).max(120),law_id:z.string().regex(/^\d{1,12}$/),
@@ -75,15 +76,14 @@ export class SourceVerifier {
     const bounded=<T>(operation:()=>Promise<T>)=>{controller.signal.throwIfAborted();return Promise.race([operation(),aborted]);};
     let client:SourceClient|undefined;
     try {
+      if (requestedSection({ jo: request.article }).section === 'invalid') throw new ServiceError(422, 'SOURCE_IDENTITY_UNRESOLVED');
       const source=this.factory();client=source;this.client=source;
       const catalog=await bounded(()=>source.listTools());
       const current=await bounded(()=>source.callTool('get_law_text',{lawId:request.law_id,...(request.article?{jo:request.article}:{})}));
       const text=current.result.content.filter(c=>c.type==='text').map(c=>c.text).join('\n');
-      const name=/^법령명:\s*([^\n]+)$/m.exec(text)?.[1]?.trim();
+      const { name, effective, promulgation } = statuteHeader(text);
       const normalize=(s:string)=>s.replace(/[\s·ㆍ]/g,'');
       if(!name||normalize(name)!==normalize(request.law_name))throw new ServiceError(422,'SOURCE_IDENTITY_UNRESOLVED');
-      const effective=/^시행일:\s*(\d{8})$/m.exec(text)?.[1];
-      const promulgation=/^공포일:\s*(\d{8})$/m.exec(text)?.[1];
       const observations=[];
       // Each historical role has its own access status. Failure must not erase
       // a successfully fetched current source or other successful role results.

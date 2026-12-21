@@ -1,11 +1,13 @@
 // Run from the repository root. Parse source without executing application code or starting providers.
 import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { posix } from 'node:path';
 import ts from 'typescript';
+import { researchMap } from './research-map.mjs';
 
 const groups = [
   ['요청과 실행', 'index app auth publicAccess landing setup statelessHttp resourceBudgets workAdmission errorDiagnostics inputDiagnostics'],
   ['조사 세션과 질문', 'research researchInterview researchProfiles researchRequirements researchContracts researchRecovery researchPresentation stageGuides'],
-  ['원문 조회와 저장', 'koreanLawClient taxLawClient sourceVerifier taxAttachment documentParser documentParserWorker researchEvidence molegText providerText taxDocumentBody researchIdentity researchStorage researchBodyPolicy'],
+  ['원문 조회와 저장', 'koreanLawClient taxLawClient sourceVerifier taxAttachment documentParser documentParserWorker researchEvidence molegText providerText taxDocumentBody researchIdentity statuteRead researchStorage researchBodyPolicy'],
   ['검색과 조사 범위', 'researchCoverage researchSearch researchSearchScope researchCandidates researchProgress retrievalOutcome'],
   ['답변 검수', 'researchReview researchCitations legalApplicability scopeCompletion reasoningApplication reasoningConflicts reasoningReviewState reasoningReviewPacket reasoningContracts'],
   ['사용량과 운영', 'sourceAccounting usage usageFailures usageMail usageReport outcomeStore outcomeWorker'],
@@ -20,13 +22,16 @@ for (const from of files) {
   const code = readFileSync('src/' + from + '.ts', 'utf8');
   const js = ts.transpileModule(code, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }).outputText;
   const imports = new Set(ts.preProcessFile(js, true, true).importedFiles.map(f => f.fileName));
-  const workers = new Set([...js.matchAll(/new URL\(['"](\.\/[^'"]+\.js)['"],\s*import\.meta\.url\)/g)].map(m => m[1]));
+  const workers = new Set([...js.matchAll(/new URL\(['"](\.{1,2}\/[^'"]+\.js)['"],\s*import\.meta\.url\)/g)].map(m => m[1]));
+  const targets = new Map();
   for (const dep of [...new Set([...imports, ...workers])].sort()) {
-    if (!dep.startsWith('./') || !dep.endsWith('.js')) continue;
-    const to = dep.slice(2, -3);
-    if (!files.includes(to)) throw Error('Missing target ' + from + ' -> ' + to);
-    edges.push({ from, to, worker: workers.has(dep) });
+    if (!/^\.\.?\//.test(dep) || !dep.endsWith('.js')) continue;
+    const target = posix.join('src', dep);
+    const to = target.slice('src/'.length, -3);
+    if (!target.startsWith('src/') || !files.includes(to)) throw Error('Missing target ' + from + ' -> ' + target);
+    targets.set(to, workers.has(dep) || targets.get(to) === true);
   }
+  for (const [to, worker] of targets) edges.push({ from, to, worker });
 }
 const graph = { groups: groups.map(g => ({ ...g, nodes: g.nodes.filter(n => files.includes(n)) })), edges };
 if (process.argv.includes('--json')) {
@@ -59,8 +64,10 @@ if (process.argv.includes('--json')) {
       output.push('| ' + link(node) + ' | ' + (deps.join(', ') || '—') + ' |');
     }
   }
-  const file = 'docs/CODE_GRAPH.md', value = output.join('\n') + '\n';
-  if (process.argv.includes('--check')) {
-    if (readFileSync(file, 'utf8').replaceAll('\r\n', '\n') !== value) throw Error('Run node scripts/code-graph.mjs and commit docs/CODE_GRAPH.md');
-  } else writeFileSync(file, value);
+  for (const [file, value] of [['docs/CODE_GRAPH.md', output.join('\n') + '\n'],
+    ['docs/diagrams/research-v13-modules.svg', researchMap(graph)]]) {
+    if (process.argv.includes('--check')) {
+      if (readFileSync(file, 'utf8').replaceAll('\r\n', '\n') !== value) throw Error('Run node scripts/code-graph.mjs and commit ' + file);
+    } else writeFileSync(file, value);
+  }
 }

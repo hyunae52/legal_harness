@@ -3,7 +3,6 @@ import { object, short, contents, identityFromDocument, documentKey, type Source
 import { OUTCOME_META, OUTCOME_VERSION, ordinaryNtsList, ordinaryLawList } from './retrievalOutcome.js';
 import { normalizedSearch, searchFamily, type SearchFamily } from './researchSearchScope.js';
 
-export { searchFamily, normalizedSearch, normalizeQuery, type SearchFamily } from './researchSearchScope.js';
 export interface SearchHit { key: string; identity: SourceIdentity; title: string; related_laws: string; source_url: string | null;
   statute?: { law_id: string; mst: string; name: string; effective_date: string | null } }
 export interface SearchObservation {

@@ -35,15 +35,20 @@ export const attemptSignature = (attempt: ResearchAttempt) => attempt.search?.si
 
 export function registerSearch(input: Pick<ResearchAttempt, 'tool' | 'purpose' | 'issue_ids'>, signature: string,
   obligations: Obligation[], attempts: ResearchAttempt[]) {
+  // Exhaustion removes the next step and an unproved empty search points it at a
+  // broader query. Neither changes which exact scope was required in this revision.
+  const prior = attempts.filter(a => a.tool === input.tool && attemptSignature(a) === signature);
   const matches = obligations.filter(o => input.issue_ids.includes(o.issue_id)
     && (o.purpose !== 'counter' || input.purpose === 'counter')
     && ((o.next_step?.tool === input.tool && normalizedSearch(input.tool, o.next_step.arguments).signature === signature)
-      || o.attempt_ids.some(id => attempts.some(a => a.attempt_id === id && a.tool === input.tool && attemptSignature(a) === signature))));
+      || prior.some(a => o.attempt_ids.includes(a.attempt_id) || a.obligation_id === o.obligation_id
+        || a.required_obligation_ids?.includes(o.obligation_id))));
   const required = matches[0], issues = [...new Set(matches.map(o => o.issue_id))];
   return {
     search_signature: signature,
     search_scope: required ? 'required' as const : 'exploratory' as const,
     ...(required ? { obligation_id: required.obligation_id, obligation_purpose: required.purpose } : {}),
+    ...(matches.length > 1 ? { required_obligation_ids: matches.slice(1).map(o => o.obligation_id) } : {}),
     ...(required && issues.length < input.issue_ids.length ? { required_issue_ids: issues } : {}),
   };
 }

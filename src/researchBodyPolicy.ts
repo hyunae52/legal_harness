@@ -1,5 +1,6 @@
 import type { EvidenceUnit, ResearchAttempt, ResearchEvidence } from './researchEvidence.js';
-import { documentKey } from './researchIdentity.js';
+import { documentDateIso, documentKey, matchesNativeDocumentNumber } from './researchIdentity.js';
+import { matchesStatuteRead } from './statuteRead.js';
 
 type Receipt = Pick<ResearchEvidence, 'body_scope' | 'units'>;
 const returned = (unit: EvidenceUnit) => unit.source_access === 'available' && unit.body_scope === 'body_returned';
@@ -30,10 +31,17 @@ export function coversRefresh(evidence: ResearchEvidence[], issue: string, refre
   return evidence.some(e => {
     if (e.tool !== 'get_law_text' || e.revision !== refresh.revision || !e.issue_ids.includes(issue)
       || e.document_id !== refresh.document_id || e.document_version !== refresh.document_version) return false;
-    if (lookup.addenda) return hasVersionedBody(e) && e.statute_lookup?.addenda && e.statute_lookup.name === lookup.name;
-    return !!article && hasStatuteAnchor(e) && !e.statute_anchor.mst && e.statute_anchor.name === lookup.name
+    if (!article) return hasVersionedBody(e) && e.statute_lookup?.addenda === lookup.addenda && !e.statute_lookup.mst
+      && e.statute_lookup.name === lookup.name && !refresh.passages.some(p => p.article);
+    return !lookup.addenda && hasStatuteAnchor(e) && !e.statute_anchor.mst && e.statute_anchor.name === lookup.name
       && e.statute_anchor.law_id === refresh.document_id && e.statute_anchor.articles.includes(article);
   });
+}
+
+/** A provider refresh is corroboration. Apply the same prerequisite wherever
+ * a passage is used, including a necessity decision made before final review. */
+export function isInvestigated(evidence: ResearchEvidence[], issue: string, source: ResearchEvidence, article?: string) {
+  return source.tool !== 'check_legal_sources' || coversRefresh(evidence, issue, source, article);
 }
 
 /** Count a missing source role once per response, including responses split into storage chunks. */
@@ -51,44 +59,75 @@ export function incompleteSourceUnits(evidence: ResearchEvidence[], issue?: stri
 
 const sameIssues = (a: string[], b: string[]) => a.length === b.length && a.every(id => b.includes(id));
 
+function sameVersion(a: string, b: string) {
+  if (a === 'unknown' || b === 'unknown') return false;
+  if (a === b) return true;
+  const date = documentDateIso(a);
+  return date !== null && date === documentDateIso(b);
+}
+
+/** OLTA can establish which document was read without establishing the court's tier. */
+export function matchesCandidateDocument(e: ResearchEvidence, key: string, number: string | null, version: string | null) {
+  const identity = e.identity;
+  return !!identity && (identity.status === 'observed' || (identity.status === 'unknown' && !!identity.olta))
+    && documentKey(identity) === key && matchesNativeDocumentNumber(number, identity)
+    && (!version || sameVersion(e.document_version, version));
+}
+
 /** An incomplete statute may have no parseable heading. Its original request retains the
  * article, addendum, MST/lawId namespace and any historical dates even in that case. */
 function supersedes(full: ResearchEvidence, partial: ResearchEvidence) {
+  if (full.revision !== partial.revision || (partial.purpose === 'counter' && full.purpose !== 'counter')) return false;
   if (!full.identity || !partial.identity || full.identity.status === 'conflict' || partial.identity.status === 'conflict') return false;
   const key = documentKey(partial.identity);
-  if (!key || key !== documentKey(full.identity) || full.document_version === 'unknown' || full.document_version !== partial.document_version
-    || !sameIssues(full.issue_ids, partial.issue_ids)) return false;
+  if (!key || key !== documentKey(full.identity) || !matchesNativeDocumentNumber(partial.identity.document_number, full.identity)) return false;
   if (partial.identity.family === 'statute' && (full.tool !== partial.tool || full.arguments_hash !== partial.arguments_hash)) return false;
+  // Only a complete native OLTA response gets a snapshot. A missing date is
+  // never a wildcard for a different dated version or for another provider.
+  const snapshot = partial.identity.olta && !partial.identity.date && !full.identity.date
+    && partial.document_version === 'unknown' && full.document_version === 'olta:snapshot:' + full.response_hash;
+  const matches = (a: string, b: string) => sameVersion(a, b) || (snapshot && a === full.document_version && b === 'unknown');
+  if (!matches(full.document_version, partial.document_version)) return false;
   return partial.units.length > 0 && partial.units.every(p => full.units.some(u =>
-    u.role === p.role && u.date === p.date && u.document_id === p.document_id && u.document_version === p.document_version));
+    u.role === p.role && u.date === p.date && u.document_id === p.document_id && matches(u.document_version, p.document_version)));
 }
 
-/** Keep the original receipts for quote verification. Only the outstanding gaps can be retired. */
+/** Retire gaps per issue without changing the receipts kept for quote verification. */
 export function effectiveEvidence(evidence: ResearchEvidence[]) {
-  const full = evidence.filter(hasCompleteBody);
-  return evidence.filter(e => !['partial', 'unknown'].includes(e.body_scope) || !full.some(n => supersedes(n, e)));
+  return evidence.flatMap((e, index) => {
+    if (!['partial', 'unknown'].includes(e.body_scope)) return [e];
+    const missing = new Set(e.issue_ids);
+    for (let i = index + 1; i < evidence.length && missing.size; i++) {
+      const full = evidence[i];
+      if (hasCompleteBody(full) && supersedes(full, e)) for (const issue of full.issue_ids) missing.delete(issue);
+    }
+    if (missing.size === e.issue_ids.length) return [e];
+    return missing.size ? [{ ...e, issue_ids: [...missing] }] : [];
+  });
 }
 
-function satisfies(e: ResearchEvidence, request: NonNullable<ResearchAttempt['requirement']>) {
-  return e.identity?.status === 'observed' && documentKey(e.identity) === request.document_key
-    && (!request.document_number || e.identity.document_number === request.document_number)
-    && e.document_version !== 'unknown' && (!request.document_version || e.document_version.replace(/-/g, '') === request.document_version.replace(/-/g, ''))
-    && (!request.article || (e.statute_anchor?.mst && e.statute_anchor.articles.includes(request.article)))
+function satisfies(e: ResearchEvidence, request: NonNullable<ResearchAttempt['requirement']>, sameRequest: boolean) {
+  if (request.document_key.startsWith('moleg:statute:')) return matchesStatuteRead(e, request, sameRequest);
+  return matchesCandidateDocument(e, request.document_key, request.document_number, request.document_version)
+    && e.document_version !== 'unknown'
     && e.units.some(u => u.role === request.role && u.date === request.date);
 }
 
-/** For a failed call with no body, accept a matching retry or the exact observed candidate it required. */
-export function bodyReplacement(attempts: ResearchAttempt[], evidence: ResearchEvidence[], failed: ResearchAttempt, index: number) {
+/** For a failed call with no body, accept a matching retry or the exact observed candidate it required.
+ * Only an identical MST candidate read may be regrouped across issues. */
+export function bodyReplacement(attempts: ResearchAttempt[], evidence: ResearchEvidence[], failed: ResearchAttempt,
+  index: number, issues = failed.issue_ids) {
+  const covers = (ids: string[]) => issues.every(issue => ids.includes(issue));
   return attempts.find((retry, i) => {
-    if (retry.search || retry.attempt_id === failed.attempt_id || retry.purpose !== failed.purpose
+    if (i <= index || retry.search || retry.attempt_id === failed.attempt_id || retry.purpose !== failed.purpose
       || !['completed', 'empty'].includes(retry.status)) return false;
     const sameRequest = retry.tool === failed.tool && retry.arguments_hash === failed.arguments_hash;
     const sameScope = sameIssues(failed.issue_ids, retry.issue_ids);
-    const grouped = i > index && sameRequest && failed.tool === 'get_law_text'
-      && failed.requirement?.document_key.startsWith('moleg:statute:') && failed.issue_ids.every(id => retry.issue_ids.includes(id));
+    const grouped = sameRequest && failed.tool === 'get_law_text'
+      && failed.requirement?.document_key.startsWith('moleg:statute:') && covers(retry.issue_ids);
     if (!sameScope && !grouped) return false;
     const ids = retry.evidence_ids ?? [retry.evidence_id];
-    return evidence.some(e => ids.includes(e.evidence_id) && hasCompleteBody(e)
-      && (failed.requirement ? satisfies(e, failed.requirement) : sameRequest));
+    return evidence.some(e => ids.includes(e.evidence_id) && covers(e.issue_ids) && hasCompleteBody(e)
+      && (failed.requirement ? satisfies(e, failed.requirement, sameRequest) : sameRequest));
   });
 }

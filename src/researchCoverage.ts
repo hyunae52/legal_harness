@@ -1,8 +1,9 @@
 import { digest } from './contracts.js';
-import { bodyReplacement, effectiveEvidence, hasCompleteBody, hasStatuteAnchor } from './researchBodyPolicy.js';
+import { bodyReplacement, effectiveEvidence, hasCompleteBody, hasStatuteAnchor, matchesCandidateDocument } from './researchBodyPolicy.js';
+import { matchesStatuteCandidate } from './statuteRead.js';
 import type { Plan, IssueAnalysisInput } from './researchContracts.js';
 import type { ResearchAttempt, ResearchEvidence } from './researchEvidence.js';
-import { documentKey, matchesDocumentNumber } from './researchIdentity.js';
+import { documentKey } from './researchIdentity.js';
 import { normalizedSearch, attemptSignature, type SearchFamily } from './researchSearchScope.js';
 import { promoteCandidate, carryCandidates, rebuildCandidates, requiresCoreAdoption, type Candidate, type CandidateLedger } from './researchCandidates.js';
 export { addCandidates, promoteCandidate, carryCandidates, requiresCoreAdoption, type Candidate, type CandidateLedger } from './researchCandidates.js';
@@ -46,14 +47,11 @@ const temporaryHomes = (plan: Plan, issue: Plan['issues'][number]) => issue.prof
 
 /** Check individual receipts here. A matching version alone does not complete an amendment read. */
 export function candidateBody(candidate: Candidate, evidence: ResearchEvidence[]) {
-  const statute = candidate.statute;
-  return evidence.filter(e => e.identity && (statute
-    ? e.tool === 'get_law_text' && e.statute_anchor?.mst === statute.mst && e.statute_anchor.name === statute.name
-      && (!statute.effective_date || e.document_version === statute.effective_date)
-    : documentKey(e.identity) === candidate.key) && hasCompleteBody(e)
-    // Native identity can verify the body match without establishing the authority tier.
-    && (e.identity.status === 'observed' || (e.identity.olta && e.identity.status !== 'conflict'))
-    && candidate.identity.status !== 'conflict' && matchesDocumentNumber(candidate.identity, e.identity));
+  const { identity, key, statute } = candidate;
+  if (identity.status === 'conflict') return [];
+  return evidence.filter(e => hasCompleteBody(e) && (statute
+    ? e.identity?.status === 'observed' && matchesStatuteCandidate(e, statute)
+    : matchesCandidateDocument(e, key, identity.document_number, identity.date)));
 }
 /** The provider accepts one JO code. Share that read only across issues missing the same article. */
 export function candidateRead(candidate: Candidate, evidence: ResearchEvidence[], issueIds = candidate.issue_ids) {
@@ -120,25 +118,34 @@ export function researchCoverage(plan: Plan, revision: number, evidence: Researc
   if (!storedLedger) {
     // Rebuilding from receipts has no earlier plan for matching renamed issues.
     if (attempts.some(a => a.revision !== revision)) {
-      ledger = carryCandidates(ledger, undefined, plan);
+      ledger = carryCandidates(ledger, undefined, plan, attempts);
     }
   }
   const out: Coverage = { policy_version: policy, revision, candidates: ledger.candidates, candidate_overflow: ledger.overflow,
     obligations: [], incomplete_attempts: [], effective_evidence: effectiveEvidence(currentEvidence), resolved_attempts: [], preparation_gaps: [],
     exploratory_gaps: current.filter(a => a.search_scope === 'exploratory' && (a.status === 'failed' || a.search?.status !== 'complete' || a.search?.has_more)) };
+  // A provider can return the same provisions together, separately or split
+  // across storage chunks. Plan one search per article, independent of packaging.
+  const provisions = new Map<string, { name: string; article: string; issues: Set<string> }>();
+  for (const e of currentEvidence.filter(hasStatuteAnchor)) {
+    const { name, articles } = e.statute_anchor;
+    for (const article of articles) {
+      const key = digest({ name, articles: [article] });
+      const entry = provisions.get(key) ?? { name, article, issues: new Set<string>() };
+      for (const id of e.issue_ids) entry.issues.add(id);
+      provisions.set(key, entry);
+    }
+  }
   for (const issue of plan.issues) {
-    const anchors = [...new Map(currentEvidence.filter(e => e.issue_ids.includes(issue.id) && hasStatuteAnchor(e))
-      .map(e => [digest({ name: e.statute_anchor!.name, articles: e.statute_anchor!.articles }), e.statute_anchor!])).values()];
+    const anchors = [...provisions].filter(([, a]) => a.issues.has(issue.id));
     if (!anchors.length) out.preparation_gaps.push({ issue_id: issue.id, code: 'ANCHOR_PENDING' });
-    for (const anchor of anchors) {
-      const anchorKey = digest({ name: anchor.name, articles: anchor.articles }), tax = isTaxLaw(anchor.name), local = anchor.name.startsWith('지방세');
+    for (const [anchorKey, anchor] of anchors) {
+      const tax = isTaxLaw(anchor.name), local = anchor.name.startsWith('지방세');
       // A legal-version subissue about the exact same observed statute/article does not
       // become an unrelated whole-article investigation just because its issue label differs.
       // Separate statutes (e.g. an independent VAT issue) never inherit this context.
-      const sharedTopic = currentEvidence.some(e => hasStatuteAnchor(e)
-        && digest({ name: e.statute_anchor.name, articles: e.statute_anchor.articles }) === anchorKey
-        && plan.issues.some(other => e.issue_ids.includes(other.id) && temporaryHomes(plan, other)));
-      const article = anchor.articles.join(' '), topic = temporaryHomes(plan, issue) || sharedTopic ? '일시적 2주택' : '';
+      const sharedTopic = plan.issues.some(other => anchor.issues.has(other.id) && temporaryHomes(plan, other));
+      const article = anchor.article, topic = sharedTopic ? '일시적 2주택' : '';
       const families: SearchFamily[] = tax ? ['court', 'administrative', 'adjudication'] : ['court'];
       const recipe = (family: SearchFamily, purpose: Obligation['purpose'], target?: ResearchEvidence, channel?: string) => {
         const key = target?.identity ? documentKey(target.identity) ?? target.evidence_id : undefined;
@@ -250,7 +257,7 @@ export function researchCoverage(plan: Plan, revision: number, evidence: Researc
       }
       recipe('statute', 'amendment');
       const seen = new Set<string>();
-      for (const e of currentEvidence.filter(e => e.issue_ids.includes(issue.id) && e.identity && e.identity.family !== 'statute' && e.body_scope !== 'discovery_only')) {
+      for (const e of out.effective_evidence.filter(e => e.issue_ids.includes(issue.id) && e.identity && e.identity.family !== 'statute' && e.body_scope !== 'discovery_only')) {
         const key = documentKey(e.identity!) ?? e.evidence_id;
         if (seen.has(key)) continue;
         const candidate = ledger.candidates.find(c => candidateBody(c, [e]).length);
@@ -278,22 +285,19 @@ export function researchCoverage(plan: Plan, revision: number, evidence: Researc
     if (attempt.status === 'pending') { out.incomplete_attempts.push(attempt); continue; }
     if (attempt.status !== 'failed' && (attempt.search ? attempt.search.status === 'complete' : attempt.status !== 'empty')) continue;
     const signature = attemptSignature(attempt);
-    if (!signature) {
-      const b = bodyReplacement(current, currentEvidence, attempt, index);
-      if (b) out.resolved_attempts.push({ attempt_id: attempt.attempt_id, resolved_by_attempt_id: b.attempt_id });
-      else out.incomplete_attempts.push(attempt);
-      continue;
-    }
     // A grouped success may cover a single failed issue, or separate retries may
     // cover different parts of a failed group. Never narrow the stored receipt.
     const replacements = new Set<string>();
     const missing = (attempt.required_issue_ids ?? attempt.issue_ids).filter(issue => {
-      const b = current.find((candidate, i) => i > index && candidate.tool === attempt.tool
-        && (candidate.purpose === attempt.purpose || (attempt.obligation_purpose && candidate.obligation_purpose === attempt.obligation_purpose
-          && candidate.purpose !== 'counter' && attempt.purpose !== 'counter'))
-        && candidate.search?.signature === signature && candidate.search.status === 'complete'
-        && accepted.some(o => o.issue_id === issue && (!attempt.obligation_purpose || o.purpose === attempt.obligation_purpose)
-          && o.attempt_ids.includes(candidate.attempt_id)));
+      // Accepted pages establish the obligation, including older retries
+      // recorded as exploratory. Counter and non-counter reads remain separate.
+      const b = !signature ? bodyReplacement(current, currentEvidence, attempt, index, [issue])
+        : current.find((candidate, i) => i > index && candidate.tool === attempt.tool
+          && (candidate.purpose === attempt.purpose || (attempt.obligation_purpose
+            && candidate.purpose !== 'counter' && attempt.purpose !== 'counter'))
+          && candidate.search?.signature === signature && candidate.search.status === 'complete'
+          && accepted.some(o => o.issue_id === issue && (!attempt.obligation_purpose || o.purpose === attempt.obligation_purpose)
+            && o.attempt_ids.includes(candidate.attempt_id)));
       if (b) replacements.add(b.attempt_id);
       return !b;
     });

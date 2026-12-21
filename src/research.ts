@@ -11,7 +11,8 @@ import { coveragePolicy, researchCoverage, nextRequiredResearchStep, candidateBo
 import { addCandidates, carryCandidates, confirmSearches, requiresCoreAdoption, type CandidateLedger } from './researchCandidates.js';
 import { observeSearch } from './researchSearch.js';
 import { searchFamily, normalizedSearch, registerSearch } from './researchSearchScope.js';
-import { requestedArticle } from './molegText.js';
+import { candidateRequirement, matchesStatuteRead } from './statuteRead.js';
+import { hasCompleteBody } from './researchBodyPolicy.js';
 import { splitDocument, storedBytes as bytes, verifyManifest, type DocumentManifest } from './researchStorage.js';
 import { researchProgress } from './researchProgress.js';
 import { documentKey, matchesDocumentNumber, matchesOltaLookup, object, short } from './researchIdentity.js';
@@ -212,16 +213,13 @@ export class ResearchService {
     const search = searchFamily(input.tool, input.arguments) === 'unknown' ? undefined
       : normalizedSearch(input.tool, input.arguments, this.provider.retrievalOutcomeMode?.enabled);
     const obligations = search ? this.coverage(old).obligations : [];
-    const article = expectedCandidate?.statute ? requestedArticle(input.arguments.jo) : undefined;
+    const previous = search ? old.attempts.filter(a => a.revision === revision) : [];
     const base: ResearchAttempt = { attempt_id: randomUUID(), revision, issue_ids: input.issue_ids, purpose: input.purpose,
       tool: input.tool, arguments_hash: digest(input.arguments), status: 'pending',
       ...(!search && input.obligation_id ? { obligation_id: input.obligation_id } : {}),
-      ...(expectedCandidate ? { requirement: { document_key: expectedCandidate.statute ? `moleg:statute:${expectedCandidate.statute.mst}` : expectedCandidate.key,
-        document_number: expectedCandidate.identity.document_number,
-        document_version: expectedCandidate.statute?.effective_date ?? expectedCandidate.identity.date,
-        ...(article ? { article } : {}),
-        role: 'document', date: null } } : {}) };
-    const attempt = search ? { ...base, ...registerSearch(input, search.signature, obligations, old.attempts) } : base;
+      ...(expectedCandidate ? { requirement: candidateRequirement(expectedCandidate, input.arguments) } : {}) };
+    const register = (signature: string) => ({ ...base, ...registerSearch(input, signature, obligations, previous) });
+    const attempt = search ? register(search.signature) : base;
     const started: Session = { ...old, state_version: old.state_version + 1,
       attempts: [...old.attempts, attempt], transient_reservation: this.limits.transientBytes, reservation: this.limits.metadataReserve,
       jobs: old.jobs.map(j => j.job_id === token ? { ...j, attempt_ids: [...j.attempt_ids, attempt.attempt_id] } : j) };
@@ -248,7 +246,7 @@ export class ResearchService {
       // A provider wrapper may advertise v1 only on the result. Never attach a
       // 10-row observation to the 20-row obligation provisionally matched at admission.
       const registration = observed && observed.signature !== attempt.search_signature
-        ? { ...base, ...registerSearch(input, observed.signature, obligations, old.attempts) } : attempt;
+        ? register(observed.signature) : attempt;
       observation = { ...registration, observed_at: new Date(this.now()).toISOString(), response_hash: adapted.response_hash, status: adapted.outcome,
         ...(adapted.error_code ? { error_code: adapted.error_code } : {}) };
       if (observed) {
@@ -288,8 +286,8 @@ export class ResearchService {
         const stored = splitDocument({ ...adapted, evidence_id: randomUUID(), revision, issue_ids: input.issue_ids, purpose: input.purpose,
           tool: input.tool, arguments_hash: attempt.arguments_hash, observed_at: observation.observed_at!, expires_at: started.expires_at }, this.limits.receiptBytes);
         chunks = stored.evidence; manifest = stored.manifest;
-        if (expectedCandidate?.statute && (!candidateBody(expectedCandidate, chunks).length
-          || (attempt.requirement?.article && !adapted.statute_anchor?.articles.includes(attempt.requirement.article))))
+        if (expectedCandidate?.statute && (expectedCandidate.identity.status === 'conflict'
+          || !chunks.some(e => hasCompleteBody(e) && matchesStatuteRead(e, attempt.requirement!, true))))
           throw new ServiceError(409, 'CANDIDATE_DOCUMENT_MISMATCH');
         observation.evidence_id = chunks[0].evidence_id; observation.evidence_ids = chunks.map(e => e.evidence_id);
       }
