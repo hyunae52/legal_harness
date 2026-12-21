@@ -1,10 +1,11 @@
 import { ServiceError } from './contracts.js';
-import type { ResearchTool } from './researchContracts.js';
+import { maxReuseEvidenceIds, type Plan, type ResearchTool } from './researchContracts.js';
 import type { ResearchEvidence } from './researchEvidence.js';
-import { storedBytes } from './researchStorage.js';
+import { hasRequirementSourceBody, type Requirement } from './researchRequirements.js';
+import { storedBytes, verifyManifest, type DocumentManifest } from './researchStorage.js';
 import { answerWritingGuide, researchReadingGuide } from './evidence.js';
 import { reviewRecoveryGuide } from './inputDiagnostics.js';
-import { buildStageGuide } from './stageGuides.js';
+import { buildStageGuide, type RequirementSourceGuide } from './stageGuides.js';
 
 type RecordValue = Record<string, any>;
 export const researchResponseContract = 'research-response-v3-fidelity-20261002';
@@ -17,6 +18,35 @@ function collections(state: RecordValue): Record<string, any[]> {
     worklist: state.review_worklist ?? [], manifests: state.manifests ?? [], jobs: state.jobs ?? [], requirements: state.requirements ?? [], requirement_history: state.requirement_history ?? [],
     evidence_index: (state.evidence_index ?? state.evidence ?? []).map((e: ResearchEvidence) => pick(e,
       ['evidence_id', 'manifest_id', 'document_id', 'document_version', 'revision', 'source_revision', 'issue_ids', 'body_scope', 'identity', 'observed_at'])) };
+}
+
+function requirementSourceGuide(state: RecordValue, requirements: (Requirement & { missing?: boolean })[],
+  canRetrieve: boolean): RequirementSourceGuide | undefined {
+  const plan: Plan | undefined = state.plan;
+  const pending = requirements.filter(r => r.status === 'unresolved' && r.missing !== false);
+  const hasUnmapped = pending.some(r => r.scope_status === 'unmapped');
+  const issues = (plan?.issues ?? []).filter(issue => hasUnmapped || pending.some(r => r.scope_status === 'current' && r.issue_id === issue.id));
+  if (!issues.length || state.pending) return undefined;
+
+  const evidence: ResearchEvidence[] = state.evidence ?? [];
+  const manifests: DocumentManifest[] = state.manifests ?? [];
+  const complete = new Map(manifests.filter(m => m.complete && verifyManifest(m, evidence)).map(m => [m.manifest_id, m]));
+  const candidates = evidence.filter(e => e.manifest_id && complete.has(e.manifest_id)
+    && hasRequirementSourceBody(e) && e.document_version !== 'unknown' && e.passages.some(p => p.body_scope === 'body_returned')).reverse();
+  const rebindable = candidates.filter(e => complete.get(e.manifest_id!)!.evidence_ids.length <= maxReuseEvidenceIds);
+  const reuseManifests = new Map<string, Pick<DocumentManifest, 'manifest_id' | 'evidence_ids'>>();
+  const steps = issues.map((issue): RequirementSourceGuide['issues'][number] => {
+    const current = candidates.find(e => e.revision === state.revision && e.issue_ids.includes(issue.id));
+    if (current) return { issue_id: issue.id, action: 'assess', evidence_id: current.evidence_id };
+    const saved = rebindable.find(e => e.issue_ids.includes(issue.id)) ?? rebindable[0];
+    if (saved) {
+      const { manifest_id, evidence_ids } = complete.get(saved.manifest_id!)!;
+      reuseManifests.set(manifest_id, { manifest_id, evidence_ids });
+      return { issue_id: issue.id, action: 'reuse', manifest_id };
+    }
+    return { issue_id: issue.id, action: canRetrieve ? 'retrieve' : 'review_with_gaps' };
+  });
+  return { issues: steps, ...(reuseManifests.size ? { reuse_manifests: [...reuseManifests.values()] } : {}) };
 }
 
 /** Public presentation only: the deterministic reviewer still consumes the entire server state. */
@@ -41,6 +71,11 @@ export function presentResearch(
     (e: RecordValue) => e.revision !== undefined && e.revision !== state.revision && isBodyEvidence(e),
   ).length;
   const hasUnmappedRequirements = lists.requirements.some((r: RecordValue) => r.scope_status === 'unmapped');
+  const available = state.recovery?.available_actions ?? [];
+  const retrievalAllowed = available.includes('retrieve');
+  // Search can proceed without storing another body; requirement assessment needs a receipt.
+  const requirementRetrievalAllowed = retrievalAllowed
+    && (state.recovery?.remaining_receipts ?? 1) > 0 && (state.recovery?.remaining_body_bytes ?? 1) > 0;
   if (name === 'get_legal_research' && input.evidence_ids) return { ...head, response_mode: 'selected_evidence',
     evidence: state.evidence, evidence_selection: state.evidence_selection,
     source_reading_guide: researchReadingGuide(state.evidence),
@@ -74,11 +109,12 @@ export function presentResearch(
         tool: name,
         nextAction: 'assess_requirements',
         pending: Boolean(state.pending),
-        retrievalAllowed: (state.recovery?.available_actions ?? []).includes('retrieve'),
+        retrievalAllowed: requirementRetrievalAllowed,
         hasMore,
         evidenceCount: currentEvidenceCount,
         priorRevisionEvidenceCount,
         hasUnmappedRequirements,
+        requirementSources: requirementSourceGuide(state, lists.requirements, requirementRetrievalAllowed),
       })
       : hasMore ? buildStageGuide({ tool: name, hasMore: true }) : undefined;
     return { ...head, response_mode: 'page', collection: input.view, items,
@@ -87,7 +123,7 @@ export function presentResearch(
         revision: state.revision, state_version: state.state_version, view: input.view, offset: end } : null } };
   }
   const progress = state.retrieval_progress ?? {}, interview = state.interview ?? {};
-  const available = state.recovery?.available_actions ?? [];
+  const assessingRequirements = interview.next_action === 'assess_requirements';
   const out: RecordValue = { ...head, response_mode: 'summary', recovery: state.recovery,
     ...(state.model_review ? { model_review: { ...pick(state.model_review, ['status', 'result', 'reviewer', 'review_number', 'accepted_count', 'remaining']),
       findings_count: state.model_review.findings?.length ?? 0, blocking_findings_count: state.model_review.findings?.filter((f: RecordValue) => f.blocking).length ?? 0,
@@ -114,13 +150,15 @@ export function presentResearch(
     profiles,
     pending: Boolean(state.pending),
     reviewCurrent: Boolean((state.last_review?.current && state.last_review?.status !== 'blocked') || state.ready_for_answer),
-    retrievalAllowed: available.includes('retrieve'),
+    retrievalAllowed: assessingRequirements ? requirementRetrievalAllowed : retrievalAllowed,
     hasNextStep: Boolean(progress.next_step),
     retryAfterMs: progress.retry_after_ms,
     anchorPending,
     evidenceCount: currentEvidenceCount,
     priorRevisionEvidenceCount,
     hasUnmappedRequirements,
+    requirementSources: assessingRequirements
+      ? requirementSourceGuide(state, lists.requirements, requirementRetrievalAllowed) : undefined,
     firstSession: opts.firstSession,
     hasDeferredNotice,
     reasoningV2Enabled: opts.reasoningV2Enabled,

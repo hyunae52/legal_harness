@@ -397,7 +397,7 @@ export class ResearchService {
       }
       const { plan, requirements } = profileRequirements(input.plan!, old.revision + 1, old.requirements);
       const next = { ...old, plan, requirements, requirement_history: this.requirementHistory(old, requirements, 'plan_revision', '전체 계획 변경. 필요성 근거는 현재 범위에서 재확인합니다.'),
-        revision: old.revision + 1, state_version: old.state_version + 1, last_review: null, deferrals: [], review_adopted_evidence_ids: [], ledger: carryCandidates(old.ledger, old.plan, plan) };
+        revision: old.revision + 1, state_version: old.state_version + 1, last_review: null, deferrals: [], review_adopted_evidence_ids: [], ledger: carryCandidates(old.ledger, old.plan, plan, old.attempts) };
       this.save(next); return this.view(next);
     }
     if (name === 'answer_legal_question') {
@@ -407,7 +407,7 @@ export class ResearchService {
       const next: Session = { ...old, plan, deferrals: answer.deferrals, revision: old.revision + Number(answer.changed_plan), state_version: old.state_version + 1,
         requirements, requirement_history: answer.changed_plan ? this.requirementHistory(old, requirements, 'plan_revision', '사용자 사실/날짜 답변 반영') : old.requirement_history,
         last_review: null, review_adopted_evidence_ids: answer.changed_plan ? [] : old.review_adopted_evidence_ids,
-        ledger: answer.changed_plan ? carryCandidates(old.ledger, old.plan, plan) : old.ledger };
+        ledger: answer.changed_plan ? carryCandidates(old.ledger, old.plan, plan, old.attempts) : old.ledger };
       this.save(next); return this.view(next);
     }
     if (name === 'research_legal_sources' || name === 'run_required_legal_research') {
