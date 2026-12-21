@@ -158,3 +158,90 @@ for (const order of ['valid first', 'rejected first', 'mixed request', 'both val
   s = await f.api('update_legal_research', s, { plan: original });
   verify(s, s.ledger);
 });
+
+test('a new shorter result cannot reopen a verified continuation timeout', async t => {
+  let round = 0, continuation = 0;
+  const f = coverageFixture((name, args) => {
+    if (name !== 'search_tax_interpretations') return providerResponse(name, args);
+    if (args.page === 1) {
+      if (++round === 3) throw new LawMcpError(504, 'MCP_TIMEOUT', 'later restart');
+      return providerResponse(name, args, round === 1 ? { total: 21, items: firstPage } : { total: 1, items: [ruling(1)] });
+    }
+    if (++continuation === 1) throw new LawMcpError(504, 'MCP_TIMEOUT', 'continuation');
+    return providerResponse(name, args, { total: 21, items: [ruling(21)] });
+  });
+  t.after(() => f.service.close());
+  let s = await f.law(await f.start());
+  const first = obligation(s, 'case').next_step;
+  s = await request(f, await fetchStep(f, s, first), 'case');
+  const failed = s.attempts.at(-1);
+  assert.equal(failed.status, 'failed');
+  s = await request(f, s, 'case');
+  const resolved = [{ attempt_id: failed.attempt_id, resolved_by_attempt_id: s.attempts.at(-1).attempt_id }];
+  assert.deepEqual(s.coverage.resolved_attempts, resolved);
+  s = await fetchStep(f, s, first);
+  assert.deepEqual(obligation(s, 'case').attempt_ids, [s.attempts.at(-1).attempt_id]);
+  assert.equal(obligation(s, 'case').candidate_ids.length, 1);
+  assert.deepEqual(s.coverage.incomplete_attempts, []);
+  assert.deepEqual(s.coverage.resolved_attempts, resolved);
+  s = await fetchStep(f, s, first);
+  assert.deepEqual(s.coverage.incomplete_attempts.map(a => a.attempt_id), [s.attempts.at(-1).attempt_id]);
+  assert.deepEqual(s.coverage.resolved_attempts, resolved);
+});
+
+test('an automatic context search resolves the same neutral obligation attempted as support', async t => {
+  const f = timeoutOnce(t);
+  let s = await f.law(await f.start());
+  s = await fetchStep(f, s, s.retrieval_progress.next_step, { purpose: 'support' });
+  const failed = s.attempts.at(-1);
+  assert.equal(failed.obligation_purpose, 'neutral');
+  s = await f.run(s, { max_steps: 1 });
+  const success = s.attempts.at(-1);
+  assert.equal(success.purpose, 'context');
+  assert.equal(success.obligation_purpose, 'neutral');
+  assert.deepEqual(s.coverage.incomplete_attempts, []);
+  assert.deepEqual(s.coverage.resolved_attempts, [{ attempt_id: failed.attempt_id, resolved_by_attempt_id: success.attempt_id }]);
+});
+
+test('a context search does not discharge a counter request with identical arguments', async t => {
+  const f = timeoutOnce(t);
+  let s = await f.law(await f.start());
+  const step = s.coverage.obligations.find(o => o.purpose === 'counter').next_step;
+  s = await fetchStep(f, s, step);
+  const failed = s.attempts.at(-1);
+  assert.equal(failed.obligation_purpose, 'counter');
+  s = await fetchStep(f, s, step, { purpose: 'context' });
+  assert.deepEqual(s.coverage.incomplete_attempts.map(a => a.attempt_id), [failed.attempt_id]);
+  s = await fetchStep(f, s, step);
+  assert.deepEqual(s.coverage.incomplete_attempts, []);
+});
+
+test('an automatic grouped MST body retry resolves an earlier timeout on just one issue', async t => {
+  let first = true;
+  const f = coverageFixture((name, args) => {
+    if (name === 'get_law_text' && args.mst && first) {
+      first = false;
+      throw new LawMcpError(504, 'MCP_TIMEOUT', 'single-issue candidate');
+    }
+    return providerResponse(name, args);
+  });
+  t.after(() => f.service.close());
+  let s = await twoIssues(f);
+  const step = s.coverage.obligations.find(o => o.purpose === 'amendment').next_step;
+  s = await fetchStep(f, s, step, { issue_ids: both });
+  const c = s.coverage.candidates.find(c => c.statute);
+  s = await fetchStep(f, s, { tool: 'get_law_text', arguments: { mst: c.statute.mst, jo: '제1조' }, issue_ids: ['case'],
+    purpose: 'context' }, { candidate_id: c.candidate_id });
+  const failed = s.attempts.at(-1);
+  assert.equal(failed.error_code, 'MCP_TIMEOUT');
+  s = await f.finish(s);
+  const retry = s.attempts.find(a => a.status === 'completed' && a.arguments_hash === failed.arguments_hash);
+  assert.deepEqual(retry.issue_ids, both);
+  assert.equal(s.retrieval_progress.state, 'ready_for_analysis');
+  assert.deepEqual(s.coverage.resolved_attempts, [{ attempt_id: failed.attempt_id, resolved_by_attempt_id: retry.attempt_id }]);
+  for (const change of [{ arguments_hash: 'different' }, { purpose: 'support' }, { issue_ids: ['second'] }]) {
+    const attempts = s.attempts.map(a => a === retry ? { ...a, ...change } : a);
+    const coverage = researchCoverage(s.plan, s.revision, s.evidence, attempts, s.ledger);
+    assert.deepEqual(coverage.incomplete_attempts.map(a => a.attempt_id), [failed.attempt_id]);
+  }
+});

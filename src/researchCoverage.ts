@@ -185,11 +185,15 @@ export function researchCoverage(plan: Plan, revision: number, evidence: Researc
       ledger = carryCandidates(ledger, undefined, plan);
     }
   }
-  const bodyReplacement = (a: ResearchAttempt) => current.find(b => !b.search && b.attempt_id !== a.attempt_id && b.purpose === a.purpose
-    && digest([...b.issue_ids].sort()) === digest([...a.issue_ids].sort()) && ['completed', 'empty'].includes(b.status)
-    && ((b.tool === a.tool && b.arguments_hash === a.arguments_hash
+  const sameIssues = (a: ResearchAttempt, b: ResearchAttempt) => a.issue_ids.length === b.issue_ids.length && a.issue_ids.every(id => b.issue_ids.includes(id));
+  const groupedStatute = (a: ResearchAttempt, b: ResearchAttempt) => a.tool === 'get_law_text' && a.requirement?.document_key.startsWith('moleg:statute:')
+    && b.tool === a.tool && b.arguments_hash === a.arguments_hash && a.issue_ids.every(id => b.issue_ids.includes(id));
+  const bodyReplacement = (a: ResearchAttempt, index: number) => current.find((b, i) => !b.search && b.attempt_id !== a.attempt_id && b.purpose === a.purpose
+    && ['completed', 'empty'].includes(b.status)
+    && ((sameIssues(a, b) && b.tool === a.tool && b.arguments_hash === a.arguments_hash
       && (b.evidence_ids ?? [b.evidence_id]).some(id => currentEvidence.some(e => e.evidence_id === id && e.body_scope === 'body_returned')))
-      || (a.requirement && (b.evidence_ids ?? [b.evidence_id]).some(id => currentEvidence.some(e => e.evidence_id === id
+      || (a.requirement && (sameIssues(a, b) || (i > index && groupedStatute(a, b)))
+        && (b.evidence_ids ?? [b.evidence_id]).some(id => currentEvidence.some(e => e.evidence_id === id
         && e.body_scope === 'body_returned' && e.identity?.status === 'observed' && documentKey(e.identity) === a.requirement!.document_key
         && (!a.requirement!.document_number || e.identity.document_number === a.requirement!.document_number)
         && e.document_version !== 'unknown' && (!a.requirement!.document_version || e.document_version.replace(/-/g, '') === a.requirement!.document_version.replace(/-/g, ''))
@@ -344,15 +348,16 @@ export function researchCoverage(plan: Plan, revision: number, evidence: Researc
       }
     }
   }
-  // Use only pages selected by the obligation. An old success, a broader query or
-  // a discarded continuation cannot retire a failed retry, even with shared IDs.
+  // Earlier verified pages only prove a retry succeeded. They never count as
+  // current search results or clear failures that happened after that success.
+  const accepted = [...out.obligations, ...current.flatMap(a => a.confirmed_pages ?? [])];
   for (const [index, attempt] of current.entries()) {
     if (attempt.search_scope === 'exploratory') continue;
     if (attempt.status === 'pending') { out.incomplete_attempts.push(attempt); continue; }
     if (attempt.status !== 'failed' && (attempt.search ? attempt.search.status === 'complete' : attempt.status !== 'empty')) continue;
     const signature = attempt.search?.signature ?? attempt.search_signature;
     if (!signature) {
-      const b = bodyReplacement(attempt);
+      const b = bodyReplacement(attempt, index);
       if (b) out.resolved_attempts.push({ attempt_id: attempt.attempt_id, resolved_by_attempt_id: b.attempt_id });
       else out.incomplete_attempts.push(attempt);
       continue;
@@ -361,9 +366,11 @@ export function researchCoverage(plan: Plan, revision: number, evidence: Researc
     // cover different parts of a failed group. Never narrow the stored receipt.
     const replacements = new Set<string>();
     const missing = (attempt.required_issue_ids ?? attempt.issue_ids).filter(issue => {
-      const b = current.find((candidate, i) => i > index && candidate.tool === attempt.tool && candidate.purpose === attempt.purpose
+      const b = current.find((candidate, i) => i > index && candidate.tool === attempt.tool
+        && (candidate.purpose === attempt.purpose || (attempt.obligation_purpose && candidate.obligation_purpose === attempt.obligation_purpose
+          && candidate.purpose !== 'counter' && attempt.purpose !== 'counter'))
         && candidate.search?.signature === signature && candidate.search.status === 'complete'
-        && out.obligations.some(o => o.issue_id === issue && (!attempt.obligation_purpose || o.purpose === attempt.obligation_purpose)
+        && accepted.some(o => o.issue_id === issue && (!attempt.obligation_purpose || o.purpose === attempt.obligation_purpose)
           && o.attempt_ids.includes(candidate.attempt_id)));
       if (b) replacements.add(b.attempt_id);
       return !b;
