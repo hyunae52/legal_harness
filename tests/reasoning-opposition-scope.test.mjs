@@ -23,6 +23,24 @@ test('v2 opposition links must come from the current revision’s counter search
   assert.equal((await review(f, input)).status, 'structurally_complete');
 });
 
+test('an accepted current page can support a draft while follow-up searches still block completion', async t => {
+  const f = await reasoningFixture(); t.after(() => f.service.close());
+  const plan = structuredClone(f.state.plan);
+  plan.issues[0].question += ' 수정';
+  const revised = await f.api('update_legal_research', f.state, { plan });
+  const anchored = await f.law(revised);
+  const step = anchored.coverage.obligations.find(o => o.purpose === 'counter').next_step;
+  const current = await f.api('research_legal_sources', anchored, {
+    tool: step.tool, arguments: step.arguments, purpose: step.purpose, issue_ids: step.issue_ids,
+  });
+  const counter = current.coverage.obligations.find(o => o.purpose === 'counter');
+  assert.ok(counter.next_step);
+  assert.deepEqual(counter.attempt_ids, [current.attempts.at(-1).attempt_id]);
+  const result = await review(f, reasoningInput(current));
+  assert.ok(result.findings.some(finding => finding.code === 'COUNTER_RESEARCH_REQUIRED'));
+  assert.equal(result.ready_for_answer, false);
+});
+
 test('a superseded counter receipt cannot replace a currently accepted page within one revision', async t => {
   const f = await reasoningFixture(); t.after(() => f.service.close());
   const prior = f.input.analysis[0].strongest_opposition.search_attempt_ids;

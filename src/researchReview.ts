@@ -130,9 +130,10 @@ export function inspectResearch(input: ReviewInput, plan: Plan, evidence: Resear
     if (input.reasoning_contract_version === 2) {
       for (const citation of reasoningCitations(analysis, input.answer_blocks)) checkCitation(citation, 'reasoning_v2');
       inspectApplication(analysis, plan, evidence, requirements, block, gap);
-      // Coverage selects the accepted pages for this issue and revision. The
-      // session history also contains older plans and superseded searches.
-      const counterAttemptIds = new Set(counterSearch.filter(isCoverageComplete).flatMap(o => o.attempt_ids));
+      // Coverage includes only accepted pages for this issue and revision.
+      // A draft can reference those pages while COUNTER_RESEARCH_REQUIRED
+      // still blocks completion until all outstanding searches are finished.
+      const counterAttemptIds = new Set(counterSearch.flatMap(o => o.attempt_ids));
       inspectConflicts(analysis, evidence, counterAttemptIds, block, gap);
     }
     inspectLegalApplicability(analysis, { ...effectiveIssue, required_date_roles: [...new Set([...effectiveIssue.required_date_roles, ...newDateRoles(analysis)])] },
