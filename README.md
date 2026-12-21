@@ -1,5 +1,7 @@
 # Legal Harness
 
+[조사와 검수 흐름](docs/RESEARCH_ARCHITECTURE.md) · [서버 코드 의존 관계](docs/CODE_GRAPH.md)
+
 운영 코드의 main 반영 후 검증·자동 배포 절차는 [자동 배포 안내](docs/AUTO_DEPLOY.md)를 참고하세요.
 
 > **Limited beta:** 소스와 공개 조회 엔드포인트는 사용할 수 있지만 정식 세무 자문 서비스나
