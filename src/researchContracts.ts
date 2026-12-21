@@ -72,8 +72,9 @@ const assessment = { status: z.enum(['addressed', 'unresolved', 'not_required'])
 const citedAssessment = z.object({ status: z.enum(['addressed', 'unresolved']), reason: text(2000),
   citations: z.array(Citation).max(8), search_attempt_ids: z.array(uuid).max(40).optional() }).strict();
 const LegalBasis = z.object({
-  statutes: z.array(z.object({ citation: Citation, version: text(100), date_roles: ids(12), reason: text(2000) }).strict()).max(8),
-  temporal_application: citedAssessment,
+  // An amendment may require a separate citation per article, up to the session receipt budget.
+  statutes: z.array(z.object({ citation: Citation, version: text(100), date_roles: ids(12), reason: text(2000) }).strict()).max(32),
+  temporal_application: citedAssessment.extend({ citations: z.array(Citation).max(32) }),
   authorities: z.array(z.object({ evidence_id: uuid,
     kind: z.enum(['supreme_court', 'lower_court', 'constitutional_court', 'tax_appeal', 'administrative_interpretation', 'other']),
     disposition: z.enum(['applied', 'analogy', 'distinguished', 'unresolved']), statute_evidence_ids: z.array(uuid).max(8),

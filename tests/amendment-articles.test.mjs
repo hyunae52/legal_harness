@@ -86,6 +86,45 @@ test('an earlier article cannot resolve a timeout or a mismatched response for a
   assert.equal(s.retrieval_progress.state, 'ready_for_analysis');
 });
 
+test('an unavailable first article stays missing while later amendment articles are still read', async t => {
+  const f = coverageFixture((tool, args) => {
+    if (tool === 'get_law_text' && args.mst && args.jo === '제1조')
+      throw new LawMcpError(404, 'NOT_FOUND', 'fixture');
+    return amendment(tool, args);
+  });
+  t.after(() => f.service.close());
+  let s = await read(f, await f.law(await f.start()), { lawId: '100', jo: '제2조' });
+  s = await finish(f, s);
+  assert.deepEqual(f.calls.filter(c => c.args.mst).map(c => c.args.jo), ['제1조', '제2조']);
+  assert.equal(s.retrieval_progress.state, 'source_gaps');
+  assert.equal(s.review_worklist[0].next_missing_article, '제1조');
+  assert.equal(s.review_worklist[0].status, 'body_required');
+  assert.equal(s.coverage.incomplete_attempts.length, 1);
+});
+
+test('a review can cite all nine version/article pairs in a three-version investigation', async t => {
+  const f = coverageFixture((tool, args) => {
+    const response = amendment(tool, args);
+    if (tool === 'search_law') {
+      response.result.content[0].text = '검색 결과 (총 3건)\n' + [1, 2, 3].map(i =>
+        i + '. 합성법\n   - 법령ID: 100\n   - MST: 20' + i + '\n   - 공포일: 20200101 / 시행일: 202' + i + '0101\n').join('');
+    }
+    if (tool === 'get_law_text') {
+      const block = response.result.content[0];
+      block.text = block.text.replace('소득세법', '합성법');
+      if (args.mst) block.text = block.text.replace('20250101', '202' + args.mst.at(-1) + '0101');
+    }
+    return response;
+  });
+  t.after(() => f.service.close());
+  let s = await f.start();
+  for (const jo of ['제1조', '제2조', '제3조']) s = await read(f, s, { lawId: '100', jo });
+  s = await finish(f, s);
+  assert.equal(s.evidence.filter(e => e.statute_anchor?.mst).length, 9);
+  assert.equal(s.retrieval_progress.state, 'ready_for_analysis');
+  assert.equal((await review(f, s)).status, 'structurally_complete');
+});
+
 test('two issues about the same statute only acquire amendment articles in their own scope', async t => {
   const f = coverageFixture(amendment);
   t.after(() => f.service.close());
