@@ -15,6 +15,21 @@ test('Pro F-5: independent issuer and court conflicts cannot become Supreme Cour
   assert.equal(identityFromDocument({ ...doc, court: undefined }, 'nts', 'tax_document').kind, 'supreme_court');
 });
 
+test('the coverage fixture waits for an asynchronous job without repeating a search', async t => {
+  const control = coverageFixture();
+  const delayed = coverageFixture(async (name, args) => {
+    if (name === 'search_decisions' && delayed.calls.length === 2)
+      await new Promise(resolve => setTimeout(resolve, 20));
+    return providerResponse(name, args);
+  }, { limits: { yieldMs: 1 } });
+  t.after(() => { control.service.close(); delayed.service.close(); });
+  await control.finish(await control.law(await control.start()));
+  const pending = await delayed.run(await delayed.law(await delayed.start()));
+  assert.equal(pending.pending, true);
+  assert.equal((await delayed.finish(pending)).pending, false);
+  assert.deepEqual(delayed.calls, control.calls);
+});
+
 test('Pro F-6: an expired in-flight call keeps its reservation until actual settlement', async () => {
   let now = 1, finish, calls = 0;
   const gate = new Promise(resolve => { finish = resolve; });

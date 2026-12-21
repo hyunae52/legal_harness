@@ -24,7 +24,19 @@ export function coverageFixture(operation, options = {}) {
   const run = async (s, args = {}) => api('run_required_legal_research', s, { request_id: randomUUID(), max_steps: 4, ...args });
   const finish = async s => {
     for (let n = 0; n < 12; n++) {
-      if (s.coverage.obligations.length && s.coverage.obligations.every(o => o.status.startsWith('completed')) && !s.pending
+      // A cold provider can outlast the synchronous response window. Poll the
+      // existing job without spending a request ID or changing the call budget.
+      if (s.pending) {
+        const jobId = s.job?.job_id, deadline = Date.now() + 60_000;
+        while (s.pending) {
+          if (Date.now() >= deadline) throw new Error('Fixture job did not settle within its budget');
+          await new Promise(resolve => setTimeout(resolve, 100));
+          s = await service.run('get_legal_research', coverageActor, { research_id: s.research_id });
+        }
+        s.job = s.jobs.find(j => j.job_id === jobId);
+        if (s.job?.status === 'failed') return s;
+      }
+      if (s.coverage.obligations.length && s.coverage.obligations.every(o => o.status.startsWith('completed'))
         && s.coverage.candidates.every(c => c.discovery_role === 'exploratory' || s.evidence.some(e => e.revision === s.revision && e.body_scope === 'body_returned'
           && e.identity && (`${e.identity.namespace}:${e.identity.family}:${e.identity.document_id}` === c.key
             || (c.statute && e.document_id === c.statute.mst && e.statute_anchor?.name === c.statute.name))))) return s;
