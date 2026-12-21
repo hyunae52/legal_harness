@@ -85,9 +85,10 @@ test('cold discover does not spend a second provider timeout after catalog failu
   assert.equal(calls, 0);
 });
 
-test('a failed cold law catalog leaves usable tools visible until discovery recovers', async t => {
+for (const [status, code] of [[503, 'MCP_UNAVAILABLE'], [504, 'MCP_TIMEOUT'], [502, 'MCP_CONNECTION_ERROR']])
+test(`a failed cold law catalog leaves usable tools visible until discovery recovers (${code})`, async t => {
   let cold = true;
-  const unavailable = new LawMcpError(503, 'MCP_UNAVAILABLE', 'Offline law fixture');
+  const unavailable = new LawMcpError(status, code, 'Offline law fixture');
   const law = {
     listTools: async () => {
       if (cold) throw unavailable;
@@ -106,11 +107,15 @@ test('a failed cold law catalog leaves usable tools visible until discovery reco
 
   const partial = await mcp.listTools();
   const catalogKey = 'legal-harness/catalog';
-  const metadata = { status: 'partial', unavailable: ['law'], code: 'MCP_UNAVAILABLE' };
+  const metadata = { status: 'partial', unavailable: ['law'], code };
   assert.deepEqual(partial._meta[catalogKey], metadata);
   const names = partial.tools.map(tool => tool.name);
   assert.ok(names.includes('get_tax_document') && names.includes('start_legal_research'));
   assert.ok(!names.includes('get_law_text'));
+  const decisions = partial.tools.find(tool => tool.name === 'search_tax_decisions');
+  assert.ok(decisions.description.length <= 160);
+  assert.equal(decisions.inputSchema.properties.query.type, 'string');
+  assert.equal('anyOf' in decisions.inputSchema.properties.query, false);
   const rest = await fetch(origin + '/api/tools');
   assert.equal(rest.status, 200);
   assert.deepEqual((await rest.json()).data._meta[catalogKey], metadata);
@@ -118,10 +123,11 @@ test('a failed cold law catalog leaves usable tools visible until discovery reco
   assert.equal(result.structuredContent.document.answer, 'fixture answer');
   const missing = await mcp.callTool({ name: 'get_law_text', arguments: { lawId: '001586' } });
   assert.equal(missing.isError, true);
-  assert.match(missing.content[0].text, /MCP_UNAVAILABLE/);
+  assert.ok(missing.content[0].text.includes(code));
 
   cold = false;
   const full = await mcp.listTools();
   assert.equal(full._meta?.[catalogKey], undefined);
   assert.ok(full.tools.some(tool => tool.name === 'get_law_text'));
+  assert.deepEqual(partial.tools, full.tools.filter(tool => tool.name !== 'get_law_text'));
 });
