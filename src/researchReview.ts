@@ -173,6 +173,8 @@ export function inspectResearch(input: ReviewInput, plan: Plan, evidence: Resear
   const { findings: scopeFindings, ...scopeStatus } = scopeCompletion;
   findings.push(...scopeFindings);
   const blockingScopeFindings = input.reasoning_contract_version !== 2 || plan.scope_review?.mode !== 'question' ? findings : findings.filter(f => {
+    // A separate notice may stay open, but readiness binds every rendered block.
+    if (f.severity === 'blocked' && input.answer_blocks?.some(b => b.issue_id === f.issue_id)) return true;
     if (f.scope_track_id && plan.scope_review?.tracks.some(t => t.id === f.scope_track_id && t.relation === 'independent_notice')) return false;
     const tracks = plan.scope_review?.tracks.filter(t => t.issue_id === f.issue_id) ?? [];
     return !f.issue_id || !tracks.length || tracks.some(t => t.relation !== 'independent_notice');

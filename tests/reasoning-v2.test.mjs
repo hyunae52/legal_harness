@@ -3,7 +3,7 @@ import test from 'node:test';
 import { randomUUID } from 'node:crypto';
 import { researchSchemas, researchTools } from '../dist/researchContracts.js';
 import { reasoningFixture, reasoningInput, review, prepare, readAll, submit, status } from './fixtures/reasoning-v2.mjs';
-import { coverageActor, coverageReview } from './fixtures/authority-provider.mjs';
+import { coverageActor, coverageFixture, coveragePlan, coverageReview } from './fixtures/authority-provider.mjs';
 import { digest } from '../dist/contracts.js';
 import { evaluateTests, inspectApplication } from '../dist/reasoningApplication.js';
 import { admitReceipt, emptyReasoningState, findingView } from '../dist/reasoningReviewState.js';
@@ -289,6 +289,44 @@ test('IR-10/25: declared independent notice can remain open, but promoting its l
   const before = await status(f), changed = await f.api('update_legal_research', before, { expected_state_version: before.state_version,
     scope_promotions: [{ track_id: 'notice', issue_id: 'case' }] });
   assert.equal(changed.revision, before.revision); assert.equal(changed.structure_current, false); assert.equal(changed.ready_for_answer, false);
+});
+
+test('an open independent notice may appear in the answer only without blocking contradictions', async t => {
+  const f = coverageFixture(undefined, { reasoningV2Enabled: true });
+  t.after(() => f.service.close());
+  const plan = coveragePlan();
+  plan.issues.push({ ...plan.issues[0], id: 'extra', question: '독립된 참고 안내' });
+  plan.scope_review.tracks.push({ ...plan.scope_review.tracks[0], id: 'notice', relation: 'independent_notice',
+    issue_id: 'extra', legal_question: '독립된 참고 안내' });
+  f.state = await f.finish(await f.api('research_legal_sources', await f.start(plan), { issue_ids: ['case', 'extra'],
+    purpose: 'timing', tool: 'get_law_text', arguments: { lawId: '100', jo: '제1조' } }));
+  const input = f.input = reasoningInput(f.state);
+  const extra = structuredClone(input.analysis[0]);
+  extra.issue_id = 'extra';
+  extra.strongest_opposition.search_attempt_ids = f.state.coverage.obligations
+    .filter(o => o.issue_id === 'extra' && o.purpose === 'counter').flatMap(o => o.attempt_ids);
+  const claim = extra.claims[0];
+  claim.id = 'extra_claim';
+  claim.test_result = 'not_satisfied';
+  claim.text = '별도 취득 요건은 충족하지 않습니다.';
+  input.analysis.push(extra);
+  input.scope_assessments.push({ track_id: 'notice', status: 'unresolved', reason: '별도 안내', fact_ids: [], evidence_ids: [] });
+  const block = { ...input.answer_blocks[0], id: 'notice_claim', issue_id: 'extra', claim_ids: [claim.id], text: claim.text };
+  input.answer_blocks.push(block);
+  input.draft_answer = input.answer_blocks.map(b => b.text).join('\n\n');
+  const result = await review(f);
+  assert.ok(result.findings.some(x => x.issue_id === 'extra' && x.code === 'TEST_RESULT_MISMATCH' && x.severity === 'blocked'));
+  assert.equal(result.status, 'blocked');
+  const packet = await prepare(f);
+  await readAll(f, packet);
+  assert.equal((await submit(f, packet)).response.ready_for_answer, false);
+
+  claim.test_result = 'satisfied';
+  block.text = claim.text = '별도 취득 요건을 충족합니다.';
+  input.draft_answer = input.answer_blocks.map(b => b.text).join('\n\n');
+  const corrected = await review(f);
+  assert.equal(corrected.status, 'structurally_complete');
+  assert.equal(corrected.declared_scope_review_complete, false);
 });
 
 test('IR-14/28: expiry denies even accepted receipt replay', async t => {
