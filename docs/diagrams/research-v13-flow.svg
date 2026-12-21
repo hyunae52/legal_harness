@@ -1,0 +1,87 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1480" height="1000" viewBox="0 0 1480 1000" role="img">
+<title>법률 조사에서 답변 검수까지</title>
+<style>text{font-family:Malgun Gothic,Noto Sans KR,sans-serif;fill:#162d45}.code{font-family:Consolas,monospace}.bold{font-weight:700}</style>
+<defs>
+<marker id="a" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
+<path d="M1 1L7 4 1 7" fill="none" stroke="#66869c" stroke-width="1.4"/>
+</marker>
+</defs>
+<rect x="0" y="0" width="1480" height="1000" rx="0" fill="#f6f9fb" stroke="none"/>
+<rect x="0" y="0" width="1480" height="7" rx="0" fill="#158172" stroke="none"/>
+<text class="bold code" x="57" y="56" font-size="18" style="fill:#137568">LEGAL HARNESS    /    RESEARCH V13</text>
+<text class="bold" x="55" y="117" font-size="43" style="fill:#102e47">법률 조사에서 답변 검수까지</text>
+<text class="" x="57" y="161" font-size="22" style="fill:#3d576c">숫자와 화살표를 따라 읽으면 각 단계의 입력과 다음 단계로 넘기는 조건을 확인할 수 있다.</text>
+<rect x="56" y="209" width="388" height="174" rx="15" fill="white" stroke="#cbd9e4"/>
+<rect x="76" y="227" width="50" height="34" rx="7" fill="#ebf3fa" stroke="none"/>
+<text class="bold code" x="88" y="251" font-size="20" style="fill:#204d78">01</text>
+<text class="bold" x="139" y="252" font-size="23" style="fill:#204d78">조사 범위 설정</text>
+<text class="" x="78" y="300" font-size="18" style="fill:#162d45">질문을 쟁점으로 나누고 필요한</text>
+<text class="" x="78" y="328" font-size="18" style="fill:#162d45">사실과 기준일을 정한다.</text>
+<text class="code" x="79" y="361" font-size="16" style="fill:#466179">research.ts · researchInterview.ts</text>
+<path d="M452 296L536 296" stroke-width="2.7" fill="none" stroke="#66869c" marker-end="url(#a)"/>
+<rect x="546" y="209" width="388" height="174" rx="15" fill="white" stroke="#cbd9e4"/>
+<rect x="566" y="227" width="50" height="34" rx="7" fill="#ebf3fa" stroke="none"/>
+<text class="bold code" x="578" y="251" font-size="20" style="fill:#204d78">02</text>
+<text class="bold" x="629" y="252" font-size="23" style="fill:#204d78">원문 조회</text>
+<text class="" x="568" y="300" font-size="18" style="fill:#162d45">법령·판례·세법 문서를 읽고</text>
+<text class="" x="568" y="328" font-size="18" style="fill:#162d45">출처와 시행일을 확인한다.</text>
+<text class="code" x="569" y="361" font-size="16" style="fill:#466179">researchEvidence.ts</text>
+<path d="M942 296L1026 296" stroke-width="2.7" fill="none" stroke="#66869c" marker-end="url(#a)"/>
+<rect x="1036" y="209" width="388" height="174" rx="15" fill="white" stroke="#cbd9e4"/>
+<rect x="1056" y="227" width="50" height="34" rx="7" fill="#ebf3fa" stroke="none"/>
+<text class="bold code" x="1068" y="251" font-size="20" style="fill:#204d78">03</text>
+<text class="bold" x="1119" y="252" font-size="23" style="fill:#204d78">본문 판정</text>
+<text class="" x="1058" y="300" font-size="18" style="fill:#162d45">제목과 인용을 구분하고</text>
+<text class="" x="1058" y="328" font-size="18" style="fill:#162d45">잘린 본문과 빠진 시점을 남긴다.</text>
+<text class="code" x="1059" y="361" font-size="16" style="fill:#466179">researchBodyPolicy.ts</text>
+<path d="M1230 388L1230 438" stroke-width="2.7" fill="none" stroke="#66869c" marker-end="url(#a)"/>
+<rect x="1036" y="446" width="388" height="174" rx="15" fill="white" stroke="#cbd9e4"/>
+<rect x="1056" y="464" width="50" height="34" rx="7" fill="#e7f5f1" stroke="none"/>
+<text class="bold code" x="1068" y="488" font-size="20" style="fill:#00786a">04</text>
+<text class="bold" x="1119" y="489" font-size="23" style="fill:#00786a">필수 검색 결정</text>
+<text class="" x="1058" y="537" font-size="18" style="fill:#162d45">직접 읽은 조문을 기준으로</text>
+<text class="" x="1058" y="565" font-size="18" style="fill:#162d45">판례·해석·반대 자료를 찾는다.</text>
+<text class="code" x="1059" y="598" font-size="16" style="fill:#466179">researchCoverage.ts</text>
+<path d="M1028 533L944 533" stroke-width="2.7" fill="none" stroke="#66869c" marker-end="url(#a)"/>
+<rect x="546" y="446" width="388" height="174" rx="15" fill="white" stroke="#cbd9e4"/>
+<rect x="566" y="464" width="50" height="34" rx="7" fill="#e7f5f1" stroke="none"/>
+<text class="bold code" x="578" y="488" font-size="20" style="fill:#00786a">05</text>
+<text class="bold" x="629" y="489" font-size="23" style="fill:#00786a">검색 범위 확인</text>
+<text class="" x="568" y="537" font-size="18" style="fill:#162d45">같은 조건의 재시도를 연결하고</text>
+<text class="" x="568" y="565" font-size="18" style="fill:#162d45">페이지 누락과 중복을 확인한다.</text>
+<text class="code" x="569" y="598" font-size="16" style="fill:#466179">researchSearchScope.ts</text>
+<path d="M538 533L454 533" stroke-width="2.7" fill="none" stroke="#66869c" marker-end="url(#a)"/>
+<rect x="56" y="446" width="388" height="174" rx="15" fill="white" stroke="#cbd9e4"/>
+<rect x="76" y="464" width="50" height="34" rx="7" fill="#e7f5f1" stroke="none"/>
+<text class="bold code" x="88" y="488" font-size="20" style="fill:#00786a">06</text>
+<text class="bold" x="139" y="489" font-size="23" style="fill:#00786a">필수 후보 보존</text>
+<text class="" x="78" y="537" font-size="18" style="fill:#162d45">검색이 나중에 0건을 반환해도</text>
+<text class="" x="78" y="565" font-size="18" style="fill:#162d45">채택된 판례의 본문은 확인한다.</text>
+<text class="code" x="79" y="598" font-size="16" style="fill:#466179">researchCandidates.ts</text>
+<path d="M250 625L250 675" stroke-width="2.7" fill="none" stroke="#66869c" marker-end="url(#a)"/>
+<rect x="56" y="683" width="388" height="174" rx="15" fill="white" stroke="#cbd9e4"/>
+<rect x="76" y="701" width="50" height="34" rx="7" fill="#f8f1e5" stroke="none"/>
+<text class="bold code" x="88" y="725" font-size="20" style="fill:#7d5524">07</text>
+<text class="bold" x="139" y="726" font-size="23" style="fill:#7d5524">근거 연결</text>
+<text class="" x="78" y="774" font-size="18" style="fill:#162d45">요건 해제와 재확인 인용이</text>
+<text class="" x="78" y="802" font-size="18" style="fill:#162d45">조사한 조문과 일치해야 한다.</text>
+<text class="code" x="79" y="835" font-size="16" style="fill:#466179">researchReview.ts</text>
+<path d="M452 770L536 770" stroke-width="2.7" fill="none" stroke="#66869c" marker-end="url(#a)"/>
+<rect x="546" y="683" width="388" height="174" rx="15" fill="white" stroke="#cbd9e4"/>
+<rect x="566" y="701" width="50" height="34" rx="7" fill="#f8f1e5" stroke="none"/>
+<text class="bold code" x="578" y="725" font-size="20" style="fill:#7d5524">08</text>
+<text class="bold" x="629" y="726" font-size="23" style="fill:#7d5524">적용 시점과 범위</text>
+<text class="" x="568" y="774" font-size="18" style="fill:#162d45">개정·후속 자료와 적용 근거를</text>
+<text class="" x="568" y="802" font-size="18" style="fill:#162d45">각 쟁점에 맞춰 검수한다.</text>
+<text class="code" x="569" y="835" font-size="16" style="fill:#466179">legalApplicability.ts</text>
+<path d="M942 770L1026 770" stroke-width="2.7" fill="none" stroke="#66869c" marker-end="url(#a)"/>
+<rect x="1036" y="683" width="388" height="174" rx="15" fill="white" stroke="#cbd9e4"/>
+<rect x="1056" y="701" width="50" height="34" rx="7" fill="#f8f1e5" stroke="none"/>
+<text class="bold code" x="1068" y="725" font-size="20" style="fill:#7d5524">09</text>
+<text class="bold" x="1119" y="726" font-size="23" style="fill:#7d5524">구조 검수 결과</text>
+<text class="" x="1058" y="774" font-size="18" style="fill:#162d45">공백이 있으면 보완을 요청하고</text>
+<text class="" x="1058" y="802" font-size="18" style="fill:#162d45">충족하면 구조 검수를 마친다.</text>
+<text class="code" x="1059" y="835" font-size="16" style="fill:#466179">scopeCompletion.ts · researchReview.ts</text>
+<rect x="55" y="902" width="1370" height="2" rx="0" fill="#cedee7" stroke="none"/>
+<text class="" x="56" y="949" font-size="20" style="fill:#344e60">미확인 조문은 02로, 누락된 검색은 04로 돌아간다. 구조 검수 통과 후에도 법률 해석과 인용의 의미는 별도로 확인한다.</text>
+</svg>
