@@ -7,7 +7,7 @@ import { adaptResearchEvidence, researchSourceTools, type ResearchEvidence, type
 import { inspectResearch, coreEvidenceIds } from './researchReview.js';
 import { interviewState, applyInterviewAnswer, type Deferral } from './researchInterview.js';
 import { actorBudgetKey } from './publicAccess.js';
-import { coveragePolicy, researchCoverage, addCandidates, promoteCandidate, carryCandidates, nextRequiredResearchStep, candidateBody, requiresCoreAdoption, type CandidateLedger } from './researchCoverage.js';
+import { coveragePolicy, researchCoverage, addCandidates, promoteCandidate, carryCandidates, nextRequiredResearchStep, candidateBody, requiresCoreAdoption, isCoverageComplete, type CandidateLedger } from './researchCoverage.js';
 import { observeSearch, searchFamily, normalizedSearch } from './researchSearch.js';
 import { splitDocument, storedBytes as bytes, verifyManifest, type DocumentManifest } from './researchStorage.js';
 import { researchProgress } from './researchProgress.js';
@@ -201,14 +201,16 @@ export class ResearchService {
       : localLookup ? localCandidate(localNumber) : ntsCandidates.length === 1 ? ntsCandidates[0] : undefined;
     if (input.candidate_id && !expectedCandidate) throw new ServiceError(400, 'CANDIDATE_NOT_FOUND');
     const search = searchFamily(input.tool, input.arguments) !== 'unknown' ? normalizedSearch(input.tool, input.arguments) : undefined;
-    const requiredSearch = search ? this.coverage(old).obligations.find(o => input.issue_ids.includes(o.issue_id)
+    const requiredSearches = search ? this.coverage(old).obligations.filter(o => input.issue_ids.includes(o.issue_id)
       && (o.purpose !== 'counter' || input.purpose === 'counter')
       && (o.obligation_id === input.obligation_id || (o.next_step?.tool === input.tool
         && normalizedSearch(input.tool, o.next_step.arguments).signature === search.signature)
-      || o.attempt_ids.some(id => old.attempts.some(a => a.attempt_id === id && a.tool === input.tool && a.search?.signature === search.signature)))) : undefined;
+      || o.attempt_ids.some(id => old.attempts.some(a => a.attempt_id === id && a.tool === input.tool && a.search?.signature === search.signature)))) : [];
+    const requiredSearch = requiredSearches[0], requiredIds = [...new Set(requiredSearches.map(o => o.issue_id))];
     const attempt: ResearchAttempt = { attempt_id: randomUUID(), revision, issue_ids: input.issue_ids, purpose: input.purpose,
       tool: input.tool, arguments_hash: digest(input.arguments), status: 'pending',
       ...(search ? { search_signature: search.signature } : {}),
+      ...(requiredSearch && requiredIds.length < input.issue_ids.length ? { required_issue_ids: requiredIds } : {}),
       ...(input.obligation_id ? { obligation_id: input.obligation_id } : {}),
       ...(searchFamily(input.tool, input.arguments) !== 'unknown' ? { search_scope: requiredSearch ? 'required' as const : 'exploratory' as const,
         ...(requiredSearch ? { obligation_id: requiredSearch.obligation_id, obligation_purpose: requiredSearch.purpose } : {}) } : {}),
@@ -288,14 +290,23 @@ export class ResearchService {
       const finished: Session = { ...current, state_version: current.state_version + 1, transient_reservation: 0, reservation: 1024, ledger,
         evidence: [...current.evidence, ...chunks], manifests: manifest ? [...current.manifests, manifest] : current.manifests,
         attempts: current.attempts.map(a => a.attempt_id === attempt.attempt_id ? observation : a) };
-      if (observation.search && observation.search.page > 1 && observation.search.status === 'complete') {
-        // Carry confirmed multi-page discoveries into later revisions. Keep
-        // inconsistent rounds as observations without creating body obligations.
+      const retry = observation.search?.status === 'complete' && !observation.search.has_more
+        && current.attempts.some(a => a.revision === revision && a.tool === observation.tool && a.search_scope === 'required'
+          && (a.status === 'failed' || a.search?.status === 'partial'));
+      if (observation.search?.status === 'complete' && (observation.search.page > 1 || retry)) {
         const coverage = this.coverage(finished);
         for (const obligation of coverage.obligations) {
           if (!obligation.attempt_ids.includes(observation.attempt_id)) continue;
-          for (const candidate of ledger.candidates) if (obligation.candidate_ids.includes(candidate.candidate_id))
-            promoteCandidate(candidate, obligation.purpose);
+          // A later first page can shrink the set. Retain only fully verified
+          // sequences for recovery, never a provisional prefix or discarded round.
+          if (retry && isCoverageComplete(obligation)) (observation.confirmed_pages ??= []).push({
+            issue_id: obligation.issue_id, purpose: obligation.purpose, attempt_ids: obligation.attempt_ids,
+          });
+          if (observation.search.page === 1) continue;
+          for (const candidate of ledger.candidates) if (obligation.candidate_ids.includes(candidate.candidate_id)) {
+            const page = finished.attempts.find(a => obligation.attempt_ids.includes(a.attempt_id) && candidate.discovered_in.includes(a.attempt_id));
+            if (page) promoteCandidate(candidate, obligation.purpose, page, obligation.issue_id);
+          }
         }
       }
       if (manifest) this.options.beforeDocumentCommit?.();
