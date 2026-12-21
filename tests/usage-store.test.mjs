@@ -83,6 +83,23 @@ test('U05: retention removes days outside 400-day window and reports are read-on
   await assert.rejects(access(missing));
 });
 
+test('U05: completion just before midnight uses the same retention cutoff for calls and failures', async t => {
+  const f = await fixture(t);
+  let wall = Date.parse('2025-01-01T14:59:59.999Z'), advance = false;
+  const store = f.open(() => advance ? wall++ : wall, () => 0);
+  store.registerTools(['search_law']);
+  store.start('source', 'search_law')(false, 'MCP_TIMEOUT');
+  wall += 399 * 86400000;
+  const finish = store.start('source', 'search_law');
+  advance = true; // A second wall-clock read in the same completion would cross midnight KST.
+  finish(true);
+  const db = new DatabaseSync(f.path, { readOnly: true });
+  try {
+    assert.equal(db.prepare('SELECT count(*) AS n FROM usage_daily').get().n, 2);
+    assert.equal(db.prepare("SELECT count(*) AS n FROM usage_failures WHERE bucket='daily'").get().n, 1);
+  } finally { db.close(); }
+});
+
 test('U01/U02/U05: returned MCP error is a failure; metering does not add catalog I/O', async t => {
   const f = await fixture(t), store = f.open(); store.registerTools(['search_law']);
   const source = { releaseVersion: 'fixture', listTools: async () => { throw Error('discovery unavailable'); },

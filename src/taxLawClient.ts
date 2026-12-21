@@ -275,39 +275,48 @@ export class LegalRetrievalClient {
       return { tools: visibleTax, _meta: { 'legal-harness/catalog': { status: 'partial', unavailable: ['law'], code: error.code } } };
     }
   }
-  async callTool(name: string, args: Record<string, unknown>, timeoutMs?: number): Promise<Awaited<ReturnType<ManagedClient['callTool']>>> {
-    // Defense-in-depth (C3): never allow STDIO child-process local HWPX file writes from remote requests.
-    assertNoOutputPath(args);
-    if (name === 'execute_tool') {
-      const toolName = typeof args.tool_name === 'string' ? args.tool_name.trim() : '';
-      const params = args.params;
-      if (!toolName || !isPlainObject(params)) {
-        throw new LawMcpError(400, 'INVALID_INPUT', 'execute_tool requires string tool_name and object params.');
-      }
-      if (FOLDED_TAXLAW_TOOLS.has(toolName) || FOLDED_LAW_TOOLS.has(toolName)) {
-        return this.callTool(toolName, params);
-      }
-    }
-    if (!this.outcomes.enabled) return this.dispatch(name, args, timeoutMs);
+  private providerFor(name: string, args: Record<string, unknown>): ProviderIdentity {
     const native = taxLawToolNames.has(name) || (name === 'get_decision_text' && args.domain === 'nts' && !!this.taxlaw);
-    const provider = (): ProviderIdentity => name === attachmentTool.name ? { name: 'attachment' }
+    return name === attachmentTool.name ? { name: 'attachment' }
       : native ? { name: 'nts', version: this.taxlaw?.releaseVersion, commit: this.taxlaw?.commit }
         : { name: 'law', version: this.law.releaseVersion };
-    const record = (event?: OutcomeEvent) => { if (event) try { this.outcomes.record?.(event); } catch { /* Observation cannot change retrieval. */ } };
+  }
+  private record(event?: OutcomeEvent) {
+    if (event) try { this.outcomes.record?.(event); } catch { /* Observation cannot change retrieval. */ }
+  }
+  async callTool(name: string, args: Record<string, unknown>, timeoutMs?: number): Promise<Awaited<ReturnType<ManagedClient['callTool']>>> {
+    // One observation covers validation and dispatch. Folded tools use their
+    // native operation and provider without recursively recording the wrapper.
+    let response;
     try {
-      const response = await this.dispatch(name, args, timeoutMs);
-      const decision = classifyRetrieval(name, args, provider(), response.result);
-      record(decision.event);
-      return { ...response, result: decision.result ?? response.result };
+      assertNoOutputPath(args);
+      if (name === 'execute_tool') {
+        const toolName = typeof args.tool_name === 'string' ? args.tool_name.trim() : '';
+        if (!toolName || !isPlainObject(args.params)) {
+          throw new LawMcpError(400, 'INVALID_INPUT', 'execute_tool requires string tool_name and object params.');
+        }
+        if (FOLDED_TAXLAW_TOOLS.has(toolName) || FOLDED_LAW_TOOLS.has(toolName)) {
+          name = toolName;
+          args = args.params;
+          assertNoOutputPath(args);
+        }
+      }
+      response = await this.dispatch(name, args, timeoutMs);
     } catch (error) {
-      const identity = provider(); // A cold stdio connection learns its version during dispatch.
+      if (!this.outcomes.enabled) throw error;
+      const identity = this.providerFor(name, args);
       const decision = classifyRetrieval(name, args, identity, error instanceof LawMcpError ? error.result : undefined, error);
-      record(decision.event);
+      this.record(decision.event);
       if (decision.recovered && decision.result) return { kind: 'retrieval' as const, tool: name,
         server: { name: identity.name === 'law' ? 'korean-law' : 'korean-taxlaw', version: identity.version ?? '' }, retrieved_at: new Date().toISOString(), result: decision.result };
       if (error instanceof LawMcpError && decision.result) throw new LawMcpError(error.status, error.code, error.message, decision.result);
       throw error;
     }
+    if (!this.outcomes.enabled) return response;
+    // A cold stdio connection learns its version during dispatch.
+    const decision = classifyRetrieval(name, args, this.providerFor(name, args), response.result);
+    this.record(decision.event);
+    return { ...response, result: decision.result ?? response.result };
   }
   private async dispatch(name: string, args: Record<string, unknown>, timeoutMs?: number) {
     if (name === 'discover_tools') {

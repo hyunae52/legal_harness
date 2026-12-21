@@ -5,6 +5,7 @@ import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { KoreanLawClient, koreanLawOptionsFromEnv } from '../dist/koreanLawClient.js';
+import { LegalRetrievalClient } from '../dist/taxLawClient.js';
 
 const fixturePath = fileURLToPath(new URL('./fixtures/law-mcp-server.mjs', import.meta.url));
 function fixture(t, changes = {}) {
@@ -31,6 +32,47 @@ test('real stdio handshake, paginated discovery and concurrent calls share one c
     assert.equal(result.server.name, 'law-fixture');
     assert.ok(Number.isFinite(Date.parse(result.retrieved_at)));
   }
+});
+
+async function coldFixture(t, maxConcurrentCalls) {
+  const directory = await mkdtemp(join(tmpdir(), 'legal-harness-startup-'));
+  const log = join(directory, 'lifecycle.log');
+  const options = koreanLawOptionsFromEnv({ LAW_OC: 'fixture', KOREAN_LAW_MCP_COMMAND: process.execPath,
+    KOREAN_LAW_MCP_ARGS: JSON.stringify([fixturePath, '--discover', '--start-delay=850', '--lifecycle-log=' + log]) });
+  const provider = fixture(t, { ...options, requestTimeoutMs: 5000, maxConcurrentCalls });
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  return { provider, starts: async () => (await readFile(log, 'utf8')).match(/^start:/gm)?.length };
+}
+
+test('a short discovery during restart leaves the long RPC and its shared child intact', async t => {
+  const { provider, starts } = await coldFixture(t, 2);
+  const retrieval = new LegalRetrievalClient(provider);
+  await retrieval.listTools(); // Preserve the folded catalog through a real child crash.
+  await assert.rejects(retrieval.callTool('get_law_text', { query: '__crash__' }), { code: 'MCP_CONNECTION_ERROR' });
+  const long = retrieval.callTool('get_law_text', { query: 'live' });
+  const discover = async () => {
+    const fallback = await retrieval.callTool('discover_tools', { intent: 'get_annexes' }, 180);
+    assert.equal(fallback.result.structuredContent.upstream_discover_unavailable, true);
+    assert.equal(provider.releaseVersion, undefined, 'fallback must finish before startup');
+    // The slot is now available for another waiter on the same startup.
+    return retrieval.callTool('discover_tools', { intent: 'retry' }, 5000);
+  };
+  const [first, retry] = (await Promise.all([long, discover()])).map(r => r.result.structuredContent);
+  assert.equal(first.pid, retry.pid);
+  assert.equal(first.args.query, 'live');
+  assert.equal(retry.args.intent, 'retry');
+  assert.deepEqual([first.callNumber, retry.callNumber].sort(), [1, 2], 'expired discovery never dispatched');
+  assert.equal(await starts(), 2, 'one initial child and one replacement');
+});
+
+test('a first caller timing out during startup does not clear the shared connection promise', async t => {
+  const { provider, starts } = await coldFixture(t, 1);
+  await assert.rejects(provider.callTool('search_law', { query: 'expired' }, 100), { code: 'MCP_TIMEOUT' });
+  const [catalog, retry] = await Promise.all([provider.listTools(), provider.callTool('search_law', { query: 'retry' })]);
+  assert.equal(catalog.server.name, 'law-fixture');
+  assert.equal(retry.result.structuredContent.callNumber, 1);
+  assert.equal(retry.result.structuredContent.args.query, 'retry');
+  assert.equal(await starts(), 1);
 });
 
 test('tool errors and invalid arguments remain failures without breaking a healthy child', async t => {

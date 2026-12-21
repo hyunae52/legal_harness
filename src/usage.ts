@@ -79,11 +79,13 @@ export class UsageStore implements UsageRecorder {
         const completedAt = this.now(), today = usageDay(completedAt), duration = Math.min(DAY, Math.max(0, this.monotonic() - started));
         if (!Number.isFinite(duration)) throw Error('USAGE_CLOCK_INVALID');
         this.db.exec('BEGIN IMMEDIATE');
-        if (this.prunedDay !== today) this.db.prepare('DELETE FROM usage_daily WHERE day < ?').run(usageDay(this.now() - 399 * DAY));
-        if (this.prunedDay !== today) this.db.prepare('DELETE FROM usage_morning WHERE day < ?').run(usageDay(completedAt - 6 * 3_600_000 - 399 * DAY));
         if (this.prunedDay !== today) {
-          this.db.prepare("DELETE FROM usage_failures WHERE bucket='daily' AND day < ?").run(usageDay(completedAt - 399 * DAY));
-          this.db.prepare("DELETE FROM usage_failures WHERE bucket='morning' AND day < ?").run(usageDay(completedAt - 6 * 3_600_000 - 399 * DAY));
+          const dailyCutoff = usageDay(completedAt - 399 * DAY);
+          const morningCutoff = usageDay(completedAt - 6 * 3_600_000 - 399 * DAY);
+          this.db.prepare('DELETE FROM usage_daily WHERE day < ?').run(dailyCutoff);
+          this.db.prepare('DELETE FROM usage_morning WHERE day < ?').run(morningCutoff);
+          this.db.prepare("DELETE FROM usage_failures WHERE bucket='daily' AND day < ?").run(dailyCutoff);
+          this.db.prepare("DELETE FROM usage_failures WHERE bucket='morning' AND day < ?").run(morningCutoff);
         }
         this.db.prepare(`INSERT INTO usage_daily VALUES (?,?,?,1,?,?,?,?)
           ON CONFLICT(day,scope,tool) DO UPDATE SET calls=calls+1, successes=successes+excluded.successes,
