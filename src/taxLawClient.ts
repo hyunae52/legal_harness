@@ -76,7 +76,8 @@ export function normalizeTaxLawResult(result: CallToolResult): CallToolResult {
     content: [{ type: 'text', text: JSON.stringify(payload) }] };
 }
 
-type ManagedClient = Pick<KoreanLawClient, 'listTools' | 'callTool' | 'close' | 'releaseVersion'>;
+type ManagedClient = Pick<KoreanLawClient, 'listTools' | 'callTool' | 'close' | 'releaseVersion'>
+  & Partial<Pick<KoreanLawClient, 'requestTimeoutMs'>>;
 export class TaxLawClient {
   readonly commit = pin.commit;
   constructor(private readonly client: ManagedClient, private readonly normalizeThrown = false) {}
@@ -247,7 +248,7 @@ export class LegalRetrievalClient {
       return { tools: visibleTax, _meta: { 'legal-harness/catalog': { status: 'partial', unavailable: ['law'], code: error.code } } };
     }
   }
-  async callTool(name: string, args: Record<string, unknown>): Promise<Awaited<ReturnType<ManagedClient['callTool']>>> {
+  async callTool(name: string, args: Record<string, unknown>, responseDeadline?: number): Promise<Awaited<ReturnType<ManagedClient['callTool']>>> {
     // Defense-in-depth (C3): never allow STDIO child-process local HWPX file writes from remote requests.
     assertNoOutputPath(args);
     if (name === 'execute_tool') {
@@ -260,14 +261,14 @@ export class LegalRetrievalClient {
         return this.callTool(toolName, params);
       }
     }
-    if (!this.outcomes.enabled) return this.dispatch(name, args);
+    if (!this.outcomes.enabled) return this.dispatch(name, args, responseDeadline);
     const native = taxLawToolNames.has(name) || (name === 'get_decision_text' && args.domain === 'nts' && !!this.taxlaw);
     const provider = (): ProviderIdentity => name === attachmentTool.name ? { name: 'attachment' }
       : native ? { name: 'nts', version: this.taxlaw?.releaseVersion, commit: this.taxlaw?.commit }
         : { name: 'law', version: this.law.releaseVersion };
     const record = (event?: OutcomeEvent) => { if (event) try { this.outcomes.record?.(event); } catch { /* Observation cannot change retrieval. */ } };
     try {
-      const response = await this.dispatch(name, args);
+      const response = await this.dispatch(name, args, responseDeadline);
       const decision = classifyRetrieval(name, args, provider(), response.result);
       record(decision.event);
       return { ...response, result: decision.result ?? response.result };
@@ -281,14 +282,15 @@ export class LegalRetrievalClient {
       throw error;
     }
   }
-  private async dispatch(name: string, args: Record<string, unknown>) {
+  private async dispatch(name: string, args: Record<string, unknown>, responseDeadline?: number) {
     if (name === 'discover_tools') {
       const intent = typeof args.intent === 'string' ? args.intent.trim().toLowerCase() : '';
       if (!intent) {
         throw new LawMcpError(400, 'INVALID_INPUT', 'discover_tools requires a non-empty string intent.');
       }
       let catalogFailure: { error: unknown } | undefined;
-      if (!this.foldedLawDefs.size) {
+      const cold = !this.foldedLawDefs.size;
+      if (cold) {
         try { await this.listLawTools(); } catch (error) { catalogFailure = { error }; }
       }
       const foldedCandidates: Tool[] = [
@@ -312,6 +314,13 @@ export class LegalRetrievalClient {
         // Catalog initialization already consumed the provider's connection budget.
         // Use the local fallback (or the same error), without another startup attempt.
         if (catalogFailure) throw catalogFailure.error;
+        // Do not launch another full provider call if catalog loading used up its
+        // budget. Leave time for child cleanup and delivery of the local matches.
+        if (cold && responseDeadline !== undefined) {
+          const timeout = this.law.requestTimeoutMs ?? 60_000;
+          if (responseDeadline - performance.now() <= timeout + Math.min(2_000, timeout / 10))
+            throw new LawMcpError(504, 'MCP_TIMEOUT', 'Insufficient response time for discovery after initialization.');
+        }
         const upstream = await this.law.callTool(name, args);
         const mentionedFolded = new Set<string>();
         const rewrittenContent = upstream.result.content.map(block => {

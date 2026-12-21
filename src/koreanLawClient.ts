@@ -57,6 +57,7 @@ export class KoreanLawClient {
   get releaseVersion(): string | undefined {
     return this.options.releaseVersion ?? this.connection?.client.getServerVersion()?.version;
   }
+  get requestTimeoutMs() { return this.options.requestTimeoutMs; }
 
   private async retire(connection: Connection): Promise<void> {
     if (connection.retiring) return connection.retiring;

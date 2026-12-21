@@ -10,7 +10,8 @@ export function reasoningInput(state) {
     citations: [citation], version: a.legal_basis.statutes[0].version, date_roles: [] }];
   a.excluded_tests = []; a.authority_conflicts = [];
   a.strongest_opposition = { status: 'none_observed', reason: '정상 수행한 반대 검색에서 반례를 관측하지 못했다. 부재의 증명은 아니다.',
-    search_attempt_ids: state.attempts.filter(a => a.obligation_purpose === 'counter').map(a => a.attempt_id) };
+    search_attempt_ids: state.coverage.obligations.filter(o => o.issue_id === a.issue_id && o.purpose === 'counter')
+      .flatMap(o => o.attempt_ids) };
   Object.assign(a.claims[0], { test_expression: { test_id: 'acquired' }, test_result: 'satisfied',
     application: [{ test_id: 'acquired', fact_ids: ['known'], date_roles: [], citations: [citation],
       finding: 'satisfied', application_reason: '제공된 취득 사실과 합성 요건을 연결한다.' }] });

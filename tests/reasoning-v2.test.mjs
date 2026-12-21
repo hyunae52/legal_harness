@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { randomUUID } from 'node:crypto';
 import { researchSchemas, researchTools } from '../dist/researchContracts.js';
-import { reasoningFixture, review, prepare, readAll, submit, status } from './fixtures/reasoning-v2.mjs';
+import { reasoningFixture, reasoningInput, review, prepare, readAll, submit, status } from './fixtures/reasoning-v2.mjs';
 import { coverageActor, coverageReview } from './fixtures/authority-provider.mjs';
 import { digest } from '../dist/contracts.js';
 import { evaluateTests, inspectApplication } from '../dist/reasoningApplication.js';
@@ -12,6 +12,19 @@ import { GateEngine } from '../dist/gates.js';
 const code = expected => e => e.code === expected;
 const finding = input => ({ issue_id: 'case', block_id: 'answer', quote: input.draft_answer,
   reason: '본문의 적용 이유가 부족하다.', suggested_change: '요건과 사실의 대응을 보충하라.', citations: [] });
+
+async function reviseAndRefreshSearch(f, plan) {
+  const revised = await f.api('update_legal_research', await status(f), { plan });
+  let state = await f.api('reuse_legal_evidence', revised, { issue_ids: ['case'], evidence_ids: f.state.evidence.map(e => e.evidence_id) });
+  // Preserve the draft and its citations. Renew just the counter searches it references.
+  for (;;) {
+    const next = state.coverage.obligations.find(o => o.purpose === 'counter' && o.next_step)?.next_step;
+    if (!next) break;
+    const { tool, purpose, issue_ids, arguments: args } = next;
+    state = await f.api('research_legal_sources', state, { tool, purpose, issue_ids, arguments: args });
+  }
+  f.input.analysis[0].strongest_opposition = reasoningInput(state).analysis[0].strongest_opposition;
+}
 
 test('IR-19/23: v2 structure input and model-neutral review tools are exposed', async () => {
   const f = await reasoningFixture();
@@ -58,10 +71,8 @@ test('IR-03: a registered exception cannot disappear from the claim expression w
 
 test('IR-04: both assumed-positive and assumed-negative application are blocked before not can invert them', async t => {
   const f = await reasoningFixture(); t.after(() => f.service.close());
-  // Existing API: revise facts, reconnect the existing immutable bodies, preserve search history.
   const plan = structuredClone(f.state.plan); plan.facts[0].status = 'assumed';
-  let s = await f.api('update_legal_research', f.state, { plan });
-  s = await f.api('reuse_legal_evidence', s, { issue_ids: ['case'], evidence_ids: f.state.evidence.map(e => e.evidence_id) });
+  await reviseAndRefreshSearch(f, plan);
   const c = f.input.analysis[0].claims[0];
   c.test_expression = { not: { test_id: 'acquired' } };
   for (const value of ['satisfied', 'not_satisfied']) {
@@ -271,7 +282,7 @@ test('IR-10/25: declared independent notice can remain open, but promoting its l
   let s = await f.api('update_legal_research', f.state, { plan });
   s = await f.api('reuse_legal_evidence', s, { issue_ids: ['case'], evidence_ids: f.state.evidence.map(e => e.evidence_id) });
   s = await f.finish(s);
-  const { reasoningInput } = await import('./fixtures/reasoning-v2.mjs'); f.input = reasoningInput(s);
+  f.input = reasoningInput(s);
   f.input.scope_assessments.push({ track_id: 'notice', status: 'deferred', reason: '본질문과 독립인 안내', fact_ids: [], evidence_ids: [] });
   const r = await review(f); assert.equal(r.status, 'structurally_complete'); assert.equal(r.question_scope_complete, true); assert.equal(r.declared_scope_review_complete, false);
   const p = await prepare(f); await readAll(f, p); assert.equal((await submit(f, p)).response.ready_for_answer, true);
@@ -400,8 +411,7 @@ test('LH-IR-CODE-01: confirming date A clears only its linked check while date B
   const f = await reasoningFixture(); t.after(() => f.service.close());
   const plan = structuredClone(f.state.plan); plan.issues[0].required_date_roles = ['dateA', 'dateB'];
   plan.event_dates = ['dateA', 'dateB'].map(role => ({ role, value: '2020-01', precision: 'month', basis: 'assumed', source: '합성 가정' }));
-  let s = await f.api('update_legal_research', f.state, { plan });
-  s = await f.api('reuse_legal_evidence', s, { issue_ids: ['case'], evidence_ids: f.state.evidence.map(e => e.evidence_id) });
+  await reviseAndRefreshSearch(f, plan);
   f.input.analysis[0].timing = { status: 'addressed', reason: '두 날짜의 확인 상태 구분', date_roles: ['dateA', 'dateB'] };
   f.input.analysis[0].legal_basis.statutes.forEach(l => l.date_roles = ['dateA', 'dateB']);
   const r = await review(f), gap = r.findings.find(g => g.code === 'DATE_UNCONFIRMED' && g.target.id === 'dateA');
@@ -409,10 +419,12 @@ test('LH-IR-CODE-01: confirming date A clears only its linked check while date B
   const first = await submit(f, p, { result: 'revise', findings: [{ ...finding(f.input), structure_gap_ids: [gap.gap_id] }] });
   const id = first.response.model_review.findings[0].finding_id;
   plan.event_dates[0] = { role: 'dateA', value: '2020-01-01', precision: 'day', basis: 'provided', source: '합성 확인' };
-  s = await f.api('update_legal_research', await status(f), { plan });
-  await f.api('reuse_legal_evidence', s, { issue_ids: ['case'], evidence_ids: f.state.evidence.map(e => e.evidence_id) });
+  await reviseAndRefreshSearch(f, plan);
   const response = { finding_id: id, disposition: 'proposed_fix', reason: 'dateA 확인됨; dateB 미상 유지', citations: [] };
-  f.input.finding_responses = [response]; await review(f); const next = await prepare(f); await readAll(f, next);
+  f.input.finding_responses = [response];
+  const checked = await review(f);
+  assert.deepEqual(checked.findings.filter(g => g.code === 'DATE_UNCONFIRMED').map(g => g.target.id), ['dateB']);
+  const next = await prepare(f); await readAll(f, next);
   const closed = await submit(f, next, { prior_findings: [{ finding_id: id, disposition: 'resolved', reason: '해당 날짜의 확인을 검토했다.', response_hash: digest(response) }] });
   assert.equal(closed.response.model_review.findings[0].status, 'resolved'); assert.equal(closed.response.ready_for_answer, false);
 });

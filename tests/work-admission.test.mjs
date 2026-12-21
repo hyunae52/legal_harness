@@ -2,6 +2,29 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { WorkAdmission } from '../dist/workAdmission.js';
 
+test('pending jobs hold their slot until all retained work settles, including failures', async () => {
+  const admission = new WorkAdmission(1);
+  const held = Promise.withResolvers(), write = Promise.withResolvers();
+  const pending = admission.run(async retain => {
+    retain(held.promise);
+    retain(write.promise);
+    return 'pending';
+  });
+  let started = false;
+  const read = admission.run(async () => { started = true; }, true);
+  assert.equal(await pending, 'pending');
+  assert.equal(admission.activeWork, 1);
+  await assert.rejects(admission.run(async () => {}), { code: 'AT_CAPACITY' });
+  held.resolve();
+  assert.equal(await admission.run(async () => 'pending', 'status'), 'pending');
+  assert.equal(started, false);
+  assert.equal(admission.queued, 1);
+  write.reject(new Error('synthetic failure'));
+  await read;
+  assert.equal(started, true);
+  assert.equal(admission.activeWork, 0);
+});
+
 test('read admission bounds real work and FIFO waiters, with no implicit replay', async () => {
   const admission = new WorkAdmission(1, { maxQueued: 2, waitMs: 1000 });
   const held = Promise.withResolvers(), seen = [];

@@ -4,6 +4,7 @@ import { positiveLimit } from './resourceBudgets.js';
 export interface WorkQueueOptions { maxQueued?: number; waitMs?: number }
 export type WorkRetention = (completion: Promise<unknown>) => void;
 export type WorkOperation<T> = (retain: WorkRetention) => Promise<T>;
+export type WorkMode = boolean | 'status';
 type Waiting = { start(): void; cancel(error: ServiceError): void };
 
 /** A small FIFO absorbs read bursts without increasing simultaneous provider work. */
@@ -21,11 +22,12 @@ export class WorkAdmission {
   }
   get queued() { return this.waiting.size; }
   get activeWork() { return this.active + this.background; }
-  async run<T>(operation: WorkOperation<T>, mayWait = false, signal?: AbortSignal): Promise<T> {
+  async run<T>(operation: WorkOperation<T>, mode: WorkMode = false, signal?: AbortSignal): Promise<T> {
     if (this.stopped) throw new ServiceError(503, 'SHUTTING_DOWN');
     if (signal?.aborted) throw new ServiceError(409, 'REQUEST_CLOSED');
-    if (this.active < this.maxActive) return this.execute(operation);
-    if (!mayWait || this.queued >= this.maxQueued) throw new ServiceError(429, 'AT_CAPACITY');
+    // A local status read can run while the job it polls holds a provider slot.
+    if ((mode === 'status' ? this.active : this.activeWork) < this.maxActive) return this.execute(operation);
+    if (mode !== true || this.queued >= this.maxQueued) throw new ServiceError(429, 'AT_CAPACITY');
     const deadline = performance.now() + this.waitMs;
     return new Promise<T>((resolve, reject) => {
       let timer: ReturnType<typeof setTimeout>;
@@ -58,16 +60,15 @@ export class WorkAdmission {
     try { return await operation(completion => { retained.push(completion.then(() => {}, () => {})); }); }
     finally {
       // A pending response can return before the provider and terminal job record finish.
+      this.active--;
       if (retained.length) {
         this.background++;
-        void Promise.all(retained).then(() => { this.background--; });
-      }
-      this.release();
+        void Promise.all(retained).then(() => { this.background--; this.dispatchWaiting(); });
+      } else this.dispatchWaiting();
     }
   }
-  private release() {
-    this.active--;
-    while (!this.stopped && this.active < this.maxActive && this.waiting.size) {
+  private dispatchWaiting() {
+    while (!this.stopped && this.activeWork < this.maxActive && this.waiting.size) {
       this.waiting.values().next().value!.start();
     }
   }

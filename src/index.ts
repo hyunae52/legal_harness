@@ -2,15 +2,21 @@ import dotenv from 'dotenv';
 import { createApp } from './app.js';
 import { createKoreanLawClient } from './koreanLawClient.js';
 import { configuredFailureService } from './failures.js';
-import { SourceVerifier } from './sourceVerifier.js';
+import { freshSourceClient, SourceVerifier } from './sourceVerifier.js';
 import { createLegalRetrievalClient } from './taxLawClient.js';
-import { configuredUsage, meterSourceClient } from './usage.js';
+import { configuredUsage } from './usage.js';
 import { OutcomeRecorder } from './outcomeStore.js';
 import { outcomeEnabled } from './retrievalOutcome.js';
 dotenv.config();
 const usage = configuredUsage(process.env);
 const outcomes = outcomeEnabled(process.env) && process.env.TAXLAB_USAGE_DB ? new OutcomeRecorder(process.env.TAXLAB_USAGE_DB + '.outcomes.sqlite') : undefined;
-const runtime = createApp({ law: createLegalRetrievalClient(createKoreanLawClient(), process.env, event => outcomes?.record(event)), failures: configuredFailureService(process.env), sources:new SourceVerifier(()=>meterSourceClient(createKoreanLawClient(), usage)), usage });
+const record = outcomes?.record.bind(outcomes);
+const runtime = createApp({
+  law: createLegalRetrievalClient(createKoreanLawClient(), process.env, record),
+  failures: configuredFailureService(process.env),
+  sources: new SourceVerifier(() => freshSourceClient(createKoreanLawClient(), usage, record)),
+  usage,
+});
 const host = process.env.HOST || '127.0.0.1';
 if (!['127.0.0.1', '::1'].includes(host)) throw new Error('Use a local HTTPS tunnel; HOST must be loopback.');
 const server = runtime.app.listen(Number(process.env.PORT || 3000), host, () => console.error('Legal Harness listening on loopback.'));

@@ -70,6 +70,31 @@ test('HTTP deadline leaves time to send local discover fallback after provider t
   assert.match(text, /upstream_discover_unavailable/);
 });
 
+test('slow successful catalog leaves time to send local discovery, then warm discovery uses upstream', async t => {
+  let calls = 0;
+  const law = { requestTimeoutMs: 500, close: async () => {},
+    listTools: async () => {
+      await pause(350);
+      return { tools: [{ name: 'get_annexes', inputSchema: { type: 'object' } }] };
+    },
+    callTool: async () => {
+      calls++;
+      return { result: { content: [{ type: 'text', text: 'warm discovery' }] } };
+    } };
+  const retrieval = new LegalRetrievalClient(law, tax(), undefined, { enabled: true });
+  const usage = { registerTools() {}, start: () => () => {}, measure: (_scope, _tool, run) => run() };
+  const origin = await host(t, retrieval, { usage, resourceOptions: { limits: { responseMs: 625 } } });
+  const client = new Client({ name: 'cold-discovery', version: '1' });
+  await client.connect(new StreamableHTTPClientTransport(new URL(origin + '/mcp')));
+  t.after(() => client.close());
+  const discover = () => client.callTool({ name: 'discover_tools', arguments: { intent: 'search_tax_forms' } });
+  const cold = await discover();
+  assert.equal(cold.structuredContent.upstream_discover_unavailable, true);
+  assert.equal(calls, 0);
+  assert.match(JSON.stringify((await discover()).content), /warm discovery/);
+  assert.equal(calls, 1);
+});
+
 test('cold discover does not spend a second provider timeout after catalog failure', async () => {
   let lists = 0, calls = 0;
   const unavailable = new LawMcpError(503, 'MCP_UNAVAILABLE', 'Offline catalog fixture');

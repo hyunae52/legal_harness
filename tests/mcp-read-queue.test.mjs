@@ -24,7 +24,8 @@ async function fixture(t, options = {}) {
     },
   };
   const usage = {
-    registerTools() {}, status: () => ({ enabled: true, healthy: true, failed_writes: 0 }), start: () => () => {},
+    registerTools() {}, status: () => ({ enabled: true, healthy: true, failed_writes: 0 }),
+    start: (scope, tool) => success => records.push({ scope, tool, success }),
     async measure(scope, tool, operation) {
       try { const result = await operation(); records.push({ scope, tool, success: !result?.isError }); return result; }
       catch (error) { records.push({ scope, tool, success: false }); throw error; }

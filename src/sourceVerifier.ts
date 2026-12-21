@@ -1,12 +1,44 @@
 import {z} from 'zod';
+import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import {digest,ServiceError} from './contracts.js';
-import type {KoreanLawClient} from './koreanLawClient.js';
+import { LawMcpError, type KoreanLawClient } from './koreanLawClient.js';
+import { classifyRetrieval, type OutcomeEvent } from './retrievalOutcome.js';
+import { meterSourceClient, type UsageRecorder } from './usage.js';
 import { CalendarDay } from './dates.js';
 
 const date=CalendarDay;
 export const SourceRequest=z.object({law_name:z.string().trim().min(1).max(120),law_id:z.string().regex(/^\d{1,12}$/),
   article:z.string().trim().min(1).max(40).optional(),event_dates:z.partialRecord(z.enum(['contract','transfer','management_disposal','tax_period_start']),date).default({})}).strict();
 type SourceClient=Pick<KoreanLawClient,'callTool'|'listTools'|'close'>;
+
+/** Observe the fresh read without adding metadata to the verifier's original content hash. */
+export function freshSourceClient(source: SourceClient & { releaseVersion?: string }, usage?: UsageRecorder,
+  record?: (event: OutcomeEvent) => void): SourceClient {
+  const client = meterSourceClient(source, usage);
+  if (!record) return client;
+  return {
+    listTools: () => client.listTools(),
+    close: () => client.close(),
+    async callTool(name, args) {
+      // Historical execute_tool calls are metered as applicable_law, outside the outcome contract.
+      if (name !== 'get_law_text') return client.callTool(name, args);
+      const observe = (result?: CallToolResult, error?: unknown) => {
+        try {
+          const { event } = classifyRetrieval(name, args, { name: 'law', version: client.releaseVersion }, result, error);
+          if (event) record(event);
+        } catch { /* Recording cannot change a source check. */ }
+      };
+      try {
+        const response = await client.callTool(name, args);
+        observe(response.result);
+        return response;
+      } catch (error) {
+        observe(error instanceof LawMcpError ? error.result : undefined, error);
+        throw error;
+      }
+    },
+  };
+}
 const errorCode=(error:unknown)=>error instanceof ServiceError?error.code:'SOURCE_REFRESH_FAILED';
 function koreanDate(at:number){
   const parts=new Intl.DateTimeFormat('en-US',{timeZone:'Asia/Seoul',year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(new Date(at));
