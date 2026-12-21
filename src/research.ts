@@ -215,6 +215,8 @@ export class ResearchService {
       ...(expectedCandidate ? { requirement: { document_key: expectedCandidate.statute ? `moleg:statute:${expectedCandidate.statute.mst}` : expectedCandidate.key,
         document_number: expectedCandidate.identity.document_number,
         document_version: expectedCandidate.statute?.effective_date ?? expectedCandidate.identity.date,
+        ...(expectedCandidate.statute && typeof input.arguments.jo === 'string' && /^제\d+조(?:의\d+)?$/.test(input.arguments.jo)
+          ? { article: input.arguments.jo } : {}),
         role: 'document', date: null } } : {}) };
     const started: Session = { ...old, state_version: old.state_version + 1,
       attempts: [...old.attempts, attempt], transient_reservation: this.limits.transientBytes, reservation: this.limits.metadataReserve,
@@ -277,7 +279,9 @@ export class ResearchService {
         const stored = splitDocument({ ...adapted, evidence_id: randomUUID(), revision, issue_ids: input.issue_ids, purpose: input.purpose,
           tool: input.tool, arguments_hash: attempt.arguments_hash, observed_at: observation.observed_at!, expires_at: started.expires_at }, this.limits.receiptBytes);
         chunks = stored.evidence; manifest = stored.manifest;
-        if (expectedCandidate?.statute && !candidateBody(expectedCandidate, chunks).length) throw new ServiceError(409, 'CANDIDATE_DOCUMENT_MISMATCH');
+        if (expectedCandidate?.statute && (!candidateBody(expectedCandidate, chunks).length
+          || (attempt.requirement?.article && !adapted.statute_anchor?.articles.includes(attempt.requirement.article))))
+          throw new ServiceError(409, 'CANDIDATE_DOCUMENT_MISMATCH');
         observation.evidence_id = chunks[0].evidence_id; observation.evidence_ids = chunks.map(e => e.evidence_id);
       }
       const current = this.owned(actor, id, revision, token);

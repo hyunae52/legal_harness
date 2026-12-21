@@ -4,6 +4,7 @@ import { isNtsDocumentRead, retrievalOperation } from './retrievalOutcome.js';
 
 export type BodyScope = 'body_returned' | 'discovery_only' | 'partial' | 'unknown';
 export interface Passage {
+  article?: string;
   passage_id: string; unit_id: string; role: string; field: string; text: string; hash: string;
   body_scope: BodyScope; start: number; end: number;
   source_url?: string; page_number?: number | null; source_sha256?: string; document_start?: number;
@@ -14,7 +15,7 @@ export interface EvidenceUnit {
 }
 export interface AdaptedEvidence {
   identity?: SourceIdentity;
-  statute_anchor?: { law_id: string; name: string; articles: string[]; version: string };
+  statute_anchor?: { law_id: string; mst?: string; name: string; articles: string[]; version: string };
   upstream_name: string; upstream_version: string; upstream_commit: string | null; response_hash: string; body_scope: BodyScope;
   document_id: string; document_version: string; source_url: string | null;
   source_kind: 'provider_formatted_text' | 'extracted_attachment'; completeness: 'unverified'; units: EvidenceUnit[]; passages: Passage[];
@@ -29,7 +30,7 @@ export interface ResearchAttempt {
   capacity_reason?: import('./researchRecovery.js').CapacityReason;
   obligation_id?: string;
   search_scope?: 'required' | 'exploratory'; obligation_purpose?: 'neutral' | 'counter' | 'subsequent' | 'amendment';
-  requirement?: { document_key: string; document_number: string | null; document_version: string | null; role: string; date: string | null };
+  requirement?: { document_key: string; document_number: string | null; document_version: string | null; role: string; date: string | null; article?: string };
   search?: import('./researchSearch.js').SearchObservation;
   /** Requested scope, retained even when the provider throws without a response. */
   search_signature?: string;
@@ -62,11 +63,11 @@ export function adaptResearchEvidence(tool: string, args: RecordValue, response:
     response_hash: digest(tool === 'check_legal_sources' ? { ...wrapper, previous: undefined } : result),
     body_scope: 'unknown', document_id: 'unknown', document_version: 'unknown', source_url: null,
     source_kind: 'provider_formatted_text', completeness: 'unverified', units: [], passages: [], outcome: 'completed' };
-  const add = (unit: EvidenceUnit, field: string, text: string, start = 0, end = text.length) => {
+  const add = (unit: EvidenceUnit, field: string, text: string, start = 0, end = text.length, article?: string) => {
     if (!text.slice(start, end).trim()) return;
     const value = text.slice(start, end);
     adapted.passages.push({ passage_id: 'p' + (adapted.passages.length + 1), unit_id: unit.unit_id, role: unit.role,
-      field, text: value, hash: digest(value), body_scope: unit.body_scope, start, end });
+      field, text: value, hash: digest(value), body_scope: unit.body_scope, start, end, ...(article ? { article } : {}) });
   };
   const unit = (role: string, date: string | null, document_id: string, document_version: string, scope: BodyScope): EvidenceUnit => {
     const value: EvidenceUnit = { unit_id: 'u' + (adapted.units.length + 1), role, date, source_access: 'available', body_scope: scope, document_id, document_version };
@@ -103,8 +104,9 @@ export function adaptResearchEvidence(tool: string, args: RecordValue, response:
         while (a < b && /\s/.test(text[a])) a++;
         while (b > a && /\s/.test(text[b - 1])) b--;
         if (b > a) {
-          add(u, `content[${i}].text`, text, a, b);
-          if (!addenda && u.body_scope === 'body_returned') anchorArticles.add(headings[n][1]);
+          const article = !addenda && u.body_scope === 'body_returned' ? headings[n][1] : undefined;
+          add(u, `content[${i}].text`, text, a, b, article);
+          if (article) anchorArticles.add(article);
         }
       }
     });
@@ -215,7 +217,9 @@ export function adaptResearchEvidence(tool: string, args: RecordValue, response:
     const text = contents(result), name = /^법령명:\s*([^\r\n]+)/m.exec(text)?.[1]?.trim();
     const articles = [...anchorArticles];
     if (name && name.length <= 200 && articles.length && articles.length <= 32 && adapted.document_id !== 'unknown' && adapted.document_version !== 'unknown') {
-      adapted.statute_anchor = { law_id: adapted.document_id, name, articles, version: adapted.document_version };
+      // The provider's lawId and MST are different namespaces even for identical digits.
+      adapted.statute_anchor = { law_id: adapted.document_id, ...(args.mst ? { mst: adapted.document_id } : {}),
+        name, articles, version: adapted.document_version };
     }
   }
   const scopes = adapted.units.map(u => u.body_scope);
