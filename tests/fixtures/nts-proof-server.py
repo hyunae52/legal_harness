@@ -18,8 +18,17 @@ def fixture(name):
 def handler(request):
     form = dict(httpx.QueryParams(request.content.decode()))
     action = form["actionId"]
-    assert action == "ASIPDI002PR01", "Unexpected extra source request"
     param = json.loads(form["paramData"])
+    if action == "ASIQTB002PR01":
+        assert param["dcmDVO"]["ntstDcmId"] == "123456789012345678"
+        detail = {
+            "dcmDVO": {"ntstDcmId": "123456789012345678", "ntstDcmClCd": "08",
+                       "ntstDcmDscmCntn": "조심2025합성", "frsRgtDtm": "20250101"},
+            "dcmHwpEditorDVOList": [{"dcmFleTy": "html", "dcmFleByte":
+                "<p>합성 서두</p><p>1. 쟁점</p><p>쟁점 문장</p><p>2. 판단</p><p>판단 문장</p>"}],
+        }
+        return httpx.Response(200, json={"status": "SUCCESS", "data": {action: detail}})
+    assert action == "ASIPDI002PR01", "Unexpected extra source request"
     query = " ".join(param["icldVcbCtl"])
     if "__html__" in query:
         return httpx.Response(200, text="<html>Maintenance</html>")

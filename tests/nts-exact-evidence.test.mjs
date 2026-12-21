@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { adaptResearchEvidence } from '../dist/researchEvidence.js';
+import { sourceReadingGuide } from '../dist/evidence.js';
 import { coverageFixture, providerResponse } from './fixtures/authority-provider.mjs';
 
 const setup = (t, provider) => {
@@ -18,6 +20,25 @@ const ruling = {
   issuingAgency: '국세청', authorityLevel: 'nts_ruling', productionDate: '2025-01-02', answer: '합성 회신 원문',
 };
 const detail = document => ({ result: { structuredContent: { document, exactMatch: true } } });
+
+test('NTS split sections retain exact text, flag context without a body and avoid duplicates in full text', () => {
+  const context = { preamble: ' 합성 서두 ', issue: '합성 쟁점' };
+  const doc = { ...judgment, ...context };
+  const read = changes => adaptResearchEvidence('get_tax_document', {}, detail({ ...doc, ...changes }));
+  const e = read({});
+  assert.equal(e.body_scope, 'body_returned');
+  assert.deepEqual(e.passages.map(p => [p.field, p.text, p.start, p.end]),
+    ['preamble', 'issue', 'reasoning'].map(k => ['document.' + k, doc[k], 0, doc[k].length]));
+  assert.equal(read({ reasoning: undefined }).body_scope, 'partial');
+  assert.equal(read({ issue: undefined, reasoning: undefined }).body_scope, 'partial');
+  const fullText = Object.values(context).concat(doc.reasoning).join('\n');
+  assert.deepEqual(read({ fullText }).passages.map(p => p.text), [fullText]);
+  const guide = sourceReadingGuide('get_tax_document', { ...detail(doc).result, content: [] });
+  for (const field of Object.keys(context)) {
+    assert.ok(guide.source_references.some(r => r.path === '/structuredContent/document/' + field));
+  }
+});
+
 for (const [name, args, document] of [
   ['search_tax_decisions', { case_number: judgment.documentNumber }, judgment],
   ['search_tax_decisions', { case_number: judgment.documentNumber, type: 'court' }, judgment],

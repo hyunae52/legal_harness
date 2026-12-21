@@ -1,3 +1,5 @@
+import { CalendarDay } from './dates.js';
+
 /** Provider fields and document headers only. A quotation mentioning a court is not an issuer. */
 export type AuthorityKind = 'supreme_court' | 'lower_court' | 'constitutional_court' | 'tax_appeal' | 'administrative_interpretation' | 'other';
 const oltaAuthorities = {
@@ -82,6 +84,13 @@ export function identityFromDocument(doc: Record<string, unknown>, namespace: st
     kind: !conflict && kinds.size === 1 ? [...kinds][0] : 'unknown', status: conflict || kinds.size > 1 ? 'conflict' : kinds.size ? 'observed' : 'unknown',
     agency, date: short(doc.productionDate ?? doc.decisionDate ?? doc.date), observations };
 }
+// MOLEG renders a missing date as "N/A". Keep the provider's spelling only for a real day.
+function observedDecisionDate(value: string | null) {
+  if (!value) return null;
+  const parts = /^(\d{4})(\d{2})(\d{2})$/.exec(value) ?? /^(\d{4})\.\s*(\d{1,2})\.\s*(\d{1,2})\.?$/.exec(value);
+  const iso = parts ? [parts[1], parts[2].padStart(2, '0'), parts[3].padStart(2, '0')].join('-') : value;
+  return CalendarDay.safeParse(iso).success ? value : null;
+}
 export function observeIdentity(tool: string, args: Record<string, unknown>, result: Record<string, unknown>): SourceIdentity {
   const data = object(result.structuredContent), doc = object(data.document), text = contents(result);
   if (Object.keys(doc).length) {
@@ -91,9 +100,9 @@ export function observeIdentity(tool: string, args: Record<string, unknown>, res
   }
   const isLaw = tool === 'get_law_text', domain = short(args.domain) ?? 'unknown';
   // Match only the provider's basic-information header, before any substantive body.
-  const header = text.split(/\n(?:판시사항|판결요지|참조조문|전문|이유|주문|결정요지|회신|질의|사실관계):/)[0].slice(0, 4000);
-  const value = (label: string) => short(new RegExp('^\\s*' + label + ':\\s*([^\\r\\n]+)', 'm').exec(header)?.[1]);
-  const i = identityFromDocument({ id: short(args.id ?? args.mst ?? args.lawId), court: value('법원'), caseNumber: value('사건번호'), decisionDate: value('선고일') },
+  const header = text.slice(0, 4000).split(/^[ \t]*(?:【|\[|■|▶|(?:판시사항|판결요지|판결내용|판결전문|참조조문|참조판례|전문|이유|주문|결정요지|회신|질의|사실관계):)/m, 1)[0];
+  const value = (label: string) => short(new RegExp('^[ \\t]*' + label + ':[ \\t]*([^\\r\\n]+)', 'm').exec(header)?.[1]);
+  const i = identityFromDocument({ id: short(args.id ?? args.mst ?? args.lawId), court: value('법원'), caseNumber: value('사건번호'), decisionDate: observedDecisionDate(value('선고일')) },
     'moleg', isLaw ? 'statute' : domain);
   i.observations = i.observations.map(o => ({ ...o, location: 'provider_header.' + o.field }));
   if (isLaw) { i.kind = 'other'; i.status = /^법령명:\s*\S/m.test(text) ? 'observed' : 'unknown'; }
