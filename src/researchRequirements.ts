@@ -165,7 +165,9 @@ export function assessRequirements(records: Requirement[], input: RequirementAss
     if (!plan.issues.some(i => i.id === scope) || r.scope_status === 'current' && scope !== r.issue_id)
       throw new ServiceError(400, 'REQUIREMENT_SCOPE_INVALID');
     if (r.profile_key && r.scope_status === 'current' && change.status !== 'required') throw new ServiceError(409, 'REQUIREMENT_PROFILE_REQUIRED');
-    if (r.scope_status === 'unmapped' && (change.status !== 'not_required_for_question' || !change.scope_issue_id))
+    // A detached target has to return to the plan before it can be required or unresolved again.
+    if ((r.scope_status !== 'current' && change.status !== 'not_required_for_question')
+      || (r.scope_status === 'unmapped' && !change.scope_issue_id))
       throw new ServiceError(409, 'REQUIREMENT_SCOPE_RECONCILIATION_REQUIRED');
     let basis: Requirement['basis'];
     if (change.basis?.kind === 'profile') {
