@@ -42,6 +42,7 @@ type RecordValue = Record<string, unknown>;
 const record = (v: unknown): RecordValue => v !== null && typeof v === 'object' && !Array.isArray(v) ? v as RecordValue : {};
 const label = (v: unknown) => typeof v === 'string' && v.length > 0 && v.length <= 1024 ? v : 'unknown';
 const bodyFields = ['facts', 'question', 'answer', 'reasoning', 'conclusion', 'claimantView', 'agencyView', 'relatedLawsText', 'fullText'];
+const ntsBodyFields = ['preamble', 'issue', ...bodyFields];
 const localBodyFields = ['preamble', ...bodyFields, 'body'];
 const bodyTools = new Set(['lookup_tax_document', 'get_tax_document', 'lookup_local_tax_document']);
 const discoveryTools = new Set(['search_law', 'search_decisions', 'legal_research', 'search_tax_interpretations', 'search_tax_decisions',
@@ -53,9 +54,13 @@ const textBlocks = (result: RecordValue): string[] => Array.isArray(result.conte
 
 /** Only known fields are body candidates. No recursive string search, URLs or client-uploaded receipts. */
 export function adaptResearchEvidence(tool: string, args: RecordValue, response: unknown): AdaptedEvidence {
-  const wrapper = record(response), server = record(wrapper.server), result = record(wrapper.result);
+  const wrapper = record(response), server = record(wrapper.server);
+  // SourceVerifier already checked the current statute's name. Historical observations
+  // remain separate units and this refresh never creates a new statute anchor.
+  const current = tool === 'check_legal_sources' && wrapper.source_access === 'available' ? { lawId: args.law_id, jo: args.article } : undefined;
+  const result = record(current ? wrapper.current_result : wrapper.result);
   const adapted: AdaptedEvidence = { upstream_name: label(server.name), upstream_version: label(server.version),
-    identity: observeIdentity(tool, args, result),
+    identity: current ? observeIdentity('get_law_text', current, result) : observeIdentity(tool, args, result),
     upstream_commit: typeof record(record(result._meta)['legal-harness/taxlaw']).commit === 'string'
       && /^[a-f0-9]{40}$/.test(String(record(record(result._meta)['legal-harness/taxlaw']).commit))
       ? String(record(record(result._meta)['legal-harness/taxlaw']).commit) : null,
@@ -112,13 +117,17 @@ export function adaptResearchEvidence(tool: string, args: RecordValue, response:
   };
   if (tool === 'check_legal_sources') {
     adapted.upstream_name = 'korean-law-mcp'; adapted.upstream_version = label(wrapper.upstream_version);
-    if (wrapper.source_access !== 'available') {
+    if (!current) {
       adapted.outcome = 'failed'; adapted.error_code = 'SOURCE_REFRESH_FAILED'; return adapted;
     }
-    law(record(wrapper.current_result), 'current', null, { lawId: args.law_id });
+    law(result, 'current', null, current);
     adapted.source_url = label(record(wrapper.source).url) === 'unknown' ? null : label(record(wrapper.source).url);
     // Historical compound output includes provider inference. It is inspectable, never promoted to official body text.
     const observations = Array.isArray(wrapper.historical_observations) ? wrapper.historical_observations.slice(0, 12).map(record) : [];
+    // An omitted requested role cannot turn a mixed refresh into current-only evidence.
+    for (const [role, date] of Object.entries(record(args.event_dates))) {
+      if (!observations.some(o => o.role === role && o.date === date)) observations.push({ role, date, source_access: 'unavailable' });
+    }
     for (const observation of observations) {
       const u = unit(label(observation.role), label(observation.date), label(args.law_id), 'unknown', 'unknown');
       if (observation.source_access !== 'available') { u.source_access = 'unavailable'; u.error_code = 'SOURCE_REFRESH_FAILED'; }
@@ -172,10 +181,10 @@ export function adaptResearchEvidence(tool: string, args: RecordValue, response:
       adapted.source_url = label(doc.sourceUrl) === 'unknown' ? null : label(doc.sourceUrl);
       if (doc.bodyUnavailable === true || meta.body_scope === 'unavailable') { adapted.outcome = 'failed'; adapted.error_code = 'DETAIL_NOT_AVAILABLE'; u.source_access = 'unavailable'; }
       else {
-        const values = (local ? localBodyFields : bodyFields).filter(key => typeof doc[key] === 'string' && (doc[key] as string).trim().length > 0);
+        const values = (local ? localBodyFields : ntsBodyFields).filter(key => typeof doc[key] === 'string' && (doc[key] as string).trim().length > 0);
         if (values.length) {
           u.body_scope = meta.body_scope === 'partial' || args.detail === 'compact' || args.include_full_text === false
-            || (values.length === 1 && values[0] === 'preamble')
+            || values.every(key => key === 'preamble' || key === 'issue')
             || values.some(key => shortened(doc[key] as string)) ? 'partial' : 'body_returned';
           // OLTA registration dates do not establish a ruling date. Bind an undated
           // full text to this provider response without changing its authority or date.
@@ -183,7 +192,11 @@ export function adaptResearchEvidence(tool: string, args: RecordValue, response:
             && adapted.identity?.olta && adapted.identity.status !== 'conflict' && documentKey(adapted.identity)) {
             u.document_version = 'olta:snapshot:' + adapted.response_hash;
           }
-          for (const key of values) add(u, 'document.' + key, doc[key] as string);
+          for (const key of values) {
+            const value = doc[key] as string;
+            if (!local && key !== 'fullText' && typeof doc.fullText === 'string' && doc.fullText.includes(value)) continue;
+            add(u, 'document.' + key, value);
+          }
         }
       }
     } else if (tool === 'get_law_text') law(result, 'document', null, args);
@@ -193,14 +206,29 @@ export function adaptResearchEvidence(tool: string, args: RecordValue, response:
       // This is not a statute effective date or a claim of current applicability.
       const version = adapted.identity?.status === 'observed' ? label(adapted.identity.date) : 'unknown';
       const texts = textBlocks(result), u = unit('document', null, label(args.id), version, 'unknown');
+      const ranges: { i: number; start: number; end: number }[] = [];
+      const precedent = args.domain === 'precedent' || args.domain === 'prec';
+      let hasBody = false;
       texts.forEach((text, i) => {
         const sections = [...text.matchAll(/^(?:【([^】]+)】|\[([^\]]+)\]|(?:■|▶)\s*([^\r\n]+)|((?:판시사항|판결요지|판결내용|판결전문|참조조문|참조판례|전문|이유|주문|결정요지|회신|질의|사실관계)):)\s*\r?\n/gm)];
+        let inOpinion = false;
         for (let n = 0; n < sections.length; n++) {
-          if (!/^(?:판시사항|판결요지|판결내용|판결전문|참조조문|전문|이유|주문|결정요지|회신|질의|사실관계)$/.test((sections[n][1] ?? sections[n][2] ?? sections[n][3] ?? sections[n][4]).replace(/\s+/g, ''))) continue;
-          u.body_scope = args.full === true && !shortened(text) ? 'body_returned' : 'partial';
-          add(u, `content[${i}].text`, text, sections[n].index! + sections[n][0].length, sections[n + 1]?.index ?? text.length);
+          const heading = (sections[n][1] ?? sections[n][2] ?? sections[n][3] ?? sections[n][4]).replace(/\s+/g, '');
+          const opinion = /^(?:판결내용|판결전문|전문)$/.test(heading);
+          if (opinion) inOpinion = true;
+          const nested = /^(?:이유|주문)$/.test(heading);
+          const summary = /^(?:판시사항|판결요지|참조조문|결정요지)$/.test(heading);
+          if (!opinion && !nested && !summary && !/^(?:회신|질의|사실관계)$/.test(heading)) continue;
+          const start = sections[n].index! + sections[n][0].length, end = sections[n + 1]?.index ?? text.length;
+          if (!text.slice(start, end).trim()) continue;
+          // full is the request, not proof that the provider returned an opinion.
+          // Its 전문 heading may be immediately followed by a nested 주문 or 이유.
+          if (precedent ? opinion || (inOpinion && nested) : !summary) hasBody = true;
+          ranges.push({ i, start, end });
         }
       });
+      if (ranges.length) u.body_scope = args.full === true && hasBody && !texts.some(shortened) ? 'body_returned' : 'partial';
+      for (const { i, start, end } of ranges) add(u, `content[${i}].text`, texts[i], start, end);
     } else if (discoveryTools.has(tool)) {
       const u = unit('discovery', null, 'unknown', 'unknown', 'discovery_only');
       const texts = textBlocks(result);

@@ -3,6 +3,7 @@ import test from 'node:test';
 import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { ResearchService } from '../dist/research.js';
+import { getPrecedentText } from '../node_modules/korean-law-mcp/build/tools/precedents.js';
 import { coverageFixture, coveragePlan, coverageReview, providerResponse, coverageActor } from './fixtures/authority-provider.mjs';
 
 const requirementPlan = () => {
@@ -69,6 +70,36 @@ test('CF-10: observed judgment date identifies a necessity source without invent
       e => e.code === 'REQUIREMENT_VERSION_MISMATCH');
   }
 });
+for (const [index, [label, fields, scope, version]] of [
+  ['summary without opinion', { 선고일자: '20250101', 판결요지: '합성 요지' }, 'partial', '20250101'],
+  ['reason quoted only in summary', { 선고일자: '20250101', 판결요지: '【이유】<br/>합성 요지' }, 'partial', '20250101'],
+  ['headnotes and citations', { 선고일자: '20250101', 판시사항: '합성 판시사항', 참조조문: '합성법 제1조' }, 'partial', '20250101'],
+  ['provider N/A date', { 판례내용: '합성 전문' }, 'body_returned', 'unknown'],
+  ['invalid calendar date', { 선고일자: '20250229', 판례내용: '합성 전문' }, 'body_returned', 'unknown'],
+  ['dotted date', { 선고일자: '2024.02.29', 판례내용: '합성 전문' }, 'body_returned', '2024.02.29'],
+  ['ISO date', { 선고일자: '2024-02-29', 판례내용: '합성 전문' }, 'body_returned', '2024-02-29'],
+  ['summary and opinion', { 선고일자: '20250101', 판결요지: '합성 요지', 판례내용: '합성 전문' }, 'body_returned', '20250101'],
+].entries()) test('CF-10: pinned precedent renderer, ' + label, async t => {
+  // The pinned renderer caches by precedent ID.
+  const args = { domain: 'precedent', id: String(98101 + index), full: true };
+  const result = await getPrecedentText({ fetchApi: async () => JSON.stringify({
+    PrecService: { 법원명: '대법원', 사건번호: '2025두1234', 사건명: '합성사건', ...fields },
+  }) }, args);
+  const f = coverageFixture(() => ({ result }));
+  t.after(() => f.service.close());
+  const state = await f.api('research_legal_sources', await f.start(requirementPlan()),
+    { issue_ids: ['case'], purpose: 'context', tool: 'get_decision_text', arguments: args });
+  const e = state.evidence[0];
+  assert.equal(e.body_scope, scope);
+  assert.equal(e.document_version, version);
+  assert.equal(state.manifests[0].complete, scope === 'body_returned');
+  assert.ok(e.passages.length && e.passages.every(p => p.body_scope === scope));
+  const assess = () => f.service.run('update_legal_research', coverageActor, assessment(state, 'not_required_for_question'));
+  if (scope === 'partial') await assert.rejects(assess, { code: 'REQUIREMENT_SOURCE_INCOMPLETE' });
+  else if (version === 'unknown') await assert.rejects(assess, { code: 'REQUIREMENT_VERSION_MISMATCH' });
+  else assert.equal((await assess()).requirements.find(r => r.target.id === 'unclassified').status, 'not_required_for_question');
+});
+
 function assessment(s, status, reason = '현재 합성 규정과 질문 범위의 대응', target = 'unclassified') {
   const r = s.requirements.find(r => r.target.id === target), e = s.evidence[0], p = e.passages[0];
   return { research_id: s.research_id, expected_revision: s.revision, expected_state_version: s.state_version,

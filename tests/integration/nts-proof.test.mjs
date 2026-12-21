@@ -91,6 +91,15 @@ test('O01–O05/O12/O14: raw HTTP → real NTS parser → MCP/REST/research; dis
   assert.equal(facetConflict.isError, true); assert.equal(facetConflict._meta[OUTCOME_META].status, 'failed');
   assert.equal(events.at(-1).code, 'PARSE_ERROR');
   assert.equal(events.length, 24);
+  const tribunal = await defaultResearch.run('research_legal_sources', coverageActor, {
+    research_id: defaultState.research_id, expected_revision: defaultState.revision, request_id: randomUUID(),
+    issue_ids: ['case'], purpose: 'support', tool: 'get_tax_document', arguments: { ntst_dcm_id: '123456789012345678' } });
+  const decision = tribunal.evidence.at(-1);
+  assert.equal(decision.identity.kind, 'tax_appeal');
+  assert.equal(decision.body_scope, 'body_returned');
+  assert.deepEqual(decision.passages.map(p => [p.field, p.text]), [
+    ['document.preamble', '합성 서두'], ['document.issue', '쟁점 문장'], ['document.reasoning', '판단 문장'],
+  ]);
   const legacy = makeClient(false);
   try { await assert.rejects(legacy.callTool('search_tax_interpretations', input), error => error.result.structuredContent.error.code === 'NOT_FOUND'); }
   finally { await legacy.close(); }
