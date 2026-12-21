@@ -137,8 +137,9 @@ export class KoreanLawClient {
     }
   }
 
-  async listTools() {
-    const connection = await this.getConnection();
+  async listTools(waitMs?: number) {
+    // Do not open a new child for a discovery request that expired during retirement.
+    const connection = await this.getConnection(waitMs === undefined ? Infinity : Date.now() + waitMs);
     return { server: connection.client.getServerVersion(), tools: connection.tools };
   }
 

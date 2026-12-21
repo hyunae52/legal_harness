@@ -15,7 +15,7 @@ test('auto-deploy: server identity, archive, command and recovery contracts',asy
 });
 test('auto-deploy: public catalog and handshake production checks', async () => {
   const result = await exec(process.platform === 'win32' ? 'python' : 'python3', ['-O', 'tests/autodeploy_smoke_test.py'], { timeout: 20000, windowsHide: true });
-  assert.match(result.stderr, /Ran 6 tests/);
+  assert.match(result.stderr, /Ran 7 tests/);
   assert.match(result.stderr, /OK/);
 });
 test('auto-deploy: only confirmed candidate failures carry approved smoke codes through rollback', async () => {

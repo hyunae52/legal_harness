@@ -1,7 +1,8 @@
 import { readFileSync } from 'node:fs';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { usageFailureCode } from './usageFailures.js';
-import { sourceToolLabel } from './usage.js';
+import { lists, reads, lookups, compounds, outcomeTools, sourceToolLabel } from './sourceAccounting.js';
+export { outcomeTools } from './sourceAccounting.js';
 
 export const OUTCOME_META = 'legal-harness/retrieval-outcome';
 export const OUTCOME_VERSION = 'retrieval-outcome-v1';
@@ -34,15 +35,10 @@ export const supportsNtsProof = (provider: { version?: string; commit?: string }
 export const supportsLocalEmpty = (provider: { version?: string; commit?: string }) =>
   provider.version === contracts.olta.version && provider.commit === contracts.olta.commit;
 
-const lists = new Set(['search_decisions', 'search_law', 'search_tax_interpretations', 'search_tax_decisions',
-  'search_local_tax_interpretations', 'search_local_tax_decisions', 'search_tax_guidance', 'search_tax_forms']);
-const reads = new Set(['get_decision_text', 'get_law_text', 'get_tax_document', 'get_tax_guidance', 'read_tax_attachment']);
-const lookups = new Set(['lookup_tax_document', 'lookup_local_tax_document']);
-export const outcomeTools = new Set([...lists, ...reads, ...lookups, 'search_taxlaw', 'execute_tool', 'legal_research']);
 export function retrievalOperation(name: string, args: Record<string, unknown>): RetrievalOperation | undefined {
   if (lookups.has(name)) return 'exact_lookup';
   if (reads.has(name)) return 'body_read';
-  if (['search_taxlaw', 'execute_tool', 'legal_research'].includes(name)) return 'compound';
+  if (compounds.has(name)) return 'compound';
   if (!lists.has(name)) return undefined;
   if (['document_number', 'case_number'].some(key => typeof args[key] === 'string' && args[key].trim())) return 'exact_lookup';
   if (name === 'search_decisions' && object(args.options).includeText) return 'compound';

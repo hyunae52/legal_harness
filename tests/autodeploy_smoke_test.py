@@ -20,22 +20,33 @@ class DeploymentSmoke(unittest.TestCase):
         self.catalog = {'tools': self.tools}
         self.calls = []
 
-    def run_smoke(self, handshake_chars):
+    def run_smoke(self, handshake_chars, tax_result=None):
         catalog_chars = len(json.dumps(self.tools, ensure_ascii=False, separators=(',', ':')))
         results = {
             1: {'instructions': '가' * (handshake_chars - catalog_chars - 2) + '\U0001f680'},
             2: self.catalog,
             3: {'structuredContent': {'error': {'code': 'INVALID_INPUT'}}},
             4: {'content': [{'type': 'text', 'text': '국세기본법'}]},
-            5: {'structuredContent': {'document': {'answer': 'tax fixture'}}},
+            5: tax_result if tax_result is not None else {'structuredContent': {'document': {'answer': 'tax fixture'}}},
         }
 
-        def rpc(number, method, params, allow_error=False):
+        def respond(request, **kwargs):
+            number = json.loads(request.data)['id']
             self.calls.append(number)
-            return results[number]
+            return io.BytesIO(json.dumps({'result': results[number]}).encode())
 
-        with patch.object(smoke, 'rpc', side_effect=rpc), patch.object(smoke, 'health', return_value=self.health):
+        with patch.object(smoke.urllib.request, 'urlopen', side_effect=respond), patch.object(smoke, 'health', return_value=self.health):
             return smoke.main()
+
+    def test_body_unavailable_is_distinct_from_other_tax_tool_errors(self):
+        for result, code in [
+            ({'isError': True, 'structuredContent': {'error': {'code': 'DETAIL_NOT_AVAILABLE'}}}, 'SMOKE_TAX_BODY_UNAVAILABLE'),
+            ({'structuredContent': {'document': {'bodyUnavailable': True}}}, 'SMOKE_TAX_BODY_UNAVAILABLE'),
+            ({'isError': True, 'structuredContent': {'error': {'code': 'TIMEOUT'}, 'ambiguous': True}}, 'MCP_SMOKE_RPC_FAILED'),
+            ({'isError': True}, 'MCP_SMOKE_RPC_FAILED'),
+        ]:
+            with self.subTest(result=result), self.assertRaisesRegex(smoke.Rejected, code):
+                self.run_smoke(39_900, result)
 
     def test_advisory_and_hard_ceiling_match_js_length(self):
         ok = self.run_smoke(40_000)

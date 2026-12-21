@@ -6,6 +6,7 @@ import { z } from 'zod';
 import { assertNoOutputPath, KoreanLawClient, LawMcpError, type LawMcpOptions } from './koreanLawClient.js';
 import { documentParserFromEnv, parserPin } from './documentParser.js';
 import { attachmentTool, TaxAttachmentClient } from './taxAttachment.js';
+import { taxDocumentBody } from './taxDocumentBody.js';
 import { classifyRetrieval, outcomeEnabled, retrievalOperation, isNtsDocumentRead, supportsNtsProof, OLTA_LIST_DEFAULT_LIMIT, OUTCOME_VERSION,
   type OutcomeEvent, type ProviderIdentity } from './retrievalOutcome.js';
 
@@ -113,8 +114,9 @@ export class TaxLawClient {
       .map(([key]) => key) : [];
     return { ...response, result: { ...result, _meta: { ...result._meta, 'legal-harness/taxlaw': {
       commit: this.commit, truncated_fields: truncated,
-      body_scope: document.success ? (document.data.bodyUnavailable ? 'unavailable'
-        : args.detail === 'compact' || args.include_full_text === false || truncated.length ? 'partial' : 'provided') : 'not_assessed',
+      body_scope: document.success
+        ? taxDocumentBody(document.data, args, name.includes('local_tax'), truncated.length ? 'partial' : undefined).scope
+        : 'not_assessed',
       completeness: 'unverified',
     } } } };
   }
@@ -208,6 +210,31 @@ const toFoldedEntry = (t: Tool) => ({
   inputSchema: stripServerOnlyParams(t.inputSchema),
 });
 
+// One HTTP budget covers cold catalog initialization and the actual discovery.
+// Reserve time for delivery and for the SDK's two shutdown waits on a stuck child.
+function discoveryBudget(timeoutMs: number | undefined, providerMs = 60_000) {
+  if (timeoutMs === undefined) return () => undefined;
+  const reserve = Math.min(5_000, providerMs / 10, timeoutMs / 5);
+  const deadline = performance.now() + timeoutMs - reserve;
+  return (cap = Infinity) => {
+    const ms = Math.floor(Math.min(cap, deadline - performance.now()));
+    if (!(ms > 0)) throw new LawMcpError(504, 'MCP_TIMEOUT', 'Insufficient response time for discovery.');
+    return ms;
+  };
+}
+
+async function waitForCatalog(law: ManagedClient, waitMs?: number) {
+  if (waitMs === undefined) return law.listTools();
+  // Startup belongs to the shared client and has its own connect timeout. Stop
+  // waiting for this caller only. A late result cannot dispatch or update its catalog.
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([law.listTools(waitMs), new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new LawMcpError(504, 'MCP_TIMEOUT', 'Discovery catalog timed out.')), waitMs);
+    })]);
+  } finally { clearTimeout(timer); }
+}
+
 export class LegalRetrievalClient {
   private readonly foldedLawDefs = new Map<string, Tool>();
   constructor(private readonly law: ManagedClient, private readonly taxlaw?: TaxLawClient, private readonly attachments?: TaxAttachmentClient,
@@ -217,8 +244,8 @@ export class LegalRetrievalClient {
   get retrievalOutcomeMode() { return { enabled: this.outcomes.enabled === true, contract: OUTCOME_VERSION,
     nts_supported: !!this.taxlaw && supportsNtsProof({ version: this.taxlaw.releaseVersion, commit: this.taxlaw.commit }) }; }
   get documentParserRelease() { return this.attachments ? { name: parserPin.package, version: parserPin.version, commit: parserPin.commit } : null; }
-  private async listLawTools() {
-    const base = await this.law.listTools();
+  private async listLawTools(waitMs?: number) {
+    const base = await waitForCatalog(this.law, waitMs);
     const visibleLaw: Tool[] = [];
     this.foldedLawDefs.clear();
     for (const tool of base.tools) {
@@ -289,9 +316,9 @@ export class LegalRetrievalClient {
         throw new LawMcpError(400, 'INVALID_INPUT', 'discover_tools requires a non-empty string intent.');
       }
       let catalogFailure: { error: unknown } | undefined;
-      const started = performance.now();
+      const remaining = discoveryBudget(timeoutMs, this.law.requestTimeoutMs);
       if (!this.foldedLawDefs.size) {
-        try { await this.listLawTools(); } catch (error) { catalogFailure = { error }; }
+        try { await this.listLawTools(remaining()); } catch (error) { catalogFailure = { error }; }
       }
       const foldedCandidates: Tool[] = [
         ...this.foldedLawDefs.values(),
@@ -314,18 +341,7 @@ export class LegalRetrievalClient {
         // Catalog initialization already consumed the provider's connection budget.
         // Use the local fallback (or the same error), without another startup attempt.
         if (catalogFailure) throw catalogFailure.error;
-        // The SDK can spend two 2s waits closing a stuck child. Reserve time
-        // for retirement and delivery even when the catalog is already loaded.
-        let remainingMs = timeoutMs;
-        if (timeoutMs !== undefined) {
-          const providerMs = this.law.requestTimeoutMs ?? 60_000;
-          // A short HTTP deadline must still leave room for a fast upstream.
-          const reserveMs = Math.min(5_000, providerMs / 10, timeoutMs / 5);
-          remainingMs = Math.min(providerMs, Math.floor(timeoutMs - (performance.now() - started) - reserveMs));
-          if (remainingMs <= 0)
-            throw new LawMcpError(504, 'MCP_TIMEOUT', 'Insufficient response time for discovery.');
-        }
-        const upstream = await this.law.callTool(name, args, remainingMs);
+        const upstream = await this.law.callTool(name, args, remaining(this.law.requestTimeoutMs ?? 60_000));
         const mentionedFolded = new Set<string>();
         const rewrittenContent = upstream.result.content.map(block => {
           if (block.type !== 'text' || typeof block.text !== 'string') return block;

@@ -45,8 +45,14 @@ def main():
     require(invalid['structuredContent']['error']['code']=='INVALID_INPUT', 'SMOKE_INPUT_VALIDATION_FAILED')
     law=rpc(4,'tools/call',{'name':'get_law_text','arguments':{'lawId':'001586','jo':'제18조'}})
     require(any(c.get('type')=='text' and '국세기본법' in c.get('text','') for c in law.get('content',[])), 'SMOKE_LAW_LOOKUP_FAILED')
-    tax=rpc(5,'tools/call',{'name':'lookup_tax_document','arguments':{'document_number':'서면-2020-부동산-4503','include_full_text':True}})
+    tax=rpc(5,'tools/call',{'name':'lookup_tax_document','arguments':{'document_number':'서면-2020-부동산-4503','include_full_text':True}},allow_error=True)
     data=tax.get('structuredContent',{})
+    # The adapter promotes a missing NTS body to a tool error before it reaches MCP.
+    if tax.get('isError') is True:
+        error=data.get('error') if isinstance(data,dict) else None
+        if isinstance(error,dict) and error.get('code')=='DETAIL_NOT_AVAILABLE':
+            raise Rejected('SMOKE_TAX_BODY_UNAVAILABLE')
+        raise Rejected('MCP_SMOKE_RPC_FAILED')
     require(data.get('document',{}).get('bodyUnavailable') is not True, 'SMOKE_TAX_BODY_UNAVAILABLE')
     require(data.get('document',{}).get('answer') or data.get('ambiguous') is True or len(data.get('candidates',[]))>1,
         'SMOKE_TAX_LOOKUP_FAILED')

@@ -6,6 +6,8 @@ import { tmpdir } from 'node:os';
 import { DatabaseSync } from 'node:sqlite';
 import { spawnSync } from 'node:child_process';
 import { UsageStore, configuredUsage, meterSourceClient, readUsage } from '../dist/usage.js';
+import { LegalRetrievalClient } from '../dist/taxLawClient.js';
+import { LawMcpError } from '../dist/koreanLawClient.js';
 
 async function fixture(t) {
   const directory = await mkdtemp(join(tmpdir(), 'taxlab-usage-')), path = join(directory, 'usage.sqlite'), stores = [];
@@ -90,6 +92,23 @@ test('U01/U02/U05: returned MCP error is a failure; metering does not add catalo
   assert.equal((await metered.callTool('search_law', {})).result.isError, true);
   const report = readUsage(f.path, 1); assert.equal(report.totals.source.failures, 1);
   assert.equal(report.totals.mcp, undefined);
+});
+
+test('U04: cold failures use the same fixed labels as outcomes before any catalog is loaded', async t => {
+  const f = await fixture(t), store = f.open(), events = [];
+  let lists = 0;
+  const provider = { listTools: async () => { lists++; return { tools: [] }; },
+    callTool: async () => { throw new LawMcpError(504, 'MCP_TIMEOUT', 'fixture'); } };
+  const metered = meterSourceClient(new LegalRetrievalClient(provider, undefined, undefined,
+    { enabled: true, record: event => events.push(event) }), store);
+  await assert.rejects(metered.callTool('get_law_text', {}), { code: 'MCP_TIMEOUT' });
+  for (const tool_name of [' search_law ', 'untrusted_input']) {
+    await assert.rejects(metered.callTool('execute_tool', { tool_name, params: {} }), { code: 'MCP_TIMEOUT' });
+  }
+  assert.equal(lists, 0);
+  assert.deepEqual(events.map(event => event.tool), ['get_law_text', 'search_law']);
+  const rows = readUsage(f.path, 1).daily_tools;
+  assert.deepEqual(Object.fromEntries(rows.map(r => [r.tool, r.failures])), { get_law_text: 1, search_law: 1, _unknown: 1 });
 });
 
 test('U06: accounting is opt-in, bad storage is visible but does not stop the operation', async () => {
