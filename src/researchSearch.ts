@@ -1,8 +1,10 @@
 import { digest } from './contracts.js';
-import { object, short, contents, identityFromDocument, documentKey, type SourceIdentity } from './researchIdentity.js';
-import { OUTCOME_META, OUTCOME_VERSION, ordinaryNtsList, ordinaryLawList, retrievalOperation, isNtsDocumentRead, NTS_LIST_DEFAULT_LIMIT, OLTA_LIST_DEFAULT_LIMIT } from './retrievalOutcome.js';
+import { object, short, contents, identityFromDocument, documentKey, type SourceIdentity,
+  isNonTaxDecisionDomain, nonTaxDecisionDomains, nonTaxDecisionIdentity, type NonTaxDecisionDomain } from './researchIdentity.js';
+import { shortened } from './providerText.js';
+import { OUTCOME_META, OUTCOME_VERSION, ordinaryNtsList, ordinaryLawList } from './retrievalOutcome.js';
+import { normalizedSearch, searchFamily, type SearchFamily } from './researchSearchScope.js';
 
-export type SearchFamily = 'court' | 'administrative' | 'adjudication' | 'statute';
 export interface SearchHit { key: string; identity: SourceIdentity; title: string; related_laws: string; source_url: string | null;
   statute?: { law_id: string; mst: string; name: string; effective_date: string | null } }
 export interface SearchObservation {
@@ -12,37 +14,55 @@ export interface SearchObservation {
   retry_after_ms?: number;
   indexed_scope: string; provider_internal_calls: 'unobserved';
 }
-export function searchFamily(tool: string, args: Record<string, unknown>): SearchObservation['family'] {
-  if (isNtsDocumentRead(tool, args)) return 'unknown';
-  if (tool === 'search_law') return 'statute';
-  if (tool === 'search_decisions') return args.domain === 'precedent' ? 'court' : args.domain === 'tax_tribunal' ? 'adjudication' : 'unknown';
-  if (tool === 'search_tax_decisions') return args.type === 'court' ? 'court' : ['review', 'tribunal'].includes(String(args.type)) ? 'adjudication' : 'unknown';
-  if (tool === 'search_tax_interpretations') return 'administrative';
-  if (tool.startsWith('search_local_tax_') && retrievalOperation(tool, args) === 'list_search') {
-    if (tool === 'search_local_tax_interpretations') return 'administrative';
-    const type = args.type ?? 'all';
-    if (type === 'court' || type === 'constitutional') return 'court';
-    if (type === 'tribunal' || type === 'audit') return 'adjudication';
-    if (type === 'all') return 'mixed';
+
+/** The pinned renderer has four ordinary list formats. Never infer an empty
+ * result from a heading or link. Only the verified marker below proves zero. */
+function decisionList(domain: NonTaxDecisionDomain, text: string, page: number) {
+  if (shortened(text)) return;
+  const sections = text.trimEnd().split(/\r?\n\r?\n/);
+  const header = /^([^\r\n]+) 검색 결과 \(총 ([1-9]\d*)건, ([1-9]\d*)페이지\):$/.exec(sections.shift()!);
+  if (!header || header[1] !== nonTaxDecisionDomains[domain].type || Number(header[3]) !== page) return;
+  const total = Number(header[2]);
+  if (!Number.isSafeInteger(total)) return;
+  const detail = domain === 'appeal_review' ? 'get_appeal_review_decision_text'
+    : domain === 'acr_special' ? 'get_acr_special_appeal_text' : undefined;
+  if (detail && sections.at(-1)?.trim() === '전문 조회: ' + detail + '(id="특별행정심판재결례일련번호")') sections.pop();
+  if (!sections.length || sections.length > 100) return;
+  const required = domain === 'constitutional' ? ['사건번호', '종국일']
+    : domain === 'admin_appeal' ? ['사건번호', '의결일', '재결청', '재결구분'] : [];
+  const labels = required.length ? [...required, '링크'] : detail
+    ? ['청구번호', '의결일', '처분일', '재결청', '재결구분', '링크']
+    : ['사건번호', '결정일', '등록일', '결정유형', '재결청', '링크'];
+  const hits: SearchHit[] = [];
+  for (const section of sections) {
+    const [first, ...lines] = section.split(/\r?\n/);
+    const row = /^\[(\d{1,32})\] (.+)$/.exec(first);
+    if (!row || /^0+$/.test(row[1]) || !row[2].trim()) return;
+    const fields = new Map<string, string>();
+    let prior = -1;
+    for (const line of lines) {
+      const field = /^  ([가-힣]+): (.+)$/.exec(line);
+      if (!field || labels.indexOf(field[1]) <= prior) return;
+      prior = labels.indexOf(field[1]);
+      fields.set(field[1], field[2]);
+    }
+    if (required.some(label => !fields.has(label))) return;
+    const identity = nonTaxDecisionIdentity(domain, row[1], fields.get(detail ? '청구번호' : '사건번호') ?? null,
+      fields.get('종국일') ?? fields.get('의결일') ?? fields.get('결정일') ?? null, fields.get('재결청') ?? null);
+    const key = documentKey(identity);
+    if (!key || identity.status === 'conflict') return;
+    hits.push({ key, identity, title: row[2].slice(0, 1000), related_laws: '', source_url: short(fields.get('링크'), 1024) });
   }
-  return 'unknown';
+  return { total, hits };
 }
-export const normalizeQuery = (v: unknown) => typeof v === 'string' ? v.normalize('NFKC').trim().replace(/\s+/g, ' ') : '';
-// Use the OLTA provider default when registering the attempt as well as when observing its result.
-export function normalizedSearch(tool: string, args: Record<string, unknown>,
-  defaultPageSize = tool.startsWith('search_local_tax_') ? OLTA_LIST_DEFAULT_LIMIT : 20) {
-  const keys = ['domain', 'type', 'law', 'article', 'match', 'exclude', 'tax_type', 'date_from', 'date_to', 'sort', 'options'];
-  const filters = Object.fromEntries(keys.filter(k => args[k] !== undefined && args[k] !== null).map(k => [k, args[k]]));
-  const query = normalizeQuery(args.query), page = Number(args.page ?? 1), pageSize = Number(args.limit ?? args.display ?? defaultPageSize);
-  return { query, filters, page, page_size: pageSize, signature: digest({ tool, query, filters, page, pageSize }) };
-}
+
 export function observeSearch(tool: string, args: Record<string, unknown>, response: unknown): SearchObservation {
   const wrapper = object(response), result = object(wrapper.result), data = object(result.structuredContent);
   const outcome = object(object(result._meta)[OUTCOME_META]);
   const verifiedMode = outcome.version === OUTCOME_VERSION;
   const requiresNtsProof = verifiedMode && ordinaryNtsList(tool, args);
   const tax = tool.startsWith('search_tax_'), local = tool.startsWith('search_local_tax_');
-  const obs: SearchObservation = { ...normalizedSearch(tool, args, requiresNtsProof ? NTS_LIST_DEFAULT_LIMIT : undefined), family: searchFamily(tool, args), namespace: tax ? 'nts' : local ? 'olta' : 'moleg',
+  const obs: SearchObservation = { ...normalizedSearch(tool, args, verifiedMode), family: searchFamily(tool, args), namespace: tax ? 'nts' : local ? 'olta' : 'moleg',
     status: 'partial', error_code: 'SEARCH_SCOPE_UNOBSERVED', total: null, has_more: null, hits: [],
     indexed_scope: tax ? '국세법령정보시스템 수록 자료; 전체 법원 판결 수록 보증 아님' : local ? '지방세법령정보시스템 수록 자료' : '국가법령정보센터 수록 자료', provider_internal_calls: 'unobserved' };
   const fail = (code: string) => { obs.status = 'failed'; obs.error_code = code; return obs; };
@@ -95,8 +115,19 @@ export function observeSearch(tool: string, args: Record<string, unknown>, respo
       const identity = identityFromDocument({ id: m[2] + '/' + m[3] }, 'moleg', 'statute');
       identity.kind = 'other'; identity.status = 'observed';
       obs.hits.push({ key: documentKey(identity)!, identity, title: m[1].slice(0, 1000), related_laws: '', source_url: null,
-        statute: { law_id: m[2].trim(), mst: m[3].trim(), name: m[1].replace(/\s*\[[^\]]*\]\s*$/, '').trim(), effective_date: m[4] ?? null } });
+        // Keep the provider's full display label in title. Strip only its known status suffixes from the matching name.
+        statute: { law_id: m[2].trim(), mst: m[3].trim(), name: m[1].trim().replace(/[ \t]+(?:\[현행\]|⚠\uFE0F?\[연혁-과거버전\])$/u, ''), effective_date: m[4] ?? null } });
     }
+  } else if (tool === 'search_decisions' && typeof args.domain === 'string' && isNonTaxDecisionDomain(args.domain)) {
+    // Exact-number scans and provider-specific options have different search scopes.
+    if (args.options !== undefined && (object(args.options) !== args.options || Object.keys(args.options).length)) return obs;
+    if ((args.page !== undefined && args.page !== obs.page) || (args.display !== undefined && args.display !== obs.page_size)) return obs;
+    if (args.sort !== undefined && (typeof args.sort !== 'string' || !['lasc', 'ldes', 'dasc', 'ddes'].includes(args.sort))) return obs;
+    if (!Array.isArray(result.content) || result.content.length !== 1) return obs;
+    const list = decisionList(args.domain, contents(result), obs.page);
+    if (!list) return obs;
+    obs.total = list.total;
+    obs.hits = list.hits;
   } else if (tool === 'search_decisions' && args.domain === 'precedent') {
     const text = contents(result), header = /^판례 검색 결과 \(총 (\d+)건, (\d+)페이지\)/m.exec(text);
     // Automatic upstream fallback may alter query, scope or date filtering. Such summaries are not completion evidence.

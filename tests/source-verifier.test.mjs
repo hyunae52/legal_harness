@@ -1,6 +1,38 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {SourceVerifier} from '../dist/sourceVerifier.js';
+import { digest } from '../dist/contracts.js';
+import { getLawText } from '../node_modules/korean-law-mcp/build/tools/law-text.js';
+import { lawCache } from '../node_modules/korean-law-mcp/build/lib/cache.js';
+
+test('lookup-day changes keep raw hashes, effective transitions and quoted body dates distinct', async t => {
+  let now = Date.parse('2026-12-19T12:00:00+09:00');
+  t.mock.method(Date, 'now', () => now);
+  let bodyDay = '20261218';
+  const api = { getLawText: async () => JSON.stringify({ 법령: {
+    기본정보: { 법령명_한글: '합성법', 공포일자: '20260101', 시행일자: '20261221' },
+    조문: { 조문단위: { 조문번호: '1', 조문여부: '조문', 조문제목: '목적', 조문내용: '제1조(목적) 조회기준일 ' + bodyDay + ' 기준이다.' } },
+  } }) };
+  const verifier = new SourceVerifier(() => ({
+    listTools: async () => ({}), close: async () => {},
+    async callTool(_name, args) { lawCache.clear(); return { result: await getLawText(api, args) }; },
+  }));
+  t.after(() => { lawCache.clear(); return verifier.close(); });
+  const read = () => verifier.check({ law_name: '합성법', law_id: '987650', article: '제1조' });
+  const hashes = new Set();
+  for (const changed of [null, false, true, false]) {
+    const response = await read();
+    assert.equal(response.source_access, 'available');
+    assert.equal(response.content_hash, digest(response.current_result));
+    assert.equal(response.previous_content_changed, changed);
+    hashes.add(response.content_hash);
+    now += 86_400_000;
+  }
+  assert.equal(hashes.size, 4);
+  bodyDay = '20261220';
+  assert.equal((await read()).previous_content_changed, true);
+});
+
 test('freshness check opens fresh upstream, preserves role dates, detects change and labels stale fallback',async()=>{
   let count=0,closed=0,fail=false,body='법령명: 근로기준법\n공포일: 20240101\n시행일: 20240101\nFixture',time=Date.parse('2026-09-19T00:00:00Z');
   const calls=[];

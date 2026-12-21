@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
 import { classifyRetrieval, OUTCOME_META } from '../dist/retrievalOutcome.js';
-import { normalizedSearch, observeSearch } from '../dist/researchSearch.js';
+import { observeSearch } from '../dist/researchSearch.js';
+import { normalizedSearch } from '../dist/researchSearchScope.js';
 import { validOutcomeEvent } from '../dist/outcomeStore.js';
 import { LawMcpError } from '../dist/koreanLawClient.js';
 

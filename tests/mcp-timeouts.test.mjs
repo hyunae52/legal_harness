@@ -70,6 +70,24 @@ test('HTTP deadline leaves time to send local discover fallback after provider t
   assert.match(text, /upstream_discover_unavailable/);
 });
 
+test('a short cold discovery returns local tools and leaves shared startup usable without a late dispatch', async t => {
+  const provider = new KoreanLawClient({ server: { command: process.execPath,
+    args: [fileURLToPath(new URL('fixtures/law-mcp-server.mjs', import.meta.url)), '--discover', '--start-delay=1200'], env: safeEnv },
+    connectTimeoutMs: 5000, requestTimeoutMs: 4000, maxConcurrentCalls: 1, credentialPolicy: 'none' });
+  const retrieval = new LegalRetrievalClient(provider, tax());
+  const origin = await host(t, retrieval, { resourceOptions: { limits: { responseMs: 750 } } });
+  const client = new Client({ name: 'cold-catalog-deadline', version: '1' });
+  await client.connect(new StreamableHTTPClientTransport(new URL(origin + '/mcp')));
+  t.after(() => client.close());
+  const result = await client.callTool({ name: 'discover_tools', arguments: { intent: 'search_tax_forms' } });
+  assert.equal(result.structuredContent.upstream_discover_unavailable, true);
+  assert.ok(result.structuredContent.folded_tools.some(t => t.name === 'search_tax_forms'));
+  await retrieval.listTools();
+  const next = await client.callTool({ name: 'discover_tools', arguments: { intent: '행정규칙' } });
+  assert.equal(next.structuredContent.callNumber, 1);
+  assert.equal(next.structuredContent.args.intent, '행정규칙');
+});
+
 test('slow successful catalog still allows fast discovery without any local match', async t => {
   const calls = [];
   const law = { requestTimeoutMs: 500, close: async () => {},

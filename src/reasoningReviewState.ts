@@ -4,6 +4,7 @@ import type { Plan, ReviewInput, CitationInput } from './researchContracts.js';
 import type { ResearchEvidence, ResearchAttempt } from './researchEvidence.js';
 import type { DocumentManifest } from './researchStorage.js';
 import { storedBytes } from './researchStorage.js';
+import { hasCompleteBody } from './researchBodyPolicy.js';
 import type { Requirement, RequirementHistory } from './researchRequirements.js';
 import type { CandidateLedger } from './researchCoverage.js';
 import { reasoningPolicy, type FindingResponseInput, type SubmitInput, type CheckTargetInput } from './reasoningContracts.js';
@@ -71,7 +72,7 @@ export function checkFeedbackCitations(citations: CitationInput[], evidence: Res
   for (const c of citations) {
     const e = evidence.find(e => e.evidence_id === c.evidence_id), p = e?.passages.find(p => p.passage_id === c.passage_id);
     if (!e || !p || !p.text.includes(c.quote) || p.body_scope !== 'body_returned'
-      || e.units.some(u => u.source_access !== 'available') || !e.issue_ids.includes(issueId) && !c.bridge_reason)
+      || !hasCompleteBody(e) || !e.issue_ids.includes(issueId) && !c.bridge_reason)
       throw new ServiceError(400, 'REVIEW_FEEDBACK_SOURCE_INVALID');
   }
 }

@@ -1,0 +1,157 @@
+import { digest } from './contracts.js';
+import { maxPlanIssues, type Plan } from './researchContracts.js';
+import type { ResearchAttempt } from './researchEvidence.js';
+import type { SourceIdentity } from './researchIdentity.js';
+import type { SearchHit } from './researchSearch.js';
+import type { Obligation } from './researchCoverage.js';
+import { normalizeQuery } from './researchSearchScope.js';
+
+export interface Candidate {
+  candidate_id: string; key: string; identity: SourceIdentity; title: string; related_laws: string;
+  discovered_in: string[]; issue_ids: string[]; first_revision: number; last_revision: number;
+  /** Receipt ID → accepted positions in its issue_ids. Raw discoveries are retained separately. */
+  accepted_in?: Record<string, number[]>;
+  unmapped_issue_ids?: string[];
+  state: 'triage_pending' | 'reassessment_required' | 'out_of_current_scope';
+  discovery_role?: 'primary' | 'subsequent' | 'exploratory'; statute?: SearchHit['statute'];
+  next_article?: string;
+  retry_exhausted?: boolean; retry_after_ms?: number;
+}
+export interface CandidateLedger { candidates: Candidate[]; overflow: boolean }
+/** These discoveries open their own follow-up only when adopted as current grounds. */
+export const requiresCoreAdoption = (candidate: Candidate) => candidate.discovery_role === 'subsequent' || candidate.discovery_role === 'exploratory';
+export function promoteCandidate(candidate: Candidate, purpose: Obligation['purpose'], attempt: ResearchAttempt, issueId: string) {
+  const position = attempt.issue_ids.indexOf(issueId);
+  const hit = attempt.search?.hits.find(h => h.key === candidate.key);
+  if (position < 0 || !hit) return;
+  if (candidate.discovery_role === 'exploratory') {
+    // An earlier exploratory or rejected page cannot donate its issues or identity.
+    candidate.issue_ids = [];
+    delete candidate.unmapped_issue_ids;
+    candidate.identity = structuredClone(hit.identity);
+    candidate.title = hit.title; candidate.related_laws = hit.related_laws;
+    if (hit.statute) candidate.statute = hit.statute;
+    candidate.discovery_role = 'subsequent';
+  } else if (candidate.identity.kind !== hit.identity.kind || candidate.identity.document_number !== hit.identity.document_number) {
+    candidate.identity.status = 'conflict';
+  }
+  if (purpose !== 'subsequent') candidate.discovery_role = 'primary';
+  candidate.accepted_in ??= {};
+  const positions = candidate.accepted_in[attempt.attempt_id] ??= [];
+  if (!positions.includes(position)) positions.push(position);
+  bindIssues(candidate, [issueId]);
+}
+function bindIssues(candidate: Candidate, ids: string[]) {
+  if (candidate.state === 'out_of_current_scope') candidate.state = 'reassessment_required';
+  candidate.issue_ids = [...new Set([...candidate.issue_ids, ...ids])];
+  if (candidate.unmapped_issue_ids) {
+    candidate.unmapped_issue_ids = candidate.unmapped_issue_ids.filter(id => !candidate.issue_ids.includes(id));
+    if (!candidate.unmapped_issue_ids.length) delete candidate.unmapped_issue_ids;
+  }
+}
+
+export function addCandidates(ledger: CandidateLedger, attempt: ResearchAttempt, max = 128): CandidateLedger {
+  const next = structuredClone(ledger);
+  // Raw hits remain discoverable, but a page alone cannot establish a mandatory
+  // candidate. Only a validated sequence can promote these observations.
+  const confirmed = attempt.search_scope !== 'exploratory' && attempt.obligation_purpose !== 'subsequent' && attempt.search?.status === 'complete'
+    && attempt.search.page === 1 && !attempt.search.has_more;
+  for (const hit of attempt.search?.hits ?? []) {
+    let current = next.candidates.find(c => c.key === hit.key);
+    if (!current) {
+      if (next.candidates.length >= max) { next.overflow = true; continue; }
+      current = { candidate_id: 'candidate-' + digest(hit.key).slice(0, 24),
+        key: hit.key, identity: hit.identity, title: hit.title, related_laws: hit.related_laws, discovered_in: [],
+        issue_ids: [], first_revision: attempt.revision, last_revision: attempt.revision, state: 'triage_pending', discovery_role: 'exploratory',
+        ...(hit.statute ? { statute: hit.statute } : {}) };
+      next.candidates.push(current);
+    }
+    if (!current.discovered_in.includes(attempt.attempt_id)) current.discovered_in.push(attempt.attempt_id);
+    current.last_revision = attempt.revision;
+    if (confirmed) {
+      for (const id of attempt.required_issue_ids ?? attempt.issue_ids) promoteCandidate(current, attempt.obligation_purpose ?? 'neutral', attempt, id);
+    } else if (current.discovery_role === 'exploratory') bindIssues(current, attempt.issue_ids);
+  }
+  return next;
+}
+export function carryCandidates(ledger: CandidateLedger, oldPlan: Plan | undefined, plan: Plan, attempts: ResearchAttempt[] = []): CandidateLedger {
+  const next = structuredClone(ledger);
+  const discoveries = new Map(attempts.map(a => [a.attempt_id, a.issue_ids]));
+  const currentQuestions = new Set(plan.issues.map(i => normalizeQuery(i.question)));
+  const retainedByQuestion = new Set(oldPlan?.issues.filter(i => currentQuestions.has(normalizeQuery(i.question))).map(i => i.id));
+  for (const candidate of next.candidates) {
+    const previousIds = [...candidate.issue_ids, ...(candidate.unmapped_issue_ids ?? [])];
+    // A dropped issue may return while another issue has stayed in scope.
+    const originalIds = new Set(candidate.accepted_in
+      ? Object.entries(candidate.accepted_in).flatMap(([id, positions]) => positions.map(i => discoveries.get(id)?.[i]))
+      : candidate.discovered_in.flatMap(id => discoveries.get(id) ?? []));
+    const mapped = plan.issues.filter(i => previousIds.includes(i.id) || originalIds.has(i.id)
+      || oldPlan?.issues.some(old => candidate.issue_ids.includes(old.id) && normalizeQuery(old.question) === normalizeQuery(i.question))).map(i => i.id);
+    candidate.state = mapped.length ? 'reassessment_required' : 'out_of_current_scope';
+    // Receipts preserve the original IDs. Keep at most one plan's worth of
+    // detached aliases, newest first, without accumulating ordinary renames.
+    const detached = previousIds.filter(id => !mapped.includes(id) && !originalIds.has(id) && !retainedByQuestion.has(id));
+    candidate.issue_ids = mapped;
+    if (detached.length) candidate.unmapped_issue_ids = detached.slice(0, maxPlanIssues);
+    else delete candidate.unmapped_issue_ids;
+  }
+  return next;
+}
+
+type ConfirmedPages = NonNullable<ResearchAttempt['confirmed_pages']>[number];
+
+/** Replay exactly the validated pages. The original document counts towards the
+ * source's total but isn't a new discovery in its own follow-up search. */
+function acceptPages(ledger: CandidateLedger, pages: ConfirmedPages, byId: Map<string, ResearchAttempt>) {
+  let changed = false;
+  for (const id of pages.attempt_ids) {
+    const attempt = byId.get(id);
+    if (attempt?.search?.status !== 'complete') continue;
+    const position = attempt.issue_ids.indexOf(pages.issue_id);
+    if (position < 0) continue;
+    for (const hit of attempt.search.hits) {
+      if (hit.key === pages.document_key) continue;
+      const candidate = ledger.candidates.find(c => c.key === hit.key);
+      if (!candidate || (candidate.accepted_in?.[id]?.includes(position)
+        && (pages.purpose === 'subsequent' || candidate.discovery_role === 'primary'))) continue;
+      promoteCandidate(candidate, pages.purpose, attempt, pages.issue_id);
+      changed = true;
+    }
+  }
+  return changed;
+}
+
+/** After a search or a new anchor, persist only fully validated adoptions.
+ * Replacing a page later must not erase an earlier obligation to read a body.
+ * Copy on commit to leave the previous session intact if storage admission fails. */
+export function confirmSearches(ledger: CandidateLedger, attempts: ResearchAttempt[], complete: Obligation[], observed?: ResearchAttempt) {
+  const next = structuredClone(ledger);
+  const byId = new Map(attempts.map(a => [a.attempt_id, a]));
+  const retry = observed?.search?.status === 'complete' && !observed.search.has_more
+    && attempts.some(a => a.revision === observed.revision && a.tool === observed.tool && a.search_scope === 'required'
+      && (a.status === 'failed' || a.search?.status === 'partial'));
+  for (const obligation of complete) {
+    const last = byId.get(obligation.attempt_ids.at(-1)!);
+    if (!last) continue;
+    const pages: ConfirmedPages = { issue_id: obligation.issue_id, purpose: obligation.purpose,
+      ...(obligation.document_key ? { document_key: obligation.document_key } : {}), attempt_ids: obligation.attempt_ids };
+    const adopted = acceptPages(next, pages, byId);
+    // A complete empty retry still matters if a later first page shrinks the result set.
+    if (!adopted && !(retry && obligation.attempt_ids.includes(observed.attempt_id))) continue;
+    if (last.confirmed_pages?.some(p => p.issue_id === pages.issue_id && p.purpose === pages.purpose
+      && p.document_key === pages.document_key && digest(p.attempt_ids) === digest(pages.attempt_ids))) continue;
+    byId.set(last.attempt_id, { ...last, confirmed_pages: [...(last.confirmed_pages ?? []), pages] });
+  }
+  return { ledger: next, attempts: [...byId.values()] };
+}
+
+export function rebuildCandidates(attempts: ResearchAttempt[]): CandidateLedger {
+  const byId = new Map(attempts.map(a => [a.attempt_id, a]));
+  let ledger: CandidateLedger = { candidates: [], overflow: false };
+  for (const attempt of attempts) {
+    if (!attempt.search) continue;
+    ledger = addCandidates(ledger, attempt);
+    for (const pages of attempt.confirmed_pages ?? []) acceptPages(ledger, pages, byId);
+  }
+  return ledger;
+}

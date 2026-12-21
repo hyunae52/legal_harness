@@ -5,6 +5,7 @@ import { dirname, isAbsolute } from "node:path";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
+import { sourceToolLabel } from "./sourceAccounting.js";
 
 export function assertNoOutputPath(args: unknown): void {
   const hasKey = (v: unknown) => Boolean(v && typeof v === 'object' && !Array.isArray(v) && Object.keys(v).some(k => k.toLowerCase() === 'outputpath'));
@@ -44,7 +45,22 @@ type Connection = {
   retiring?: Promise<void>;
 };
 
-/** One managed child process per Express worker; no upstream modules are imported. */
+function remainingBeforeDispatch(deadline: number) {
+  const ms = Math.ceil(deadline - performance.now());
+  if (!(ms > 0)) throw new LawMcpError(504, 'MCP_TIMEOUT', 'Legal retrieval expired before dispatch.');
+  return ms;
+}
+
+/** With both identifiers the provider caches by MST but resolves the history by
+ * lawId. Reject the ambiguous input before it can affect a later MST-only read. */
+export function assertStatuteSelector(tool: string, args: Record<string, unknown>) {
+  if (sourceToolLabel(tool, args) !== 'get_law_text') return;
+  const selector = tool === 'execute_tool' ? args.params as Record<string, unknown> | undefined : args;
+  if (selector?.efYd && selector.mst && selector.lawId)
+    throw new LawMcpError(400, 'INVALID_INPUT', 'efYd 조회에는 mst와 lawId 중 하나만 지정하세요.');
+}
+
+/** One managed child process per Express worker. No upstream modules are imported. */
 export class KoreanLawClient {
   private connection?: Connection;
   private connecting?: Promise<Connection>;
@@ -91,8 +107,8 @@ export class KoreanLawClient {
     };
     client.onerror = () => { void this.retire(connection); };
 
-    const deadline = Date.now() + this.options.connectTimeoutMs;
-    const remaining = () => Math.max(1, deadline - Date.now());
+    const deadline = performance.now() + this.options.connectTimeoutMs;
+    const remaining = () => remainingBeforeDispatch(deadline);
     try {
       await client.connect(transport, { timeout: remaining() });
       if (this.releaseVersion && client.getServerVersion()?.version !== this.releaseVersion) {
@@ -119,31 +135,37 @@ export class KoreanLawClient {
   }
 
   private async getConnection(deadline = Infinity): Promise<Connection> {
+    // Hold capacity through cleanup and check the deadline before any spawn.
     await this.retiring;
-    // A caller can expire while the previous child is being reaped. Never
-    // create (or join) a new connection on behalf of that expired caller.
-    // No connection has been acquired here. Use the pre-acquisition error
-    // path, which must not retire another caller's newly created connection.
-    if (Date.now() >= deadline) throw new LawMcpError(504, 'MCP_TIMEOUT', 'Legal retrieval expired before acquiring a connection.');
+    remainingBeforeDispatch(deadline);
     if (this.stopped) throw new LawMcpError(503, "MCP_CLOSED", "The legal MCP client is shutting down.");
-    if (this.connecting) return this.connecting;
     if (this.connection?.ready) return this.connection;
-    const connecting = this.openConnection();
-    this.connecting = connecting;
+    // Startup owns its timeout, cleanup and shared promise, even when its first
+    // waiter expires. An individual waiter can only stop waiting for startup.
+    this.connecting ??= this.openConnection().finally(() => { this.connecting = undefined; });
+    if (deadline === Infinity) return this.connecting;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      return await connecting;
+      return await Promise.race([this.connecting, new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new LawMcpError(504, 'MCP_TIMEOUT', 'Legal retrieval expired during startup.')),
+          remainingBeforeDispatch(deadline));
+      })]);
     } finally {
-      if (this.connecting === connecting) this.connecting = undefined;
+      clearTimeout(timer);
     }
   }
 
-  async listTools() {
-    const connection = await this.getConnection();
+  async listTools(waitMs?: number) {
+    // Do not open a new child for a discovery request that expired during retirement.
+    const deadline = waitMs === undefined ? Infinity : performance.now() + waitMs;
+    const connection = await this.getConnection(deadline);
+    remainingBeforeDispatch(deadline);
     return { server: connection.client.getServerVersion(), tools: connection.tools };
   }
 
   async callTool(name: string, args: Record<string, unknown>, timeoutMs = this.options.requestTimeoutMs) {
     assertNoOutputPath(args);
+    assertStatuteSelector(name, args);
     if (this.options.credentialPolicy !== 'none' && !this.options.server.env?.LAW_OC) {
       throw new LawMcpError(503, "MCP_NOT_CONFIGURED", "Set LAW_OC on the Express server before requesting legal data.");
     }
@@ -154,20 +176,25 @@ export class KoreanLawClient {
     const budgetMs = Math.min(this.options.requestTimeoutMs, Math.floor(timeoutMs));
     if (!(budgetMs > 0)) throw new LawMcpError(504, 'MCP_TIMEOUT', 'Legal retrieval expired before dispatch.');
     this.activeCalls++;
-    const deadline = Date.now() + budgetMs;
-    let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
-    const expired = new Promise<never>((_resolve, reject) => {
-      deadlineTimer = setTimeout(() => reject(new McpError(ErrorCode.RequestTimeout, 'Legal retrieval deadline exceeded')), budgetMs);
-    });
-    let connection: Connection | undefined;
-    let acquiring: Promise<Connection> | undefined;
+    const deadline = performance.now() + budgetMs;
     try {
-      acquiring = this.getConnection(deadline);
-      connection = await Promise.race([acquiring, expired]);
+      const connection = await this.getConnection(deadline);
       if (!connection.tools.some(tool => tool.name === name)) {
         throw new LawMcpError(400, "MCP_UNKNOWN_TOOL", "Tool is not advertised by the selected provider. See /api/tools.");
       }
-      const remaining = Math.max(1, deadline - Date.now());
+      // Startup can settle before an overdue timer gets to run. Never issue a late RPC.
+      return await this.invoke(connection, name, args, remainingBeforeDispatch(deadline));
+    } finally {
+      this.activeCalls--;
+    }
+  }
+
+  private async invoke(connection: Connection, name: string, args: Record<string, unknown>, remaining: number) {
+    let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
+    const expired = new Promise<never>((_resolve, reject) => {
+      deadlineTimer = setTimeout(() => reject(new McpError(ErrorCode.RequestTimeout, 'Legal retrieval deadline exceeded')), remaining);
+    });
+    try {
       const response = await Promise.race([connection.client.callTool({ name, arguments: args }, CallToolResultSchema, {
         timeout: remaining,
         maxTotalTimeout: remaining,
@@ -192,20 +219,13 @@ export class KoreanLawClient {
       }
       // A timed-out child may still be doing network work. Retire the process
       // before permitting a fresh connection; never automatically replay calls.
-      const retiring = connection ?? this.connection;
-      if (retiring) await this.retire(retiring);
-      // Retirement clears this.connection before it finishes. A timed-out
-      // waiter must still await that cleanup and its own acquisition promise
-      // before releasing capacity; Promise.race alone does not cancel it.
-      await this.retiring;
-      await acquiring?.catch(() => undefined);
+      await this.retire(connection);
       if (error instanceof McpError && error.code === ErrorCode.RequestTimeout) {
         throw new LawMcpError(504, "MCP_TIMEOUT", "Legal retrieval timed out; the MCP process was reset.");
       }
       throw new LawMcpError(502, "MCP_CONNECTION_ERROR", "The legal MCP connection failed. A new request can reconnect.");
     } finally {
       clearTimeout(deadlineTimer);
-      this.activeCalls--;
     }
   }
 

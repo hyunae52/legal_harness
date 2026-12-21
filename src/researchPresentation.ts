@@ -1,7 +1,8 @@
 import { ServiceError } from './contracts.js';
 import { maxReuseEvidenceIds, type Plan, type ResearchTool } from './researchContracts.js';
 import type { ResearchEvidence } from './researchEvidence.js';
-import { hasRequirementSourceBody, type Requirement } from './researchRequirements.js';
+import type { Requirement } from './researchRequirements.js';
+import { hasVersionedBody } from './researchBodyPolicy.js';
 import { storedBytes, verifyManifest, type DocumentManifest } from './researchStorage.js';
 import { answerWritingGuide, researchReadingGuide } from './evidence.js';
 import { reviewRecoveryGuide } from './inputDiagnostics.js';
@@ -17,7 +18,7 @@ function collections(state: RecordValue): Record<string, any[]> {
   return { attempts: state.attempts ?? [], obligations: state.coverage?.obligations ?? [], candidates: state.coverage?.candidates ?? [],
     worklist: state.review_worklist ?? [], manifests: state.manifests ?? [], jobs: state.jobs ?? [], requirements: state.requirements ?? [], requirement_history: state.requirement_history ?? [],
     evidence_index: (state.evidence_index ?? state.evidence ?? []).map((e: ResearchEvidence) => pick(e,
-      ['evidence_id', 'manifest_id', 'document_id', 'document_version', 'revision', 'source_revision', 'issue_ids', 'body_scope', 'identity', 'observed_at'])) };
+      ['evidence_id', 'manifest_id', 'document_id', 'document_version', 'revision', 'source_revision', 'issue_ids', 'body_scope', 'ambiguous_articles', 'identity', 'observed_at'])) };
 }
 
 function requirementSourceGuide(state: RecordValue, requirements: (Requirement & { missing?: boolean })[],
@@ -32,7 +33,7 @@ function requirementSourceGuide(state: RecordValue, requirements: (Requirement &
   const manifests: DocumentManifest[] = state.manifests ?? [];
   const complete = new Map(manifests.filter(m => m.complete && verifyManifest(m, evidence)).map(m => [m.manifest_id, m]));
   const candidates = evidence.filter(e => e.manifest_id && complete.has(e.manifest_id)
-    && hasRequirementSourceBody(e) && e.document_version !== 'unknown' && e.passages.some(p => p.body_scope === 'body_returned')).reverse();
+    && hasVersionedBody(e) && e.passages.some(p => p.body_scope === 'body_returned')).reverse();
   const rebindable = candidates.filter(e => complete.get(e.manifest_id!)!.evidence_ids.length <= maxReuseEvidenceIds);
   const reuseManifests = new Map<string, Pick<DocumentManifest, 'manifest_id' | 'evidence_ids'>>();
   const steps = issues.map((issue): RequirementSourceGuide['issues'][number] => {
@@ -166,6 +167,8 @@ export function presentResearch(
   if (guide) out.next_step_guide = guide;
   // A small preview helps clients find the exact source handle; totals/pages always expose omissions.
   out.evidence_index = lists.evidence_index.slice(-4);
+  if (out.evidence_index.some((e: RecordValue) => e.ambiguous_articles?.length))
+    out.note += ' ambiguous_articles에 표시된 조문은 경계가 불분명합니다. 필요한 조문을 jo로 하나씩 조회한 뒤 인용하세요.';
   out.review_worklist = lists.worklist.slice(0, 2);
   out.requirements = [...lists.requirements].sort((a, b) => Number(b.missing && b.status !== 'not_required_for_question')
     - Number(a.missing && a.status !== 'not_required_for_question')).slice(0, 4);

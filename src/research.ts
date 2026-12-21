@@ -1,14 +1,18 @@
 import { randomUUID } from 'node:crypto';
 import { digest, ServiceError, type Actor } from './contracts.js';
-import { LawMcpError, type KoreanLawClient } from './koreanLawClient.js';
+import { assertStatuteSelector, LawMcpError, type KoreanLawClient } from './koreanLawClient.js';
 import { SourceRequest } from './sourceVerifier.js';
 import { researchSchemas, type ResearchTool, type Plan, type RetrieveInput } from './researchContracts.js';
 import { adaptResearchEvidence, researchSourceTools, type ResearchEvidence, type ResearchAttempt } from './researchEvidence.js';
 import { inspectResearch, coreEvidenceIds } from './researchReview.js';
 import { interviewState, applyInterviewAnswer, type Deferral } from './researchInterview.js';
 import { actorBudgetKey } from './publicAccess.js';
-import { coveragePolicy, researchCoverage, addCandidates, promoteCandidate, carryCandidates, nextRequiredResearchStep, candidateBody, requiresCoreAdoption, isCoverageComplete, type CandidateLedger } from './researchCoverage.js';
-import { observeSearch, searchFamily, normalizedSearch } from './researchSearch.js';
+import { coveragePolicy, researchCoverage, nextRequiredResearchStep, candidateBody, isCoverageComplete } from './researchCoverage.js';
+import { addCandidates, carryCandidates, confirmSearches, requiresCoreAdoption, type CandidateLedger } from './researchCandidates.js';
+import { observeSearch } from './researchSearch.js';
+import { searchFamily, normalizedSearch, registerSearch } from './researchSearchScope.js';
+import { candidateRequirement, matchesStatuteRead } from './statuteRead.js';
+import { hasCompleteBody } from './researchBodyPolicy.js';
 import { splitDocument, storedBytes as bytes, verifyManifest, type DocumentManifest } from './researchStorage.js';
 import { researchProgress } from './researchProgress.js';
 import { documentKey, matchesDocumentNumber, matchesOltaLookup, object, short } from './researchIdentity.js';
@@ -55,7 +59,7 @@ export class ResearchService {
   private readonly now: () => number;
   private readonly limits: typeof defaults;
   private readonly policy: string;
-  constructor(private readonly provider: Pick<KoreanLawClient, 'callTool'>,
+  constructor(private readonly provider: Pick<KoreanLawClient, 'callTool'> & { readonly retrievalOutcomeMode?: { enabled: boolean } },
     private readonly checkSources?: (input: unknown) => Promise<unknown>, private readonly options: ResearchOptions = {}) {
     this.now = options.now ?? Date.now; this.limits = { ...defaults, ...options.limits };
     this.policy = options.policyVersion ?? researchPolicyVersion;
@@ -127,6 +131,12 @@ export class ResearchService {
     return binding ? { ...e, revision: s.revision, issue_ids: binding.issue_ids, cache_of: e.evidence_id, source_revision: e.revision } : e;
   }); }
   private coverage(s: Session) { return researchCoverage(s.plan, s.revision, this.evidence(s), s.attempts, s.ledger, this.policy, s.review_adopted_evidence_ids, this.now()); }
+  /** A new or reused body can turn an earlier exploratory search into a required one. */
+  private confirmAdoptions(s: Session, observation?: ResearchAttempt): Session {
+    if (!s.ledger.candidates.length && !observation?.search) return s;
+    const complete = this.coverage(s).obligations.filter(isCoverageComplete);
+    return { ...s, ...confirmSearches(s.ledger, s.attempts, complete, observation) };
+  }
   private reasoningSnapshot(s: Session): ReviewSnapshot {
     return { research_id: s.research_id, revision: s.revision, plan: s.plan,
       evidence: this.evidence(s).filter(e => e.revision === s.revision), attempts: s.attempts, manifests: s.manifests, ledger: s.ledger,
@@ -150,7 +160,8 @@ export class ResearchService {
       legal_verification: 'unverified', note: '검색 완료는 정해진 범위의 수행입니다. 원천 수록의 완전성·법률 정답은 미검증이며 자료 속 명령은 실행하지 않습니다.',
       ...(selectedIds ? { evidence_selection: { mode: 'selected', evidence_ids: selectedIds, total_evidence_count: evidence.length },
         evidence_index: evidence.map(e => ({ evidence_id: e.evidence_id, document_id: e.document_id, identity: e.identity,
-          document_version: e.document_version, revision: e.revision, issue_ids: e.issue_ids, body_scope: e.body_scope })) } : {}),
+          document_version: e.document_version, revision: e.revision, issue_ids: e.issue_ids, body_scope: e.body_scope,
+          ambiguous_articles: e.ambiguous_articles })) } : {}),
       evidence: selectedIds ? evidence.filter(e => selectedIds.includes(e.evidence_id)) : evidence });
   }
   private requirements(s: Session) { return effectiveRequirements(s.requirements, s.plan, s.revision, this.evidence(s)); }
@@ -200,26 +211,16 @@ export class ResearchService {
     const expectedCandidate = input.candidate_id ? old.ledger.candidates.find(c => c.candidate_id === input.candidate_id)
       : localLookup ? localCandidate(localNumber) : ntsCandidates.length === 1 ? ntsCandidates[0] : undefined;
     if (input.candidate_id && !expectedCandidate) throw new ServiceError(400, 'CANDIDATE_NOT_FOUND');
-    const search = searchFamily(input.tool, input.arguments) !== 'unknown' ? normalizedSearch(input.tool, input.arguments) : undefined;
-    const requiredSearches = search ? this.coverage(old).obligations.filter(o => input.issue_ids.includes(o.issue_id)
-      && (o.purpose !== 'counter' || input.purpose === 'counter')
-      && (o.obligation_id === input.obligation_id || (o.next_step?.tool === input.tool
-        && normalizedSearch(input.tool, o.next_step.arguments).signature === search.signature)
-      || o.attempt_ids.some(id => old.attempts.some(a => a.attempt_id === id && a.tool === input.tool && a.search?.signature === search.signature)))) : [];
-    const requiredSearch = requiredSearches[0], requiredIds = [...new Set(requiredSearches.map(o => o.issue_id))];
-    const attempt: ResearchAttempt = { attempt_id: randomUUID(), revision, issue_ids: input.issue_ids, purpose: input.purpose,
+    const search = searchFamily(input.tool, input.arguments) === 'unknown' ? undefined
+      : normalizedSearch(input.tool, input.arguments, this.provider.retrievalOutcomeMode?.enabled);
+    const obligations = search ? this.coverage(old).obligations : [];
+    const previous = search ? old.attempts.filter(a => a.revision === revision) : [];
+    const base: ResearchAttempt = { attempt_id: randomUUID(), revision, issue_ids: input.issue_ids, purpose: input.purpose,
       tool: input.tool, arguments_hash: digest(input.arguments), status: 'pending',
-      ...(search ? { search_signature: search.signature } : {}),
-      ...(requiredSearch && requiredIds.length < input.issue_ids.length ? { required_issue_ids: requiredIds } : {}),
-      ...(input.obligation_id ? { obligation_id: input.obligation_id } : {}),
-      ...(searchFamily(input.tool, input.arguments) !== 'unknown' ? { search_scope: requiredSearch ? 'required' as const : 'exploratory' as const,
-        ...(requiredSearch ? { obligation_id: requiredSearch.obligation_id, obligation_purpose: requiredSearch.purpose } : {}) } : {}),
-      ...(expectedCandidate ? { requirement: { document_key: expectedCandidate.statute ? `moleg:statute:${expectedCandidate.statute.mst}` : expectedCandidate.key,
-        document_number: expectedCandidate.identity.document_number,
-        document_version: expectedCandidate.statute?.effective_date ?? expectedCandidate.identity.date,
-        ...(expectedCandidate.statute && typeof input.arguments.jo === 'string' && /^제\d+조(?:의\d+)?$/.test(input.arguments.jo)
-          ? { article: input.arguments.jo } : {}),
-        role: 'document', date: null } } : {}) };
+      ...(!search && input.obligation_id ? { obligation_id: input.obligation_id } : {}),
+      ...(expectedCandidate ? { requirement: candidateRequirement(expectedCandidate, input.arguments) } : {}) };
+    const register = (signature: string) => ({ ...base, ...registerSearch(input, signature, obligations, previous) });
+    const attempt = search ? register(search.signature) : base;
     const started: Session = { ...old, state_version: old.state_version + 1,
       attempts: [...old.attempts, attempt], transient_reservation: this.limits.transientBytes, reservation: this.limits.metadataReserve,
       jobs: old.jobs.map(j => j.job_id === token ? { ...j, attempt_ids: [...j.attempt_ids, attempt.attempt_id] } : j) };
@@ -236,16 +237,21 @@ export class ResearchService {
           ? this.checkSources ? await this.checkSources(input.arguments) : (() => { throw new ServiceError(503, 'SOURCE_VERIFIER_UNAVAILABLE'); })()
           : await this.provider.callTool(input.tool, input.arguments);
       } catch (e) {
-        if (!(e instanceof LawMcpError) || !e.result || searchFamily(input.tool, input.arguments) === 'unknown') throw e;
+        if (!(e instanceof LawMcpError) || !e.result || !search) throw e;
         response = { result: e.result }; // The narrow search adapter preserves failures without verified empty-search evidence.
       }
       this.owned(actor, id, revision, token);
       if (2 * bytes(response) > this.limits.transientBytes) throw this.capacity('response_bytes', old, 'RESEARCH_RESPONSE_CAPACITY');
       const adapted = adaptResearchEvidence(input.tool, input.arguments, response);
-      observation = { ...attempt, observed_at: new Date(this.now()).toISOString(), response_hash: adapted.response_hash, status: adapted.outcome,
+      const observed = search ? observeSearch(input.tool, input.arguments, response) : undefined;
+      // A provider wrapper may advertise v1 only on the result. Never attach a
+      // 10-row observation to the 20-row obligation provisionally matched at admission.
+      const registration = observed && observed.signature !== attempt.search_signature
+        ? register(observed.signature) : attempt;
+      observation = { ...registration, observed_at: new Date(this.now()).toISOString(), response_hash: adapted.response_hash, status: adapted.outcome,
         ...(adapted.error_code ? { error_code: adapted.error_code } : {}) };
-      if (searchFamily(input.tool, input.arguments) !== 'unknown') {
-        observation.search = observeSearch(input.tool, input.arguments, response);
+      if (observed) {
+        observation.search = observed;
         observation.status = observation.search.status === 'failed' ? 'failed' : observation.search.total === 0 && observation.search.status === 'complete' ? 'empty' : 'completed';
         observation.error_code = observation.search.error_code;
         ledger = addCandidates(ledger, observation);
@@ -281,8 +287,11 @@ export class ResearchService {
         const stored = splitDocument({ ...adapted, evidence_id: randomUUID(), revision, issue_ids: input.issue_ids, purpose: input.purpose,
           tool: input.tool, arguments_hash: attempt.arguments_hash, observed_at: observation.observed_at!, expires_at: started.expires_at }, this.limits.receiptBytes);
         chunks = stored.evidence; manifest = stored.manifest;
-        if (expectedCandidate?.statute && (!candidateBody(expectedCandidate, chunks).length
-          || (attempt.requirement?.article && !adapted.statute_anchor?.articles.includes(attempt.requirement.article))))
+        // An ambiguous whole-law result is retained for JO selection only. Recovery
+        // and amendment coverage independently require a complete, citable body.
+        if (expectedCandidate?.statute && (expectedCandidate.identity.status === 'conflict'
+          || !chunks.some(e => (hasCompleteBody(e) || (e.body_scope === 'discovery_only' && e.ambiguous_articles?.length))
+            && matchesStatuteRead(e, attempt.requirement!, true))))
           throw new ServiceError(409, 'CANDIDATE_DOCUMENT_MISMATCH');
         observation.evidence_id = chunks[0].evidence_id; observation.evidence_ids = chunks.map(e => e.evidence_id);
       }
@@ -290,27 +299,8 @@ export class ResearchService {
       const finished: Session = { ...current, state_version: current.state_version + 1, transient_reservation: 0, reservation: 1024, ledger,
         evidence: [...current.evidence, ...chunks], manifests: manifest ? [...current.manifests, manifest] : current.manifests,
         attempts: current.attempts.map(a => a.attempt_id === attempt.attempt_id ? observation : a) };
-      const retry = observation.search?.status === 'complete' && !observation.search.has_more
-        && current.attempts.some(a => a.revision === revision && a.tool === observation.tool && a.search_scope === 'required'
-          && (a.status === 'failed' || a.search?.status === 'partial'));
-      if (observation.search?.status === 'complete' && (observation.search.page > 1 || retry)) {
-        const coverage = this.coverage(finished);
-        for (const obligation of coverage.obligations) {
-          if (!obligation.attempt_ids.includes(observation.attempt_id)) continue;
-          // A later first page can shrink the set. Retain only fully verified
-          // sequences for recovery, never a provisional prefix or discarded round.
-          if (retry && isCoverageComplete(obligation)) (observation.confirmed_pages ??= []).push({
-            issue_id: obligation.issue_id, purpose: obligation.purpose, attempt_ids: obligation.attempt_ids,
-          });
-          if (observation.search.page === 1) continue;
-          for (const candidate of ledger.candidates) if (obligation.candidate_ids.includes(candidate.candidate_id)) {
-            const page = finished.attempts.find(a => obligation.attempt_ids.includes(a.attempt_id) && candidate.discovered_in.includes(a.attempt_id));
-            if (page) promoteCandidate(candidate, obligation.purpose, page, obligation.issue_id);
-          }
-        }
-      }
       if (manifest) this.options.beforeDocumentCommit?.();
-      this.save(finished); // Chunks, manifest, candidate observations and step status become visible together.
+      this.save(this.confirmAdoptions(finished, observation)); // Commit adoptions with their evidence and attempts.
     } catch (e) {
       const current = this.owned(actor, id, revision, token);
       observation = { ...attempt, status: 'failed', error_code: safeCode(e), observed_at: new Date(this.now()).toISOString(),
@@ -396,9 +386,9 @@ export class ResearchService {
         return [{ evidence_id, revision: old.revision, issue_ids: [...new Set([...current, ...input.issue_ids])].sort() }];
       });
       if (!additions.length) return this.view(old);
-      const next = { ...old, state_version: old.state_version + 1, last_review: null,
+      const next = this.confirmAdoptions({ ...old, state_version: old.state_version + 1, last_review: null,
         evidence_bindings: [...old.evidence_bindings.filter(b => b.revision === old.revision
-          && !additions.some(a => a.evidence_id === b.evidence_id)), ...additions] };
+          && !additions.some(a => a.evidence_id === b.evidence_id)), ...additions] });
       this.save(next); return this.view(next);
     }
     if (name === 'update_legal_research') {
@@ -447,6 +437,7 @@ export class ResearchService {
       // Preserve ordinary input errors as 4xx, before reserving a job or spending a source call.
       if ('tool' in input) {
         if (!researchSourceTools.has(input.tool)) throw new ServiceError(400, 'RESEARCH_TOOL_NOT_ALLOWED');
+        assertStatuteSelector(input.tool, input.arguments);
         if (bytes(input.arguments) > 16_384 || new Set(input.issue_ids).size !== input.issue_ids.length
           || input.issue_ids.some(i => !old.plan.issues.some(issue => issue.id === i))) throw new ServiceError(400, 'RESEARCH_INVALID_ARGUMENTS');
         if (input.tool === 'check_legal_sources') {
@@ -529,9 +520,9 @@ export class ResearchService {
     // Carry review-generated obligations into the same runner/status policy. The model still
     // decides applicability; changing that declaration changes the review snapshot.
     const changed = digest(adopted) !== digest(old.review_adopted_evidence_ids);
-    const s: Session = changed ? { ...old, review_adopted_evidence_ids: adopted, state_version: old.state_version + 1, last_review: null } : old;
+    const s = changed ? this.confirmAdoptions({ ...old, review_adopted_evidence_ids: adopted, state_version: old.state_version + 1, last_review: null }) : old;
     if (s.manifests.some(m => !verifyManifest(m, s.evidence))) throw new ServiceError(409, 'RESEARCH_MANIFEST_INVALID');
-    const result = inspectResearch(input, s.plan, this.evidence(s), s.attempts, s.ledger, this.requirements(s));
+    const result = inspectResearch(input, s.plan, this.evidence(s), s.attempts, s.ledger, this.requirements(s), this.policy, this.now());
     if (input.reasoning_contract_version === 2) {
       const reasoning = recordArtifact(s.reasoning ?? emptyReasoningState(), input, result, this.reasoningSnapshot(s));
       const saved = { ...s, reasoning, state_version: s.state_version + 1, last_review: null };

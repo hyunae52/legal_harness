@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { digest, ServiceError } from './contracts.js';
 import type { ResearchEvidence, Passage } from './researchEvidence.js';
 import { documentKey } from './researchIdentity.js';
+import { hasCompleteBody } from './researchBodyPolicy.js';
 export const storedBytes = (v: unknown) => Buffer.byteLength(JSON.stringify(v));
 export interface DocumentManifest {
   manifest_id: string; path: 'single_response'; response_hash: string; document_key: string;
@@ -40,8 +41,8 @@ export function splitDocument(receipt: ResearchEvidence, byteLimit: number): { e
   const manifest: DocumentManifest = { manifest_id: manifestId, path: 'single_response', response_hash: receipt.response_hash,
     document_key: receipt.identity?.olta ? documentKey(receipt.identity) ?? 'olta:local_tax:unknown'
       : `${receipt.identity?.namespace ?? 'unknown'}:${receipt.identity?.family ?? 'unknown'}:${receipt.document_id}`,
-    snapshot_id: receipt.evidence_id, snapshot_basis: 'captured_response', complete: receipt.body_scope === 'body_returned'
-      && receipt.units.every(u => u.source_access === 'available' && u.body_scope === 'body_returned'), evidence_ids: evidence.map(e => e.evidence_id), ranges };
+    snapshot_id: receipt.evidence_id, snapshot_basis: 'captured_response', complete: hasCompleteBody(receipt),
+    evidence_ids: evidence.map(e => e.evidence_id), ranges };
   if (!verifyManifest(manifest, evidence)) throw new ServiceError(500, 'RESEARCH_MANIFEST_INVALID');
   return { evidence, manifest };
 }
@@ -49,7 +50,8 @@ export function verifyManifest(manifest: DocumentManifest, stored: ResearchEvide
   if (manifest.path !== 'single_response' || manifest.snapshot_basis !== 'captured_response' || !manifest.evidence_ids.length
     || new Set(manifest.evidence_ids).size !== manifest.evidence_ids.length) return false;
   const chunks = manifest.evidence_ids.map(id => stored.find(e => e.evidence_id === id));
-  if (chunks.some((e, i) => !e || e.manifest_id !== manifest.manifest_id || e.chunk_index !== i || e.response_hash !== manifest.response_hash)) return false;
+  if (chunks.some((e, i) => !e || e.manifest_id !== manifest.manifest_id || e.chunk_index !== i
+    || e.response_hash !== manifest.response_hash || manifest.complete !== hasCompleteBody(e))) return false;
   const passages = chunks.flatMap(e => e!.passages);
   for (const range of manifest.ranges) {
     const parts = passages.filter(p => p.unit_id === range.unit_id && p.field === range.field && p.start >= range.start && p.end <= range.end).sort((a, b) => a.start - b.start);

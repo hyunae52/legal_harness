@@ -1,0 +1,190 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1400" height="1554" viewBox="0 0 1400 1554">
+<title>공유 모듈과 사용처</title>
+<style>text{font:20px Malgun Gothic,Noto Sans KR,sans-serif;fill:#102e47}.code{font:21px Consolas,monospace}.edge{opacity:.56}svg:has(#c0:hover) .edge:not(.c0){opacity:.04}svg:has(#c0:hover) .edge.c0{opacity:1;stroke-width:4}svg:has(#c1:hover) .edge:not(.c1){opacity:.04}svg:has(#c1:hover) .edge.c1{opacity:1;stroke-width:4}svg:has(#c2:hover) .edge:not(.c2){opacity:.04}svg:has(#c2:hover) .edge.c2{opacity:1;stroke-width:4}svg:has(#c3:hover) .edge:not(.c3){opacity:.04}svg:has(#c3:hover) .edge.c3{opacity:1;stroke-width:4}svg:has(#c4:hover) .edge:not(.c4){opacity:.04}svg:has(#c4:hover) .edge.c4{opacity:1;stroke-width:4}svg:has(#c5:hover) .edge:not(.c5){opacity:.04}svg:has(#c5:hover) .edge.c5{opacity:1;stroke-width:4}svg:has(#c6:hover) .edge:not(.c6){opacity:.04}svg:has(#c6:hover) .edge.c6{opacity:1;stroke-width:4}svg:has(#c7:hover) .edge:not(.c7){opacity:.04}svg:has(#c7:hover) .edge.c7{opacity:1;stroke-width:4}</style>
+<rect width="100%" height="100%" fill="#f6f9fb"/><rect width="100%" height="7" fill="#158172"/>
+<text x="55" y="54" style="font:bold 18px monospace;fill:#137568">LEGAL HARNESS    /    RESEARCH V13</text>
+<text x="54" y="106" style="font-size:38px;font-weight:bold">공유 모듈 8개와 직접 사용하는 코드</text>
+<text x="55" y="148">서버 모듈 65개에서 찾은 직접 연결 189개 중 아래 공유 모듈로 향하는 34개를 표시했다.</text>
+<text x="55" y="188">호출하는 모듈</text><text x="865" y="188">판정 기준을 관리하는 모듈</text>
+<rect x="55" y="233" width="330" height="42" rx="7" fill="#fff" stroke="#cbdce6"/>
+<text class="code" x="71" y="261">molegText</text>
+<rect x="55" y="285" width="330" height="42" rx="7" fill="#fff" stroke="#cbdce6"/>
+<text class="code" x="71" y="313">taxDocumentBody</text>
+<rect x="55" y="337" width="330" height="42" rx="7" fill="#fff" stroke="#cbdce6"/>
+<text class="code" x="71" y="365">researchIdentity</text>
+<rect x="55" y="389" width="330" height="42" rx="7" fill="#fff" stroke="#cbdce6"/>
+<text class="code" x="71" y="417">statuteRead</text>
+<rect x="55" y="441" width="330" height="42" rx="7" fill="#fff" stroke="#cbdce6"/>
+<text class="code" x="71" y="469">researchEvidence</text>
+<rect x="55" y="493" width="330" height="42" rx="7" fill="#fff" stroke="#cbdce6"/>
+<text class="code" x="71" y="521">sourceVerifier</text>
+<rect x="55" y="545" width="330" height="42" rx="7" fill="#fff" stroke="#cbdce6"/>
+<text class="code" x="71" y="573">taxLawClient</text>
+<rect x="55" y="597" width="330" height="42" rx="7" fill="#fff" stroke="#cbdce6"/>
+<text class="code" x="71" y="625">researchSearch</text>
+<rect x="55" y="649" width="330" height="42" rx="7" fill="#fff" stroke="#cbdce6"/>
+<text class="code" x="71" y="677">researchBodyPolicy</text>
+<rect x="55" y="701" width="330" height="42" rx="7" fill="#fff" stroke="#cbdce6"/>
+<text class="code" x="71" y="729">legalApplicability</text>
+<rect x="55" y="753" width="330" height="42" rx="7" fill="#fff" stroke="#cbdce6"/>
+<text class="code" x="71" y="781">reasoningReviewState</text>
+<rect x="55" y="805" width="330" height="42" rx="7" fill="#fff" stroke="#cbdce6"/>
+<text class="code" x="71" y="833">researchPresentation</text>
+<rect x="55" y="857" width="330" height="42" rx="7" fill="#fff" stroke="#cbdce6"/>
+<text class="code" x="71" y="885">researchProgress</text>
+<rect x="55" y="909" width="330" height="42" rx="7" fill="#fff" stroke="#cbdce6"/>
+<text class="code" x="71" y="937">researchRequirements</text>
+<rect x="55" y="961" width="330" height="42" rx="7" fill="#fff" stroke="#cbdce6"/>
+<text class="code" x="71" y="989">researchReview</text>
+<rect x="55" y="1013" width="330" height="42" rx="7" fill="#fff" stroke="#cbdce6"/>
+<text class="code" x="71" y="1041">researchStorage</text>
+<rect x="55" y="1065" width="330" height="42" rx="7" fill="#fff" stroke="#cbdce6"/>
+<text class="code" x="71" y="1093">scopeCompletion</text>
+<rect x="55" y="1117" width="330" height="42" rx="7" fill="#fff" stroke="#cbdce6"/>
+<text class="code" x="71" y="1145">research</text>
+<rect x="55" y="1169" width="330" height="42" rx="7" fill="#fff" stroke="#cbdce6"/>
+<text class="code" x="71" y="1197">researchCoverage</text>
+<rect x="55" y="1221" width="330" height="42" rx="7" fill="#fff" stroke="#cbdce6"/>
+<text class="code" x="71" y="1249">researchCandidates</text>
+<rect x="55" y="1273" width="330" height="42" rx="7" fill="#fff" stroke="#cbdce6"/>
+<text class="code" x="71" y="1301">koreanLawClient</text>
+<rect x="55" y="1325" width="330" height="42" rx="7" fill="#fff" stroke="#cbdce6"/>
+<text class="code" x="71" y="1353">retrievalOutcome</text>
+<rect x="55" y="1377" width="330" height="42" rx="7" fill="#fff" stroke="#cbdce6"/>
+<text class="code" x="71" y="1405">usage</text>
+<g class="edge c0"><title>molegText → providerText</title>
+<path d="M386 254 C565 254 679 221 856 221" stroke="#577085" stroke-width="2.2" fill="none"/>
+<path fill="#577085" d="M844 217L856 221 844 225Z"/></g>
+<g class="edge c0"><title>researchEvidence → providerText</title>
+<path d="M386 462 C565 462 679 234 856 234" stroke="#577085" stroke-width="2.2" fill="none"/>
+<path fill="#577085" d="M844 230L856 234 844 238Z"/></g>
+<g class="edge c0"><title>researchIdentity → providerText</title>
+<path d="M386 358 C565 358 679 247 856 247" stroke="#577085" stroke-width="2.2" fill="none"/>
+<path fill="#577085" d="M844 243L856 247 844 251Z"/></g>
+<g class="edge c0"><title>researchSearch → providerText</title>
+<path d="M386 618 C565 618 679 261 856 261" stroke="#577085" stroke-width="2.2" fill="none"/>
+<path fill="#577085" d="M844 257L856 261 844 265Z"/></g>
+<g class="edge c0"><title>statuteRead → providerText</title>
+<path d="M386 410 C565 410 679 274 856 274" stroke="#577085" stroke-width="2.2" fill="none"/>
+<path fill="#577085" d="M844 270L856 274 844 278Z"/></g>
+<g class="edge c0"><title>taxDocumentBody → providerText</title>
+<path d="M386 306 C565 306 679 287 856 287" stroke="#577085" stroke-width="2.2" fill="none"/>
+<path fill="#577085" d="M844 283L856 287 844 291Z"/></g>
+<g id="c0" transform="translate(864,205)">
+<rect width="480" height="98" rx="10" fill="#fff" stroke="#cbdce6"/><rect width="7" height="98" rx="4" fill="#577085"/>
+<text class="code" x="29" y="42" style="font-size:23px;font-weight:bold;fill:#577085">providerText</text>
+<text x="29" y="75" style="font-size:18px">원문 위치, 잘림 표시와 달력 날짜</text><text x="408" y="42" style="fill:#577085">6곳</text></g>
+<g class="edge c1"><title>researchEvidence → molegText</title>
+<path d="M386 462 C565 462 679 387 856 387" stroke="#255b96" stroke-width="2.2" fill="none"/>
+<path fill="#255b96" d="M844 383L856 387 844 391Z"/></g>
+<g class="edge c1"><title>researchIdentity → molegText</title>
+<path d="M386 358 C565 358 679 407 856 407" stroke="#255b96" stroke-width="2.2" fill="none"/>
+<path fill="#255b96" d="M844 403L856 407 844 411Z"/></g>
+<g class="edge c1"><title>sourceVerifier → molegText</title>
+<path d="M386 514 C565 514 679 427 856 427" stroke="#255b96" stroke-width="2.2" fill="none"/>
+<path fill="#255b96" d="M844 423L856 427 844 431Z"/></g>
+<g class="edge c1"><title>statuteRead → molegText</title>
+<path d="M386 410 C565 410 679 447 856 447" stroke="#255b96" stroke-width="2.2" fill="none"/>
+<path fill="#255b96" d="M844 443L856 447 844 451Z"/></g>
+<g id="c1" transform="translate(864,368)">
+<rect width="480" height="98" rx="10" fill="#fff" stroke="#cbdce6"/><rect width="7" height="98" rx="4" fill="#255b96"/>
+<text class="code" x="29" y="42" style="font-size:23px;font-weight:bold;fill:#255b96">molegText</text>
+<text x="29" y="75" style="font-size:18px">법령 조문과 결정문 구간 해석</text><text x="408" y="42" style="fill:#255b96">4곳</text></g>
+<g class="edge c2"><title>researchEvidence → taxDocumentBody</title>
+<path d="M386 462 C565 462 679 561 856 561" stroke="#057770" stroke-width="2.2" fill="none"/>
+<path fill="#057770" d="M844 557L856 561 844 565Z"/></g>
+<g class="edge c2"><title>taxLawClient → taxDocumentBody</title>
+<path d="M386 566 C565 566 679 601 856 601" stroke="#057770" stroke-width="2.2" fill="none"/>
+<path fill="#057770" d="M844 597L856 601 844 605Z"/></g>
+<g id="c2" transform="translate(864,532)">
+<rect width="480" height="98" rx="10" fill="#fff" stroke="#cbdce6"/><rect width="7" height="98" rx="4" fill="#057770"/>
+<text class="code" x="29" y="42" style="font-size:23px;font-weight:bold;fill:#057770">taxDocumentBody</text>
+<text x="29" y="75" style="font-size:18px">세법 문서의 본문 확보 판정</text><text x="408" y="42" style="fill:#057770">2곳</text></g>
+<g class="edge c3"><title>research → statuteRead</title>
+<path d="M386 1138 C565 1138 679 717 856 717" stroke="#435da6" stroke-width="2.2" fill="none"/>
+<path fill="#435da6" d="M844 713L856 717 844 721Z"/></g>
+<g class="edge c3"><title>researchBodyPolicy → statuteRead</title>
+<path d="M386 670 C565 670 679 744 856 744" stroke="#435da6" stroke-width="2.2" fill="none"/>
+<path fill="#435da6" d="M844 740L856 744 844 748Z"/></g>
+<g class="edge c3"><title>researchCoverage → statuteRead</title>
+<path d="M386 1190 C565 1190 679 771 856 771" stroke="#435da6" stroke-width="2.2" fill="none"/>
+<path fill="#435da6" d="M844 767L856 771 844 775Z"/></g>
+<g id="c3" transform="translate(864,695)">
+<rect width="480" height="98" rx="10" fill="#fff" stroke="#cbdce6"/><rect width="7" height="98" rx="4" fill="#435da6"/>
+<text class="code" x="29" y="42" style="font-size:23px;font-weight:bold;fill:#435da6">statuteRead</text>
+<text x="29" y="75" style="font-size:18px">법령 조회 대상과 실제 응답 대조</text><text x="408" y="42" style="fill:#435da6">3곳</text></g>
+<g class="edge c4"><title>legalApplicability → researchBodyPolicy</title>
+<path d="M386 722 C565 722 679 872 856 872" stroke="#12685c" stroke-width="2.2" fill="none"/>
+<path fill="#12685c" d="M844 868L856 872 844 876Z"/></g>
+<g class="edge c4"><title>reasoningReviewState → researchBodyPolicy</title>
+<path d="M386 774 C565 774 679 880 856 880" stroke="#12685c" stroke-width="2.2" fill="none"/>
+<path fill="#12685c" d="M844 876L856 880 844 884Z"/></g>
+<g class="edge c4"><title>research → researchBodyPolicy</title>
+<path d="M386 1138 C565 1138 679 888 856 888" stroke="#12685c" stroke-width="2.2" fill="none"/>
+<path fill="#12685c" d="M844 884L856 888 844 892Z"/></g>
+<g class="edge c4"><title>researchCoverage → researchBodyPolicy</title>
+<path d="M386 1190 C565 1190 679 896 856 896" stroke="#12685c" stroke-width="2.2" fill="none"/>
+<path fill="#12685c" d="M844 892L856 896 844 900Z"/></g>
+<g class="edge c4"><title>researchPresentation → researchBodyPolicy</title>
+<path d="M386 826 C565 826 679 904 856 904" stroke="#12685c" stroke-width="2.2" fill="none"/>
+<path fill="#12685c" d="M844 900L856 904 844 908Z"/></g>
+<g class="edge c4"><title>researchProgress → researchBodyPolicy</title>
+<path d="M386 878 C565 878 679 912 856 912" stroke="#12685c" stroke-width="2.2" fill="none"/>
+<path fill="#12685c" d="M844 908L856 912 844 916Z"/></g>
+<g class="edge c4"><title>researchRequirements → researchBodyPolicy</title>
+<path d="M386 930 C565 930 679 920 856 920" stroke="#12685c" stroke-width="2.2" fill="none"/>
+<path fill="#12685c" d="M844 916L856 920 844 924Z"/></g>
+<g class="edge c4"><title>researchReview → researchBodyPolicy</title>
+<path d="M386 982 C565 982 679 928 856 928" stroke="#12685c" stroke-width="2.2" fill="none"/>
+<path fill="#12685c" d="M844 924L856 928 844 932Z"/></g>
+<g class="edge c4"><title>researchStorage → researchBodyPolicy</title>
+<path d="M386 1034 C565 1034 679 936 856 936" stroke="#12685c" stroke-width="2.2" fill="none"/>
+<path fill="#12685c" d="M844 932L856 936 844 940Z"/></g>
+<g class="edge c4"><title>scopeCompletion → researchBodyPolicy</title>
+<path d="M386 1086 C565 1086 679 944 856 944" stroke="#12685c" stroke-width="2.2" fill="none"/>
+<path fill="#12685c" d="M844 940L856 944 844 948Z"/></g>
+<g id="c4" transform="translate(864,859)">
+<rect width="480" height="98" rx="10" fill="#fff" stroke="#cbdce6"/><rect width="7" height="98" rx="4" fill="#12685c"/>
+<text class="code" x="29" y="42" style="font-size:23px;font-weight:bold;fill:#12685c">researchBodyPolicy</text>
+<text x="29" y="75" style="font-size:18px">원문 완전성, 재시도와 인용 판정</text><text x="408" y="42" style="fill:#12685c">10곳</text></g>
+<g class="edge c5"><title>research → researchCandidates</title>
+<path d="M386 1138 C565 1138 679 1051 856 1051" stroke="#865322" stroke-width="2.2" fill="none"/>
+<path fill="#865322" d="M844 1047L856 1051 844 1055Z"/></g>
+<g class="edge c5"><title>researchCoverage → researchCandidates</title>
+<path d="M386 1190 C565 1190 679 1091 856 1091" stroke="#865322" stroke-width="2.2" fill="none"/>
+<path fill="#865322" d="M844 1087L856 1091 844 1095Z"/></g>
+<g id="c5" transform="translate(864,1022)">
+<rect width="480" height="98" rx="10" fill="#fff" stroke="#cbdce6"/><rect width="7" height="98" rx="4" fill="#865322"/>
+<text class="code" x="29" y="42" style="font-size:23px;font-weight:bold;fill:#865322">researchCandidates</text>
+<text x="29" y="75" style="font-size:18px">필수 후보 채택 이력 보존</text><text x="408" y="42" style="fill:#865322">2곳</text></g>
+<g class="edge c6"><title>research → researchSearchScope</title>
+<path d="M386 1138 C565 1138 679 1205 856 1205" stroke="#895229" stroke-width="2.2" fill="none"/>
+<path fill="#895229" d="M844 1201L856 1205 844 1209Z"/></g>
+<g class="edge c6"><title>researchCandidates → researchSearchScope</title>
+<path d="M386 1242 C565 1242 679 1225 856 1225" stroke="#895229" stroke-width="2.2" fill="none"/>
+<path fill="#895229" d="M844 1221L856 1225 844 1229Z"/></g>
+<g class="edge c6"><title>researchCoverage → researchSearchScope</title>
+<path d="M386 1190 C565 1190 679 1245 856 1245" stroke="#895229" stroke-width="2.2" fill="none"/>
+<path fill="#895229" d="M844 1241L856 1245 844 1249Z"/></g>
+<g class="edge c6"><title>researchSearch → researchSearchScope</title>
+<path d="M386 618 C565 618 679 1265 856 1265" stroke="#895229" stroke-width="2.2" fill="none"/>
+<path fill="#895229" d="M844 1261L856 1265 844 1269Z"/></g>
+<g id="c6" transform="translate(864,1186)">
+<rect width="480" height="98" rx="10" fill="#fff" stroke="#cbdce6"/><rect width="7" height="98" rx="4" fill="#895229"/>
+<text class="code" x="29" y="42" style="font-size:23px;font-weight:bold;fill:#895229">researchSearchScope</text>
+<text x="29" y="75" style="font-size:18px">검색 조건과 조사 의무 연결</text><text x="408" y="42" style="fill:#895229">4곳</text></g>
+<g class="edge c7"><title>koreanLawClient → sourceAccounting</title>
+<path d="M386 1294 C565 1294 679 1371 856 1371" stroke="#724b84" stroke-width="2.2" fill="none"/>
+<path fill="#724b84" d="M844 1367L856 1371 844 1375Z"/></g>
+<g class="edge c7"><title>retrievalOutcome → sourceAccounting</title>
+<path d="M386 1346 C565 1346 679 1398 856 1398" stroke="#724b84" stroke-width="2.2" fill="none"/>
+<path fill="#724b84" d="M844 1394L856 1398 844 1402Z"/></g>
+<g class="edge c7"><title>usage → sourceAccounting</title>
+<path d="M386 1398 C565 1398 679 1425 856 1425" stroke="#724b84" stroke-width="2.2" fill="none"/>
+<path fill="#724b84" d="M844 1421L856 1425 844 1429Z"/></g>
+<g id="c7" transform="translate(864,1349)">
+<rect width="480" height="98" rx="10" fill="#fff" stroke="#cbdce6"/><rect width="7" height="98" rx="4" fill="#724b84"/>
+<text class="code" x="29" y="42" style="font-size:23px;font-weight:bold;fill:#724b84">sourceAccounting</text>
+<text x="29" y="75" style="font-size:18px">도구 이름과 집계 범위 통일</text><text x="408" y="42" style="fill:#724b84">3곳</text></g>
+<text x="55" y="1512" style="font-size:18px">화살표는 실행 시 가져오는 모듈을 향한다. 브라우저에서 오른쪽 항목에 마우스를 올리면 관련 선이 강조된다.</text>
+</svg>

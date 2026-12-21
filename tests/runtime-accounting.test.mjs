@@ -39,6 +39,36 @@ test('wrapper outcomes match eligible source labels without recording unknown to
   assert.equal(events.at(-1).code, 'MCP_TIMEOUT');
 });
 
+test('validation failures and folded calls get one outcome per eligible source measurement', async () => {
+  const usage = memoryMeter(), events = [], dispatched = [];
+  const tax = { async callTool(name, args) {
+    dispatched.push(name);
+    if (args.fail) throw new LawMcpError(504, 'MCP_TIMEOUT', 'fixture');
+    return { result: { content: [] } };
+  } };
+  const client = meterSourceClient(new LegalRetrievalClient({}, tax, undefined,
+    { enabled: true, record: event => events.push(event) }), usage);
+  for (const [name, args] of [
+    ['get_law_text', { outputPath: 'private' }],
+    ['execute_tool', { tool_name: ' get_law_text ', params: 42 }],
+    ['execute_tool', { params: {} }],
+    ['execute_tool', { tool_name: 'search_tax_forms', params: { outputPath: 'private' } }],
+    ['execute_tool', { tool_name: 'search_tax_forms', params: { params: { OUTPUTPATH: 'private' } } }],
+    ['execute_tool', { tool_name: 'untrusted_input', params: 42 }],
+  ]) await assert.rejects(client.callTool(name, args), { code: 'INVALID_INPUT' });
+  assert.deepEqual(dispatched, []);
+  assert.equal(events.length, 5);
+  assert.ok(events.every(event => event.outcome === 'failed' && event.code === 'INVALID_INPUT'));
+  const run = params => client.callTool('execute_tool', { tool_name: 'search_tax_forms', params });
+  await run({});
+  await assert.rejects(run({ fail: true }), { code: 'MCP_TIMEOUT' });
+  assert.deepEqual(dispatched, ['search_tax_forms', 'search_tax_forms']);
+  assert.deepEqual(events.map(e => [e.tool, e.code]), usage.rows.filter(row => outcomeTools.has(row.tool))
+    .map(row => [row.tool, row.code ?? 'NONE']));
+  assert.deepEqual(events.slice(-2).map(e => [e.operation, e.provider]), [['list_search', 'nts'], ['list_search', 'nts']]);
+  assert.doesNotMatch(JSON.stringify(events), /private|untrusted_input/);
+});
+
 test('stateless MCP delivery cap records one failure without reclassifying the source', async t => {
   const usage = memoryMeter();
   const runtime = createApp({ usage, env: {}, authenticate: async () => coverageActor,

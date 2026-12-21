@@ -3,7 +3,8 @@ import test from 'node:test';
 import { candidateBody, nextCandidateStep } from '../dist/researchCoverage.js';
 import { adaptResearchEvidence } from '../dist/researchEvidence.js';
 import { documentKey } from '../dist/researchIdentity.js';
-import { observeSearch, searchFamily } from '../dist/researchSearch.js';
+import { observeSearch } from '../dist/researchSearch.js';
+import { searchFamily } from '../dist/researchSearchScope.js';
 import { coverageActor, coverageFixture } from './fixtures/authority-provider.mjs';
 
 const interpretations = 'search_local_tax_interpretations';

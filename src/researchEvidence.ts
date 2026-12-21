@@ -1,8 +1,11 @@
 import { digest } from './contracts.js';
-import { documentKey, observeIdentity, type SourceIdentity, contents, object } from './researchIdentity.js';
+import { documentKey, observeIdentity, observedDocumentDate, type SourceIdentity, object as record } from './researchIdentity.js';
+import { decisionText, statuteText } from './molegText.js';
+import { textBlocks, type BodyScope } from './providerText.js';
+import { taxDocumentBody } from './taxDocumentBody.js';
 import { isNtsDocumentRead, retrievalOperation } from './retrievalOutcome.js';
 
-export type BodyScope = 'body_returned' | 'discovery_only' | 'partial' | 'unknown';
+export type { BodyScope } from './providerText.js';
 export interface Passage {
   article?: string;
   passage_id: string; unit_id: string; role: string; field: string; text: string; hash: string;
@@ -15,7 +18,11 @@ export interface EvidenceUnit {
 }
 export interface AdaptedEvidence {
   identity?: SourceIdentity;
-  statute_anchor?: { law_id: string; mst?: string; name: string; articles: string[]; version: string };
+  statute_anchor?: { law_id?: string; mst?: string; name: string; articles: string[]; version: string };
+  /** Refreshes, addenda and unnumbered statutes have an observed name without an article anchor. */
+  statute_lookup?: { name: string; addenda: boolean; mst?: string };
+  /** Re-read the relevant articles individually with jo before citing them. */
+  ambiguous_articles?: string[];
   upstream_name: string; upstream_version: string; upstream_commit: string | null; response_hash: string; body_scope: BodyScope;
   document_id: string; document_version: string; source_url: string | null;
   source_kind: 'provider_formatted_text' | 'extracted_attachment'; completeness: 'unverified'; units: EvidenceUnit[]; passages: Passage[];
@@ -30,32 +37,28 @@ export interface ResearchAttempt {
   capacity_reason?: import('./researchRecovery.js').CapacityReason;
   obligation_id?: string;
   search_scope?: 'required' | 'exploratory'; obligation_purpose?: 'neutral' | 'counter' | 'subsequent' | 'amendment';
-  requirement?: { document_key: string; document_number: string | null; document_version: string | null; role: string; date: string | null; article?: string };
+  requirement?: { document_key: string; document_number: string | null; document_version: string | null; role: string; date: string | null;
+    statute?: import('./statuteRead.js').StatuteTarget };
   search?: import('./researchSearch.js').SearchObservation;
   /** Requested scope, retained even when the provider throws without a response. */
   search_signature?: string;
   /** Set when a single request also lists issues outside the required search. */
   required_issue_ids?: string[];
-  /** Final page records the verified set that could retire a previous failure. */
-  confirmed_pages?: { issue_id: string; purpose: NonNullable<ResearchAttempt['obligation_purpose']>; attempt_ids: string[] }[];
+  /** Additional obligations sharing this exact search, beyond obligation_id. */
+  required_obligation_ids?: string[];
+  /** Fully validated page sets for retry recovery and replay of late adoptions. */
+  confirmed_pages?: { issue_id: string; purpose: NonNullable<ResearchAttempt['obligation_purpose']>; document_key?: string; attempt_ids: string[] }[];
   observed_at?: string; response_hash?: string; resolved_by_attempt_id?: string;
   evidence_ids?: string[]; request_key?: string;
   attempt_id: string; revision: number; issue_ids: string[]; purpose: ResearchEvidence['purpose']; tool: string;
   arguments_hash: string; status: 'pending' | 'completed' | 'failed' | 'empty'; error_code?: string; evidence_id?: string;
 }
 type RecordValue = Record<string, unknown>;
-const record = (v: unknown): RecordValue => v !== null && typeof v === 'object' && !Array.isArray(v) ? v as RecordValue : {};
 const label = (v: unknown) => typeof v === 'string' && v.length > 0 && v.length <= 1024 ? v : 'unknown';
-const bodyFields = ['facts', 'question', 'answer', 'reasoning', 'conclusion', 'claimantView', 'agencyView', 'relatedLawsText', 'fullText'];
-const ntsBodyFields = ['preamble', 'issue', ...bodyFields];
-const localBodyFields = ['preamble', ...bodyFields, 'body'];
 const bodyTools = new Set(['lookup_tax_document', 'get_tax_document', 'lookup_local_tax_document']);
 const discoveryTools = new Set(['search_law', 'search_decisions', 'legal_research', 'search_tax_interpretations', 'search_tax_decisions',
   'search_tax_guidance', 'get_tax_guidance', 'search_tax_forms', 'search_taxlaw', 'tax_research', 'search_local_tax_interpretations', 'search_local_tax_decisions']);
 export const researchSourceTools = new Set([...bodyTools, ...discoveryTools, 'get_law_text', 'get_decision_text', 'check_legal_sources', 'read_tax_attachment']);
-const shortened = (v: string) => /나머지는 sourceUrl 원문에서 확인하세요|응답 크기 제한|자로 (?:잘렸|축약)|📋 요약 모드|이 섹션 .*축약/.test(v);
-const textBlocks = (result: RecordValue): string[] => Array.isArray(result.content)
-  ? result.content.map(record).filter(c => c.type === 'text' && typeof c.text === 'string').map(c => c.text as string) : [];
 
 /** Only known fields are body candidates. No recursive string search, URLs or client-uploaded receipts. */
 export function adaptResearchEvidence(tool: string, args: RecordValue, response: unknown): AdaptedEvidence {
@@ -82,44 +85,31 @@ export function adaptResearchEvidence(tool: string, args: RecordValue, response:
     const value: EvidenceUnit = { unit_id: 'u' + (adapted.units.length + 1), role, date, source_access: 'available', body_scope: scope, document_id, document_version };
     adapted.units.push(value); return value;
   };
-  const anchorArticles = new Set<string>();
   const law = (raw: RecordValue, role: string, date: string | null, lawArgs: RecordValue) => {
-    const texts = textBlocks(raw), joined = texts.join('\n');
-    const version = label(/^시행일:\s*(\d{8})\s*$/m.exec(joined)?.[1]);
-    const u = unit(role, date, label(lawArgs.mst ?? lawArgs.lawId), version, 'unknown');
-    if (raw.isError === true) { u.source_access = 'unavailable'; u.error_code = 'MCP_TOOL_ERROR'; return; }
-    if (/^목차[ \t]*\(총[ \t]*\d+개 조문[ \t]*[),]/m.test(joined)) {
-      u.body_scope = 'discovery_only'; texts.forEach((text, i) => add(u, `content[${i}].text`, text)); return;
+    const { version, scope, ranges, name, mismatch: wrongSection, addenda, unnumbered, ambiguous_articles } = statuteText(raw, lawArgs.jo);
+    const mismatch = wrongSection || adapted.identity?.status === 'conflict';
+    const mst = adapted.identity?.statute_resolution?.mst ?? lawArgs.mst;
+    const u = unit(role, date, label(adapted.identity?.document_id), version, scope);
+    if (raw.isError === true || mismatch) {
+      u.source_access = 'unavailable'; u.body_scope = 'unknown';
+      u.error_code = mismatch ? 'CANDIDATE_DOCUMENT_MISMATCH' : 'MCP_TOOL_ERROR';
+      if (mismatch) { adapted.outcome = 'failed'; adapted.error_code = u.error_code; }
+      return;
     }
-    if (!/^법령명:\s*\S/m.test(joined)) return;
-    u.body_scope = shortened(joined) ? 'partial' : 'body_returned';
-    const before = adapted.passages.length;
-    const addenda = lawArgs.jo === '부칙' || /^부칙[ \t]+\d+건[ \t]*\(최근 공포부터\)/m.test(joined);
-    texts.forEach((text, i) => {
-      // Annex articles can have their entire body on the heading line. Preserve
-      // each amendment header with its text, rather than treating it as a main-law article.
-      const headings = addenda
-        ? [...text.matchAll(/^부칙(?=[ \t<(\r\n]|$)[^\r\n]*(?:\r?\n|$)/gm)].filter(m => !/^부칙[ \t]+\d+건/.test(m[0]))
-        : [...text.matchAll(/^(제\d+조(?:의\d+)?)[^\r\n]*(?:\r?\n|$)/gm)];
-      for (let n = 0; n < headings.length; n++) {
-        const bodyStart = headings[n].index! + headings[n][0].length;
-        let end = headings[n + 1]?.index ?? text.length;
-        // These lines are added by the pinned provider, not part of the statute.
-        // Bound each article separately so commentary cannot hide the next article.
-        const hint = /^(?:특정 조문 조회:|여러 조문 일괄 조회:|나머지 조문 조회:|부칙[ \t]+\d+건:[ \t]*get_law_text|\[응답 크기 제한\]|⚠️[ \t]*\[위험신호\])/m.exec(text.slice(bodyStart, end));
-        if (hint) end = bodyStart + hint.index;
-        if (!text.slice(bodyStart, end).trim()) continue;
-        let a = addenda ? headings[n].index! : bodyStart, b = end;
-        while (a < b && /\s/.test(text[a])) a++;
-        while (b > a && /\s/.test(text[b - 1])) b--;
-        if (b > a) {
-          const article = !addenda && u.body_scope === 'body_returned' ? headings[n][1] : undefined;
-          add(u, `content[${i}].text`, text, a, b, article);
-          if (article) anchorArticles.add(article);
-        }
-      }
-    });
-    if (before === adapted.passages.length) u.body_scope = 'unknown';
+    if (ambiguous_articles) adapted.ambiguous_articles = ambiguous_articles;
+    const articles = new Set<string>();
+    for (const { index, text, start, end, article } of ranges) {
+      add(u, `content[${index}].text`, text, start, end, article);
+      if (article) articles.add(article);
+    }
+    // A refresh can quote an article but never creates a new investigation.
+    if (tool === 'get_law_text' && name && name.length <= 200 && articles.size && articles.size <= 32
+      && u.document_id !== 'unknown' && version !== 'unknown') {
+      adapted.statute_anchor = { ...(mst ? { mst: u.document_id } : { law_id: u.document_id }),
+        name, articles: [...articles], version };
+    } else if (name && name.length <= 200 && (current || addenda || unnumbered || ambiguous_articles)) {
+      adapted.statute_lookup = { name, addenda: !!addenda, ...(mst ? { mst: u.document_id } : {}) };
+    }
   };
   if (tool === 'check_legal_sources') {
     adapted.upstream_name = 'korean-law-mcp'; adapted.upstream_version = label(wrapper.upstream_version);
@@ -137,7 +127,11 @@ export function adaptResearchEvidence(tool: string, args: RecordValue, response:
     for (const observation of observations) {
       const u = unit(label(observation.role), label(observation.date), label(args.law_id), 'unknown', 'unknown');
       if (observation.source_access !== 'available') { u.source_access = 'unavailable'; u.error_code = 'SOURCE_REFRESH_FAILED'; }
-      else textBlocks(record(observation.result)).forEach((text, i) => add(u, `historical.${u.role}.content[${i}].text`, text));
+      else {
+        for (const { index, text } of textBlocks(record(observation.result))) {
+          add(u, `historical.${u.role}.content[${index}].text`, text);
+        }
+      }
     }
   } else if (result.isError === true) {
     adapted.outcome = 'failed'; adapted.error_code = 'MCP_TOOL_ERROR';
@@ -182,27 +176,27 @@ export function adaptResearchEvidence(tool: string, args: RecordValue, response:
     } else if (isNtsDocumentRead(tool, args) || (tool.includes('local_tax') && retrievalOperation(tool, args) === 'exact_lookup')
       || (tool === 'get_decision_text' && args.domain === 'nts' && Object.keys(doc).length)) {
       const local = adapted.identity?.namespace === 'olta';
-      const u = unit('document', null, label(local ? adapted.identity?.document_id : doc.ntstDcmId ?? doc.documentNumber),
-        label(doc.productionDate ?? doc.decisionDate), 'unknown');
+      const u = unit('document', null, label(local ? adapted.identity?.document_id : doc.ntstDcmId ?? adapted.identity?.document_number),
+        observedDocumentDate(doc.productionDate ?? doc.decisionDate) ?? 'unknown', 'unknown');
       adapted.source_url = label(doc.sourceUrl) === 'unknown' ? null : label(doc.sourceUrl);
-      if (doc.bodyUnavailable === true || meta.body_scope === 'unavailable') { adapted.outcome = 'failed'; adapted.error_code = 'DETAIL_NOT_AVAILABLE'; u.source_access = 'unavailable'; }
-      else {
-        const values = (local ? localBodyFields : ntsBodyFields).filter(key => typeof doc[key] === 'string' && (doc[key] as string).trim().length > 0);
-        if (values.length) {
-          u.body_scope = meta.body_scope === 'partial' || args.detail === 'compact' || args.include_full_text === false
-            || values.every(key => key === 'preamble' || key === 'issue')
-            || values.some(key => shortened(doc[key] as string)) ? 'partial' : 'body_returned';
-          // OLTA registration dates do not establish a ruling date. Bind an undated
-          // full text to this provider response without changing its authority or date.
-          if (local && u.document_version === 'unknown' && u.body_scope === 'body_returned'
-            && adapted.identity?.olta && adapted.identity.status !== 'conflict' && documentKey(adapted.identity)) {
-            u.document_version = 'olta:snapshot:' + adapted.response_hash;
-          }
-          for (const key of values) {
-            const value = doc[key] as string;
-            if (!local && key !== 'fullText' && typeof doc.fullText === 'string' && doc.fullText.includes(value)) continue;
-            add(u, 'document.' + key, value);
-          }
+      const { fields, scope } = taxDocumentBody(doc, args, local, meta.body_scope);
+      if (scope === 'unavailable') {
+        // An unrecognized envelope conveys no information about availability of a specific document.
+        if (data.document !== undefined || meta.body_scope === 'unavailable') {
+          adapted.outcome = 'failed'; adapted.error_code = 'DETAIL_NOT_AVAILABLE'; u.source_access = 'unavailable';
+        }
+      } else {
+        u.body_scope = scope === 'provided' ? 'body_returned' : 'partial';
+        // OLTA registration dates do not establish a ruling date. Bind an undated
+        // full text to this provider response without changing its authority or date.
+        if (local && u.document_version === 'unknown' && u.body_scope === 'body_returned'
+          && adapted.identity?.olta && adapted.identity.status !== 'conflict' && documentKey(adapted.identity)) {
+          u.document_version = 'olta:snapshot:' + adapted.response_hash;
+        }
+        for (const key of fields) {
+          const value = doc[key] as string;
+          if (!local && key !== 'fullText' && typeof doc.fullText === 'string' && doc.fullText.includes(value)) continue;
+          add(u, 'document.' + key, value);
         }
       }
     } else if (tool === 'get_law_text') law(result, 'document', null, args);
@@ -211,49 +205,19 @@ export function adaptResearchEvidence(tool: string, args: RecordValue, response:
       // like NTS documents above. The response/passages still have exact hashes.
       // This is not a statute effective date or a claim of current applicability.
       const version = adapted.identity?.status === 'observed' ? label(adapted.identity.date) : 'unknown';
-      const texts = textBlocks(result), u = unit('document', null, label(args.id), version, 'unknown');
-      const ranges: { i: number; start: number; end: number }[] = [];
-      const precedent = args.domain === 'precedent' || args.domain === 'prec';
-      let hasBody = false;
-      texts.forEach((text, i) => {
-        const sections = [...text.matchAll(/^(?:【([^】]+)】|\[([^\]]+)\]|(?:■|▶)\s*([^\r\n]+)|((?:판시사항|판결요지|판결내용|판결전문|참조조문|참조판례|전문|이유|주문|결정요지|회신|질의|사실관계)):)\s*\r?\n/gm)];
-        let inOpinion = false;
-        for (let n = 0; n < sections.length; n++) {
-          const heading = (sections[n][1] ?? sections[n][2] ?? sections[n][3] ?? sections[n][4]).replace(/\s+/g, '');
-          const opinion = /^(?:판결내용|판결전문|전문)$/.test(heading);
-          if (opinion) inOpinion = true;
-          const nested = /^(?:이유|주문)$/.test(heading);
-          const summary = /^(?:판시사항|판결요지|참조조문|결정요지)$/.test(heading);
-          if (!opinion && !nested && !summary && !/^(?:회신|질의|사실관계)$/.test(heading)) continue;
-          const start = sections[n].index! + sections[n][0].length, end = sections[n + 1]?.index ?? text.length;
-          if (!text.slice(start, end).trim()) continue;
-          // full is the request, not proof that the provider returned an opinion.
-          // Its 전문 heading may be immediately followed by a nested 주문 or 이유.
-          if (precedent ? opinion || (inOpinion && nested) : !summary) hasBody = true;
-          ranges.push({ i, start, end });
-        }
-      });
-      if (ranges.length) u.body_scope = args.full === true && hasBody && !texts.some(shortened) ? 'body_returned' : 'partial';
-      for (const { i, start, end } of ranges) add(u, `content[${i}].text`, texts[i], start, end);
+      const { ranges, scope } = decisionText(result, args);
+      const u = unit('document', null, label(args.id), version, scope);
+      for (const { index, text, start, end } of ranges) add(u, `content[${index}].text`, text, start, end);
     } else if (discoveryTools.has(tool)) {
       const u = unit('discovery', null, 'unknown', 'unknown', 'discovery_only');
       const texts = textBlocks(result);
-      if (texts.length) texts.forEach((text, i) => add(u, `content[${i}].text`, text));
+      if (texts.length) texts.forEach(({ text, index }) => add(u, `content[${index}].text`, text));
       else if (Object.keys(data).length) add(u, 'structuredContent', JSON.stringify(data));
       if (data.total === 0 || (Array.isArray(data.items) && data.items.length === 0)) adapted.outcome = 'empty';
     }
   }
   adapted.document_id = adapted.units[0]?.document_id ?? 'unknown';
   adapted.document_version = adapted.units[0]?.document_version ?? 'unknown';
-  if (tool === 'get_law_text') {
-    const text = contents(result), name = /^법령명:\s*([^\r\n]+)/m.exec(text)?.[1]?.trim();
-    const articles = [...anchorArticles];
-    if (name && name.length <= 200 && articles.length && articles.length <= 32 && adapted.document_id !== 'unknown' && adapted.document_version !== 'unknown') {
-      // The provider's lawId and MST are different namespaces even for identical digits.
-      adapted.statute_anchor = { law_id: adapted.document_id, ...(args.mst ? { mst: adapted.document_id } : {}),
-        name, articles, version: adapted.document_version };
-    }
-  }
   const scopes = adapted.units.map(u => u.body_scope);
   adapted.body_scope = scopes.includes('partial') ? 'partial' : scopes.includes('body_returned') ? 'body_returned'
     : scopes.length && scopes.every(s => s === 'discovery_only') ? 'discovery_only' : 'unknown';

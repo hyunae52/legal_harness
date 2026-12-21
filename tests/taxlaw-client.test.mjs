@@ -9,6 +9,7 @@ import { SSEClientTransport } from '@modelcontextprotocol/sdk/client/sse.js';
 import { KoreanLawClient, koreanLawOptionsFromEnv } from '../dist/koreanLawClient.js';
 import { TaxLawClient, LegalRetrievalClient, FOLDED_TAXLAW_TOOLS, normalizeTaxLawResult, taxLawOptionsFromEnv, taxLawTools } from '../dist/taxLawClient.js';
 import { createApp } from '../dist/app.js';
+import { adaptResearchEvidence } from '../dist/researchEvidence.js';
 
 const fixturePath = fileURLToPath(new URL('./fixtures/taxlaw-mcp-server.mjs', import.meta.url));
 const response = (label, data) => ({ isError: false, content: [{ type: 'text', text: `[${label}]\n${JSON.stringify(data)}` }], structuredContent: { result: `[${label}]\n${JSON.stringify(data)}` } });
@@ -125,6 +126,22 @@ test('a found lookup without a body cannot be reported as a successful full-text
   const metadata = await client.callTool('lookup_tax_document', { document_number: '__body_missing__', include_full_text: false });
   assert.equal(metadata.result._meta['legal-harness/taxlaw'].body_scope, 'unavailable');
   assert.equal(metadata.result._meta['legal-harness/taxlaw'].completeness, 'unverified');
+});
+
+test('NTS body metadata, outcome events and research evidence agree for partial and full decisions', async () => {
+  const args = { ntst_dcm_id: '123456789012345678' };
+  const document = { ntstDcmId: args.ntst_dcm_id, productionDate: '2025-01-01', preamble: '합성 서두', issue: '합성 쟁점' };
+  const events = [];
+  const tax = new TaxLawClient({ callTool: async () => ({ result: response('OK', { document }) }) });
+  const client = new LegalRetrievalClient({}, tax, undefined, { enabled: true, record: event => events.push(event) });
+  for (const full of [false, true]) {
+    if (full) document.reasoning = '합성 판단 이유';
+    const reply = await client.callTool('get_tax_document', args);
+    const evidence = adaptResearchEvidence('get_tax_document', args, reply);
+    assert.equal(evidence.body_scope, full ? 'body_returned' : 'partial');
+    assert.equal(reply.result._meta['legal-harness/taxlaw'].body_scope, full ? 'provided' : 'partial');
+    assert.equal(events.at(-1).outcome, full ? 'found' : 'partial');
+  }
 });
 
 test('provider routing never treats a MOLEG serial number as an NTS document ID', async t => {

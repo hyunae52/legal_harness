@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { digest, ServiceError } from './contracts.js';
 import type { Plan, RequirementAssessmentInput } from './researchContracts.js';
 import type { ResearchEvidence } from './researchEvidence.js';
+import { hasObservedBody, hasVersionedBody, isInvestigated } from './researchBodyPolicy.js';
 import { applyResearchProfiles, confirmedNoDisposal, hasNoRecordedDisposalDate, otherHomesDisposalDate, type ProfileAddition } from './researchProfiles.js';
 
 export interface Requirement {
@@ -150,11 +151,6 @@ export function requirementMissing(r: Requirement, plan: Plan) {
     : !plan.event_dates.some(d => d.role === r.target.id && d.basis === 'provided' && d.precision === 'day');
 }
 
-export function hasRequirementSourceBody(evidence: ResearchEvidence) {
-  return evidence.body_scope === 'body_returned' && evidence.identity?.status === 'observed'
-    && evidence.units.every(unit => unit.source_access === 'available' && unit.body_scope === 'body_returned');
-}
-
 export function effectiveRequirements(records: Requirement[], plan: Plan, revision: number, evidence: ResearchEvidence[]) {
   return records.map(r => {
     if (r.status === 'unresolved') return r;
@@ -165,8 +161,9 @@ export function effectiveRequirements(records: Requirement[], plan: Plan, revisi
     const valid = r.revision === revision && (basis?.kind === 'profile'
       ? (r.scope_status !== 'withdrawn' || withdrawnByProfile(r, plan))
         && plan.issues.some(i => i.id === r.issue_id && registeredProfile(i, r.target.kind, r.target.id) === basis.profile_key)
-      : basis?.kind === 'source' && e?.body_scope === 'body_returned' && e.issue_ids.includes(scopeId)
+      : basis?.kind === 'source' && e && hasVersionedBody(e) && e.issue_ids.includes(scopeId)
         && e.document_version === basis.version && p?.body_scope === 'body_returned'
+        && (r.status !== 'not_required_for_question' || isInvestigated(evidence, scopeId, e, p.article))
         && digest(p.text.slice(basis.start, basis.end)) === basis.quote_hash);
     return valid ? r : { ...r, status: 'unresolved' as const, reason: '필요성 근거가 현재 revision·원문·쟁점에 유효하지 않습니다.' };
   });
@@ -196,11 +193,15 @@ export function assessRequirements(records: Requirement[], input: RequirementAss
     } else if (change.basis?.kind === 'source') {
       const { citation, version } = change.basis, e = evidence.find(e => e.evidence_id === citation.evidence_id && e.revision === revision);
       if (!e) throw new ServiceError(409, 'REQUIREMENT_EVIDENCE_NOT_CURRENT');
-      if (!hasRequirementSourceBody(e)) throw new ServiceError(409, 'REQUIREMENT_SOURCE_INCOMPLETE');
+      if (!hasObservedBody(e)) throw new ServiceError(409, 'REQUIREMENT_SOURCE_INCOMPLETE');
       if (!e.issue_ids.includes(scope)) throw new ServiceError(400, 'REQUIREMENT_SOURCE_SCOPE');
       if (version === 'unknown' || version !== e.document_version) throw new ServiceError(400, 'REQUIREMENT_VERSION_MISMATCH');
       const p = e.passages.find(p => p.passage_id === citation.passage_id), start = p?.text.indexOf(citation.quote) ?? -1;
       if (!p || p.body_scope !== 'body_returned' || start < 0 || citation.relation !== 'direct') throw new ServiceError(400, 'REQUIREMENT_CITATION_INVALID');
+      // A refresh may flag a missing fact for investigation. Waiving the fact
+      // changes the interview path and requires an investigated provision.
+      if (change.status === 'not_required_for_question' && !isInvestigated(evidence, scope, e, p.article))
+        throw new ServiceError(409, 'STATUTE_ARTICLE_RESEARCH_REQUIRED');
       basis = { kind: 'source', evidence_id: e.evidence_id, passage_id: p.passage_id, version,
         start, end: start + citation.quote.length, quote_hash: digest(citation.quote) };
     }

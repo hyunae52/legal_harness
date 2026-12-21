@@ -3,6 +3,8 @@ import { dirname, isAbsolute } from 'node:path';
 import { createRequire } from 'node:module';
 import type { DatabaseSync } from 'node:sqlite';
 import { failureCategory, normalizeFailureCode, usageFailureCode } from './usageFailures.js';
+import { outcomeTools, sourceToolLabel } from './sourceAccounting.js';
+export { sourceToolLabel } from './sourceAccounting.js';
 
 export type UsageScope = 'mcp' | 'rest' | 'source';
 export interface UsageRecorder {
@@ -77,11 +79,13 @@ export class UsageStore implements UsageRecorder {
         const completedAt = this.now(), today = usageDay(completedAt), duration = Math.min(DAY, Math.max(0, this.monotonic() - started));
         if (!Number.isFinite(duration)) throw Error('USAGE_CLOCK_INVALID');
         this.db.exec('BEGIN IMMEDIATE');
-        if (this.prunedDay !== today) this.db.prepare('DELETE FROM usage_daily WHERE day < ?').run(usageDay(this.now() - 399 * DAY));
-        if (this.prunedDay !== today) this.db.prepare('DELETE FROM usage_morning WHERE day < ?').run(usageDay(completedAt - 6 * 3_600_000 - 399 * DAY));
         if (this.prunedDay !== today) {
-          this.db.prepare("DELETE FROM usage_failures WHERE bucket='daily' AND day < ?").run(usageDay(completedAt - 399 * DAY));
-          this.db.prepare("DELETE FROM usage_failures WHERE bucket='morning' AND day < ?").run(usageDay(completedAt - 6 * 3_600_000 - 399 * DAY));
+          const dailyCutoff = usageDay(completedAt - 399 * DAY);
+          const morningCutoff = usageDay(completedAt - 6 * 3_600_000 - 399 * DAY);
+          this.db.prepare('DELETE FROM usage_daily WHERE day < ?').run(dailyCutoff);
+          this.db.prepare('DELETE FROM usage_morning WHERE day < ?').run(morningCutoff);
+          this.db.prepare("DELETE FROM usage_failures WHERE bucket='daily' AND day < ?").run(dailyCutoff);
+          this.db.prepare("DELETE FROM usage_failures WHERE bucket='morning' AND day < ?").run(morningCutoff);
         }
         this.db.prepare(`INSERT INTO usage_daily VALUES (?,?,?,1,?,?,?,?)
           ON CONFLICT(day,scope,tool) DO UPDATE SET calls=calls+1, successes=successes+excluded.successes,
@@ -177,14 +181,10 @@ export function configuredUsage(env: NodeJS.ProcessEnv) {
 }
 
 type SourceClient = { listTools(): Promise<{ tools: { name: string }[] }>; callTool(name: string, args: Record<string, unknown>, timeoutMs?: number): Promise<unknown> };
-/** Resolve the shared source label before each recorder applies its allowlist. */
-export function sourceToolLabel(name: string, args: Record<string, unknown>) {
-  return name === 'execute_tool' && typeof args?.tool_name === 'string' && args.tool_name.trim()
-    ? args.tool_name.trim() : name;
-}
-/** Preserve class getters/receivers. Only trusted provider catalogs can create tool labels. */
+/** Preserve class getters/receivers. The fixed outcome allowlist needs no provider I/O. */
 export function meterSourceClient<T extends SourceClient>(source: T, usage?: UsageRecorder): T {
   if (!usage) return source;
+  usage.registerTools([...outcomeTools]);
   const catalog = async () => { const result = await source.listTools(); usage.registerTools(result.tools.map(t => t.name)); return result; };
   return new Proxy(source, { get(target, key) {
     if (key === 'listTools') return catalog;
