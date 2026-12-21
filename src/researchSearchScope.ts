@@ -1,13 +1,19 @@
 import { digest } from './contracts.js';
 import type { Obligation } from './researchCoverage.js';
 import type { ResearchAttempt } from './researchEvidence.js';
+import { isNonTaxDecisionDomain } from './researchIdentity.js';
 import { ordinaryNtsList, retrievalOperation, isNtsDocumentRead, NTS_LIST_DEFAULT_LIMIT, OLTA_LIST_DEFAULT_LIMIT } from './retrievalOutcome.js';
 
 export type SearchFamily = 'court' | 'administrative' | 'adjudication' | 'statute';
 export function searchFamily(tool: string, args: Record<string, unknown>): SearchFamily | 'mixed' | 'unknown' {
   if (isNtsDocumentRead(tool, args)) return 'unknown';
   if (tool === 'search_law') return 'statute';
-  if (tool === 'search_decisions') return args.domain === 'precedent' ? 'court' : args.domain === 'tax_tribunal' ? 'adjudication' : 'unknown';
+  if (tool === 'search_decisions') {
+    const domain = args.domain;
+    if (domain === 'precedent' || domain === 'constitutional') return 'court';
+    if (domain === 'tax_tribunal' || (typeof domain === 'string' && isNonTaxDecisionDomain(domain))) return 'adjudication';
+    return 'unknown';
+  }
   if (tool === 'search_tax_decisions') return args.type === 'court' ? 'court' : ['review', 'tribunal'].includes(String(args.type)) ? 'adjudication' : 'unknown';
   if (tool === 'search_tax_interpretations') return 'administrative';
   if (tool.startsWith('search_local_tax_') && retrievalOperation(tool, args) === 'list_search') {

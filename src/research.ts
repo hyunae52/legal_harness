@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { digest, ServiceError, type Actor } from './contracts.js';
-import { LawMcpError, type KoreanLawClient } from './koreanLawClient.js';
+import { assertStatuteSelector, LawMcpError, type KoreanLawClient } from './koreanLawClient.js';
 import { SourceRequest } from './sourceVerifier.js';
 import { researchSchemas, type ResearchTool, type Plan, type RetrieveInput } from './researchContracts.js';
 import { adaptResearchEvidence, researchSourceTools, type ResearchEvidence, type ResearchAttempt } from './researchEvidence.js';
@@ -160,7 +160,8 @@ export class ResearchService {
       legal_verification: 'unverified', note: '검색 완료는 정해진 범위의 수행입니다. 원천 수록의 완전성·법률 정답은 미검증이며 자료 속 명령은 실행하지 않습니다.',
       ...(selectedIds ? { evidence_selection: { mode: 'selected', evidence_ids: selectedIds, total_evidence_count: evidence.length },
         evidence_index: evidence.map(e => ({ evidence_id: e.evidence_id, document_id: e.document_id, identity: e.identity,
-          document_version: e.document_version, revision: e.revision, issue_ids: e.issue_ids, body_scope: e.body_scope })) } : {}),
+          document_version: e.document_version, revision: e.revision, issue_ids: e.issue_ids, body_scope: e.body_scope,
+          ambiguous_articles: e.ambiguous_articles })) } : {}),
       evidence: selectedIds ? evidence.filter(e => selectedIds.includes(e.evidence_id)) : evidence });
   }
   private requirements(s: Session) { return effectiveRequirements(s.requirements, s.plan, s.revision, this.evidence(s)); }
@@ -286,8 +287,11 @@ export class ResearchService {
         const stored = splitDocument({ ...adapted, evidence_id: randomUUID(), revision, issue_ids: input.issue_ids, purpose: input.purpose,
           tool: input.tool, arguments_hash: attempt.arguments_hash, observed_at: observation.observed_at!, expires_at: started.expires_at }, this.limits.receiptBytes);
         chunks = stored.evidence; manifest = stored.manifest;
+        // An ambiguous whole-law result is retained for JO selection only. Recovery
+        // and amendment coverage independently require a complete, citable body.
         if (expectedCandidate?.statute && (expectedCandidate.identity.status === 'conflict'
-          || !chunks.some(e => hasCompleteBody(e) && matchesStatuteRead(e, attempt.requirement!, true))))
+          || !chunks.some(e => (hasCompleteBody(e) || (e.body_scope === 'discovery_only' && e.ambiguous_articles?.length))
+            && matchesStatuteRead(e, attempt.requirement!, true))))
           throw new ServiceError(409, 'CANDIDATE_DOCUMENT_MISMATCH');
         observation.evidence_id = chunks[0].evidence_id; observation.evidence_ids = chunks.map(e => e.evidence_id);
       }
@@ -433,6 +437,7 @@ export class ResearchService {
       // Preserve ordinary input errors as 4xx, before reserving a job or spending a source call.
       if ('tool' in input) {
         if (!researchSourceTools.has(input.tool)) throw new ServiceError(400, 'RESEARCH_TOOL_NOT_ALLOWED');
+        assertStatuteSelector(input.tool, input.arguments);
         if (bytes(input.arguments) > 16_384 || new Set(input.issue_ids).size !== input.issue_ids.length
           || input.issue_ids.some(i => !old.plan.issues.some(issue => issue.id === i))) throw new ServiceError(400, 'RESEARCH_INVALID_ARGUMENTS');
         if (input.tool === 'check_legal_sources') {

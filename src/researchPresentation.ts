@@ -18,7 +18,7 @@ function collections(state: RecordValue): Record<string, any[]> {
   return { attempts: state.attempts ?? [], obligations: state.coverage?.obligations ?? [], candidates: state.coverage?.candidates ?? [],
     worklist: state.review_worklist ?? [], manifests: state.manifests ?? [], jobs: state.jobs ?? [], requirements: state.requirements ?? [], requirement_history: state.requirement_history ?? [],
     evidence_index: (state.evidence_index ?? state.evidence ?? []).map((e: ResearchEvidence) => pick(e,
-      ['evidence_id', 'manifest_id', 'document_id', 'document_version', 'revision', 'source_revision', 'issue_ids', 'body_scope', 'identity', 'observed_at'])) };
+      ['evidence_id', 'manifest_id', 'document_id', 'document_version', 'revision', 'source_revision', 'issue_ids', 'body_scope', 'ambiguous_articles', 'identity', 'observed_at'])) };
 }
 
 function requirementSourceGuide(state: RecordValue, requirements: (Requirement & { missing?: boolean })[],
@@ -167,6 +167,8 @@ export function presentResearch(
   if (guide) out.next_step_guide = guide;
   // A small preview helps clients find the exact source handle; totals/pages always expose omissions.
   out.evidence_index = lists.evidence_index.slice(-4);
+  if (out.evidence_index.some((e: RecordValue) => e.ambiguous_articles?.length))
+    out.note += ' ambiguous_articles에 표시된 조문은 경계가 불분명합니다. 필요한 조문을 jo로 하나씩 조회한 뒤 인용하세요.';
   out.review_worklist = lists.worklist.slice(0, 2);
   out.requirements = [...lists.requirements].sort((a, b) => Number(b.missing && b.status !== 'not_required_for_question')
     - Number(a.missing && a.status !== 'not_required_for_question')).slice(0, 4);

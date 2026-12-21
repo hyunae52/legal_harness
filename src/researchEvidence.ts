@@ -18,9 +18,11 @@ export interface EvidenceUnit {
 }
 export interface AdaptedEvidence {
   identity?: SourceIdentity;
-  statute_anchor?: { law_id: string; mst?: string; name: string; articles: string[]; version: string };
+  statute_anchor?: { law_id?: string; mst?: string; name: string; articles: string[]; version: string };
   /** Refreshes, addenda and unnumbered statutes have an observed name without an article anchor. */
   statute_lookup?: { name: string; addenda: boolean; mst?: string };
+  /** Re-read the relevant articles individually with jo before citing them. */
+  ambiguous_articles?: string[];
   upstream_name: string; upstream_version: string; upstream_commit: string | null; response_hash: string; body_scope: BodyScope;
   document_id: string; document_version: string; source_url: string | null;
   source_kind: 'provider_formatted_text' | 'extracted_attachment'; completeness: 'unverified'; units: EvidenceUnit[]; passages: Passage[];
@@ -84,14 +86,17 @@ export function adaptResearchEvidence(tool: string, args: RecordValue, response:
     adapted.units.push(value); return value;
   };
   const law = (raw: RecordValue, role: string, date: string | null, lawArgs: RecordValue) => {
-    const { version, scope, ranges, name, mismatch, addenda, unnumbered } = statuteText(raw, lawArgs.jo);
-    const u = unit(role, date, label(lawArgs.mst ?? lawArgs.lawId), version, scope);
+    const { version, scope, ranges, name, mismatch: wrongSection, addenda, unnumbered, ambiguous_articles } = statuteText(raw, lawArgs.jo);
+    const mismatch = wrongSection || adapted.identity?.status === 'conflict';
+    const mst = adapted.identity?.statute_resolution?.mst ?? lawArgs.mst;
+    const u = unit(role, date, label(adapted.identity?.document_id), version, scope);
     if (raw.isError === true || mismatch) {
       u.source_access = 'unavailable'; u.body_scope = 'unknown';
       u.error_code = mismatch ? 'CANDIDATE_DOCUMENT_MISMATCH' : 'MCP_TOOL_ERROR';
       if (mismatch) { adapted.outcome = 'failed'; adapted.error_code = u.error_code; }
       return;
     }
+    if (ambiguous_articles) adapted.ambiguous_articles = ambiguous_articles;
     const articles = new Set<string>();
     for (const { index, text, start, end, article } of ranges) {
       add(u, `content[${index}].text`, text, start, end, article);
@@ -100,10 +105,10 @@ export function adaptResearchEvidence(tool: string, args: RecordValue, response:
     // A refresh can quote an article but never creates a new investigation.
     if (tool === 'get_law_text' && name && name.length <= 200 && articles.size && articles.size <= 32
       && u.document_id !== 'unknown' && version !== 'unknown') {
-      adapted.statute_anchor = { law_id: u.document_id, ...(lawArgs.mst ? { mst: u.document_id } : {}),
+      adapted.statute_anchor = { ...(mst ? { mst: u.document_id } : { law_id: u.document_id }),
         name, articles: [...articles], version };
-    } else if (name && name.length <= 200 && (current || addenda || unnumbered)) {
-      adapted.statute_lookup = { name, addenda: !!addenda, ...(lawArgs.mst ? { mst: u.document_id } : {}) };
+    } else if (name && name.length <= 200 && (current || addenda || unnumbered || ambiguous_articles)) {
+      adapted.statute_lookup = { name, addenda: !!addenda, ...(mst ? { mst: u.document_id } : {}) };
     }
   };
   if (tool === 'check_legal_sources') {

@@ -89,7 +89,11 @@ test('only the requested main article can be anchored, including numeric shortha
 });
 
 test('an empty provision cannot absorb the next article, and an unnumbered statute cannot create a main-law anchor', async () => {
-  const { e } = await law([article(1, ''), article(2, '제2조(합성) 별개 조문')]);
+  const units = [article(1, ''), article(2, '제2조(합성) 별개 조문')];
+  const broad = await law(units);
+  assert.equal(broad.e.body_scope, 'discovery_only');
+  assert.equal(broad.e.statute_anchor, undefined);
+  const { e } = await law(units, '제2조');
   assert.deepEqual(e.statute_anchor.articles, ['제2조']);
   assert.deepEqual(e.passages.map(p => p.text), ['별개 조문']);
   const text = '이 영에서 정하는 합성 비율은 다음과 같다.';

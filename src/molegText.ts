@@ -1,4 +1,4 @@
-import { observedDocumentDate, shortened, textBlocks, type BodyScope } from './providerText.js';
+import { documentDateIso, observedDocumentDate, shortened, textBlocks, type BodyScope } from './providerText.js';
 
 interface TextRange {
   index: number;
@@ -35,53 +35,98 @@ export function requestedSection(args: Record<string, unknown>): Section {
 // The renderer puts a title after a space, or emits only an article number.
 // Legacy responses can enclose the title in parentheses. A reference such as
 // "제119조에도" is body text even when it starts a line.
-const articleHeading = /^(제\d+조(?:의\d+)?)(?:[ \t]+[^\r\n]*|\([^\r\n]*\)[ \t]*)?(?:\r?\n|$)/gm;
+const articleHeading = /^(제\d+조(?:의\d+)?)(?:[ \t(][^\r\n]*)?(?:\r?\n|$)/gm;
 const addendumHeading = /^부칙(?=[ \t<(\r\n]|$)(?![ \t]+\d+건)[^\r\n]*(?:\r?\n|$)/gm;
 const providerHint = /^(?:특정 조문 조회:|여러 조문 일괄 조회:|나머지 조문 조회:|부칙[ \t]+\d+건:[ \t]*get_law_text|\[응답 크기 제한\]|⚠️[ \t]*\[위험신호\])/m;
 
+/** The provider may retry an as-of request against another enactment. Only its
+ * opening notice identifies that MST. A citation inside the body cannot do so. */
+function resolvedStatute(prefix: string, name: string | undefined, effective: string | null) {
+  const match = /^ℹ️ efYd=(\d{8}|\d{4}-\d\d-\d\d)([^\r\n]+)조회했습니다: 시행 (\d{4}\.\d{2}\.\d{2}), 공포 제\d*호[^,\r\n]*, MST (\d+)(?:, 당시 법령명 「([^」\r\n]+)」)?(, 법령ID가 다른 동명 구법[^\r\n]*)?\r?\n$/.exec(prefix);
+  if (!match) return;
+  const [, day, reason, date, mst, title, prior] = match;
+  const asOf = documentDateIso(day), version = documentDateIso(date);
+  if (!asOf || !version || version !== documentDateIso(effective) || version > asOf || (title && title !== name)) return;
+  const original = /^는 MST (\d+)의 시행일이 아니라 다른 공포본의 시행일이어서 그 버전으로 $/.exec(reason);
+  const byLawId = reason === ' 버전은 lawId 로는 조회되지 않아 MST 로 ';
+  if (version === asOf ? !original && !byLawId
+    : reason !== '는 이 법령의 시행일이 아니어서, 그날(' + asOf.replaceAll('-', '.') + ') 시행 중이던 버전으로 ') return;
+  return { mst, as_of: asOf, original_mst: original?.[1], by_law_id: byLawId, prior_law: !!prior };
+}
+
 /** Read dates only in the opening metadata, never from a quotation in the body. */
 export function statuteHeader(text: string) {
-  const header = /^법령명:[^\r\n]*(?:\r?\n(?:\(구 법령명:|공포일:|시행일:|ℹ️ |⚠️ )[^\r\n]*)*/m.exec(text)?.[0] ?? '';
+  const match = /^법령명:[^\r\n]*(?:\r?\n(?:\(구 법령명:|공포일:|시행일:|ℹ️ |⚠️ )[^\r\n]*)*/m.exec(text);
+  const header = match?.[0] ?? '', prefix = text.slice(0, match?.index ?? 0);
+  const name = /^법령명:[ \t]*([^\r\n]+)/m.exec(header)?.[1]?.trim();
+  const effective = observedDocumentDate(/^시행일:[ \t]*(\d{8})[ \t]*$/m.exec(header)?.[1]);
+  const resolution = resolvedStatute(prefix, name, effective);
   return {
-    name: /^법령명:[ \t]*([^\r\n]+)/m.exec(header)?.[1]?.trim(),
-    effective: observedDocumentDate(/^시행일:[ \t]*(\d{8})[ \t]*$/m.exec(header)?.[1]),
+    name, effective, resolution, invalidResolution: !resolution && /efYd\s*=/.test(prefix),
     promulgation: observedDocumentDate(/^공포일:[ \t]*(\d{8})[ \t]*$/m.exec(header)?.[1]),
-    header,
+    headerEnd: match && (!prefix || resolution) ? match.index + header.length : undefined,
   };
 }
 
-function followsEmptyArticle(previous: RegExpExecArray, current: RegExpExecArray) {
-  if (previous.index + previous[0].length !== current.index) return false;
-  // An empty article has no blank separator. Only infer a new header for
-  // the next sequential article/branch and a title, never a prose sentence.
-  const [article, branch = 0] = previous[1].match(/\d+/g)!.map(Number);
-  const [next, sub = 0] = current[1].match(/\d+/g)!.map(Number);
-  if (!(next === article + 1 && !sub) && !(next === article && sub === branch + 1)) return false;
-  const title = current[0].slice(current[1].length).trim();
-  return !title || /^\(.+\)$/.test(title) || /^[^\s.!?]+$/.test(title);
+function isArticleReference(line: RegExpExecArray) {
+  const title = line[0].slice(line[1].length).trim();
+  // A particle after a parenthesized title continues the sentence, even
+  // when it ends with another parenthesis or follows a blank paragraph.
+  return /^\([^()]*\)[가-힣]/.test(title) || /^(?:제\s*\d+\s*[항호]|각\s*호(?:의|\s|$)|이하에서)/.test(title)
+    || /[.!?]$/.test(title);
 }
 
-function mainHeadings(text: string, singleArticle: boolean) {
+function followsArticle(previous: RegExpExecArray, current: RegExpExecArray) {
+  // The renderer emits articles in order. A branch can start at 의2, and
+  // omitted article numbers are not evidence that the line is a reference.
+  const [article, branch = 0] = previous[1].match(/\d+/g)!.map(Number);
+  const [next, sub = 0] = current[1].match(/\d+/g)!.map(Number);
+  return next > article || (next === article && sub > branch);
+}
+
+function mainHeadings(text: string, singleArticle: boolean, ambiguous: Set<string>) {
+  const lines = [...text.matchAll(articleHeading)].filter((line, i) => !i || !isArticleReference(line));
   const headings: RegExpExecArray[] = [];
-  for (const m of text.matchAll(articleHeading)) {
+  for (const line of lines) {
     const previous = headings.at(-1);
-    // JO requests return one article. Its first body line can start with
-    // any cross-reference, even the number of the next article.
-    if (!previous || /\r?\n\r?\n$/.test(text.slice(Math.max(0, m.index - 4), m.index))
-      || (!singleArticle && followsEmptyArticle(previous, m))) headings.push(m);
+    if (!previous || (followsArticle(previous, line) && /\r?\n\r?\n$/.test(text.slice(Math.max(0, line.index - 4), line.index))))
+      headings.push(line);
+  }
+  if (singleArticle || lines.length === headings.length) return headings;
+  // A separately rendered article disambiguates an earlier reference to it.
+  // Otherwise an empty article followed by a title and a first-line citation
+  // can produce identical bytes. Retain both numbers for explicit JO reads.
+  const separate = new Map(headings.map(m => [m[1], m]));
+  let previous = lines[0];
+  for (const line of lines.slice(1)) {
+    if (separate.get(line[1]) === line) previous = line;
+    else if (!separate.has(line[1]) && previous.index + previous[0].length === line.index && followsArticle(previous, line)) {
+      ambiguous.add(previous[1]);
+      ambiguous.add(line[1]);
+      previous = line;
+    }
   }
   return headings;
 }
 
+/** When stripping the title would leave no text, the renderer can repeat
+ * the title as content. A revision tag alone also supplies no operative text. */
+function hasProvisionText(heading: RegExpExecArray, body: string) {
+  const text = body.replace(/<(?:개정|신설|전문개정)[^<>]*>|\[(?:전문개정|본조신설|제목개정)[^\[\]]*\]/g, '').trim();
+  if (!text || text === heading[1]) return false;
+  const title = (value: string) => value.slice(heading[1].length).trim().replace(/^\(([^()]*)\)$/, '$1');
+  return !text.startsWith(heading[1]) || title(text) !== title(heading[0]);
+}
+
 export function statuteText(result: Record<string, unknown>, jo: unknown):
-    ParsedText & { version: string; name?: string; mismatch?: boolean; addenda?: boolean; unnumbered?: boolean } {
+    ParsedText & { version: string; name?: string; mismatch?: boolean; addenda?: boolean; unnumbered?: boolean; ambiguous_articles?: string[] } {
   const blocks = textBlocks(result), joined = blocks.map(b => b.text).join('\n');
-  const { name, effective, header } = statuteHeader(joined);
+  const { name, effective, headerEnd, invalidResolution } = statuteHeader(joined);
   const version = effective ?? 'unknown';
   const target = requestedSection({ jo });
   const requested = target.section === 'article' ? target.article : undefined;
   const mismatch = { version, scope: 'unknown' as const, ranges: [], mismatch: true };
-  if (target.section === 'invalid') return mismatch;
+  if (target.section === 'invalid' || invalidResolution) return mismatch;
   if (/^목차[ \t]*\(총[ \t]*\d+개 조문[ \t]*[),]/m.test(joined)) {
     return { version, scope: 'discovery_only', ranges: blocks.map(b => ({ ...b, start: 0, end: b.text.length })) };
   }
@@ -92,13 +137,14 @@ export function statuteText(result: Record<string, unknown>, jo: unknown):
   const addenda = target.section === 'addenda' || annexFirst || /^부칙[ \t]+\d+건[ \t]*\(최근 공포부터\)/m.test(joined);
   const partial = shortened(joined);
   const ranges: TextRange[] = [];
+  const ambiguous = new Set<string>();
   for (const { index, text } of blocks) {
-    const headings = addenda ? [...text.matchAll(addendumHeading)] : mainHeadings(text, !!requested);
+    const headings = addenda ? [...text.matchAll(addendumHeading)] : mainHeadings(text, !!requested, ambiguous);
     // A short decree can consist of one unnumbered 전문. Require the renderer's
     // header separator and exclude navigation, diagnostic text and empty titles.
-    if (!headings.length && !addenda && !requested && blocks.length === 1 && text.startsWith(header)) {
-      const separator = /^\r?\n\r?\n/.exec(text.slice(header.length));
-      const start = header.length + (separator?.[0].length ?? 0);
+    if (!headings.length && !addenda && !requested && blocks.length === 1 && headerEnd !== undefined) {
+      const separator = /^\r?\n\r?\n/.exec(text.slice(headerEnd));
+      const start = headerEnd + (separator?.[0].length ?? 0);
       const body = text.slice(start).split(providerHint, 1)[0].trimEnd();
       if (separator && body && !/^(?:부칙|제\s*\d+\s*(?:편|장|절|관|조)|목차|\[|⚠️|ℹ️|→)/.test(body.trimStart())) {
         ranges.push({ index, text, start, end: start + body.length });
@@ -112,7 +158,8 @@ export function statuteText(result: Record<string, unknown>, jo: unknown):
       let end = headings[n + 1]?.index ?? text.length;
       const hint = providerHint.exec(text.slice(bodyStart, end));
       if (hint) end = bodyStart + hint.index;
-      if (!text.slice(bodyStart, end).trim()) continue;
+      const body = text.slice(bodyStart, end);
+      if (addenda ? !body.trim() : !hasProvisionText(heading, body)) continue;
       // An annex may contain complete provisions inline. Preserve its amendment
       // header and all annex provisions together, without a main-law anchor.
       let start = addenda ? heading.index : bodyStart;
@@ -121,6 +168,8 @@ export function statuteText(result: Record<string, unknown>, jo: unknown):
       ranges.push({ index, text, start, end, article: addenda || partial ? undefined : heading[1] });
     }
   }
+  if (ambiguous.size) return { name, version, scope: 'discovery_only', ambiguous_articles: [...ambiguous],
+    ranges: blocks.map(b => ({ ...b, start: 0, end: b.text.length })) };
   return { name, version, addenda, scope: !ranges.length ? 'unknown' : partial ? 'partial' : 'body_returned', ranges };
 }
 

@@ -81,9 +81,9 @@ export class SourceVerifier {
       const catalog=await bounded(()=>source.listTools());
       const current=await bounded(()=>source.callTool('get_law_text',{lawId:request.law_id,...(request.article?{jo:request.article}:{})}));
       const text=current.result.content.filter(c=>c.type==='text').map(c=>c.text).join('\n');
-      const { name, effective, promulgation } = statuteHeader(text);
+      const { name, effective, promulgation, resolution, invalidResolution } = statuteHeader(text);
       const normalize=(s:string)=>s.replace(/[\s·ㆍ]/g,'');
-      if(!name||normalize(name)!==normalize(request.law_name))throw new ServiceError(422,'SOURCE_IDENTITY_UNRESOLVED');
+      if(resolution||invalidResolution||!name||normalize(name)!==normalize(request.law_name))throw new ServiceError(422,'SOURCE_IDENTITY_UNRESOLVED');
       const observations=[];
       // Each historical role has its own access status. Failure must not erase
       // a successfully fetched current source or other successful role results.

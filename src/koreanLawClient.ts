@@ -50,7 +50,14 @@ function remainingBeforeDispatch(deadline: number) {
   return ms;
 }
 
-/** One managed child process per Express worker; no upstream modules are imported. */
+/** With both identifiers the provider caches by MST but resolves the history by
+ * lawId. Reject the ambiguous input before it can affect a later MST-only read. */
+export function assertStatuteSelector(tool: string, args: Record<string, unknown>) {
+  if (tool === 'get_law_text' && args.efYd && args.mst && args.lawId)
+    throw new LawMcpError(400, 'INVALID_INPUT', 'efYd 조회에는 mst와 lawId 중 하나만 지정하세요.');
+}
+
+/** One managed child process per Express worker. No upstream modules are imported. */
 export class KoreanLawClient {
   private connection?: Connection;
   private connecting?: Promise<Connection>;
@@ -155,6 +162,7 @@ export class KoreanLawClient {
 
   async callTool(name: string, args: Record<string, unknown>, timeoutMs = this.options.requestTimeoutMs) {
     assertNoOutputPath(args);
+    assertStatuteSelector(name, args);
     if (this.options.credentialPolicy !== 'none' && !this.options.server.env?.LAW_OC) {
       throw new LawMcpError(503, "MCP_NOT_CONFIGURED", "Set LAW_OC on the Express server before requesting legal data.");
     }

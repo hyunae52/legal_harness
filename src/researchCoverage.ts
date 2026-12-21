@@ -3,7 +3,7 @@ import { bodyReplacement, effectiveEvidence, hasCompleteBody, hasStatuteAnchor, 
 import { matchesStatuteCandidate } from './statuteRead.js';
 import type { Plan, IssueAnalysisInput } from './researchContracts.js';
 import type { ResearchAttempt, ResearchEvidence } from './researchEvidence.js';
-import { documentKey } from './researchIdentity.js';
+import { documentKey, isNonTaxDecisionDomain } from './researchIdentity.js';
 import { normalizedSearch, attemptSignature, type SearchFamily } from './researchSearchScope.js';
 import { promoteCandidate, carryCandidates, rebuildCandidates, requiresCoreAdoption, type Candidate, type CandidateLedger } from './researchCandidates.js';
 export { addCandidates, promoteCandidate, carryCandidates, requiresCoreAdoption, type Candidate, type CandidateLedger } from './researchCandidates.js';
@@ -80,7 +80,8 @@ function bodyRequest(candidate: Candidate, issueIds: string[], article?: string)
   if (!documentKey(i) || (i.olta && i.status === 'conflict')) return null;
   const request = candidate.statute ? { tool: 'get_law_text', arguments: { mst: candidate.statute.mst, ...(article ? { jo: article } : {}) } }
     : i.namespace === 'nts' ? { tool: 'get_tax_document', arguments: { ntst_dcm_id: i.document_id, include_full_text: true, detail: 'full', body_limit: 200000 } }
-    : i.namespace === 'moleg' && i.family === 'precedent' ? { tool: 'get_decision_text', arguments: { domain: 'precedent', id: i.document_id, full: true } }
+    : i.namespace === 'moleg' && (i.family === 'precedent' || isNonTaxDecisionDomain(i.family))
+      ? { tool: 'get_decision_text', arguments: { domain: i.family, id: i.document_id, full: true } }
     : i.olta ? { tool: 'lookup_local_tax_document', arguments: { document_id: i.document_id, kind: i.olta.kind,
       ...(i.olta.relationship_num ? { relationship_num: i.olta.relationship_num } : {}) } }
     : i.namespace === 'olta' && i.document_number ? { tool: 'lookup_local_tax_document', arguments: { document_number: i.document_number } } : null;
@@ -154,6 +155,10 @@ export function researchCoverage(plan: Plan, revision: number, evidence: Researc
         let tool: string, args: Record<string, unknown>, broad: Record<string, unknown>;
         if (family === 'statute') {
           tool = 'search_law'; args = { query: anchor.name, display: 50 }; broad = args;
+        } else if (number && channel && isNonTaxDecisionDomain(channel)) {
+          tool = 'search_decisions';
+          args = { domain: channel, query: number + ' 변경', page: 1, display: 20 };
+          broad = { ...args, query: number };
         } else if (tax && !local && (family !== 'court' || target || channel === 'nts')) {
           tool = family === 'administrative' ? 'search_tax_interpretations' : 'search_tax_decisions';
           const query = number ? number + ' 변경' : purpose === 'counter' ? (topic ? '일시적 2주택 신규 주택 취득 선후' : '적용 제외') : topic ? '일시적 2주택 비과세 취득 선후' : '요건';
@@ -267,8 +272,10 @@ export function researchCoverage(plan: Plan, revision: number, evidence: Researc
         // An unadopted storage chunk must not hide a later adopted chunk of this
         // document. Deduplicate only after the current issue's eligibility check.
         seen.add(key);
-        const kind = e.identity!.kind;
-        if (kind === 'tax_appeal') {
+        const { kind, namespace, family } = e.identity!;
+        if (namespace === 'moleg' && isNonTaxDecisionDomain(family)) {
+          recipe(family === 'constitutional' ? 'court' : 'adjudication', 'subsequent', e, family);
+        } else if (kind === 'tax_appeal') {
           const type = e.identity!.observations.find(o => o.field === 'documentType')?.value ?? '';
           if (!/심판|심사/.test(type)) out.preparation_gaps.push({ issue_id: issue.id, code: 'SUBSEQUENT_ADJUDICATION_TYPE_PENDING' });
           else recipe('adjudication', 'subsequent', e, /심판/.test(type) ? 'tribunal' : 'review');

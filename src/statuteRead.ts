@@ -8,7 +8,7 @@ type Statute = NonNullable<Candidate['statute']>;
 
 /** A search hit identifies an enactment. The reader can additionally select a
  * different point in time, a particular article, all main text, or the annex. */
-export type StatuteTarget = Section & { name: string; as_of?: string };
+export type StatuteTarget = Section & { name: string; as_of?: string; law_id?: string };
 
 /** Persist the target before I/O so a timeout and a returned body have exactly
  * the same matching rule. efYd is an as-of day, not necessarily the effective day. */
@@ -20,7 +20,7 @@ export function candidateRequirement(candidate: Candidate, args: Record<string, 
   const section = day === null ? { section: 'invalid' as const } : requestedSection(args);
   return { ...source, document_key: 'moleg:statute:' + statute.mst,
     document_version: statute.effective_date,
-    statute: { name: statute.name, ...(day ? { as_of: day } : {}), ...section } };
+    statute: { name: statute.name, ...(day ? { as_of: day, law_id: statute.law_id } : {}), ...section } };
 }
 
 function observedEnactment(e: ResearchEvidence, key: string, name: string, version: string | null) {
@@ -35,12 +35,20 @@ export function matchesStatuteCandidate(e: ResearchEvidence, statute: Statute) {
   return !!e.statute_anchor && observedEnactment(e, 'moleg:statute:' + statute.mst, statute.name, statute.effective_date);
 }
 
-/** Called for both initial acceptance and recovery, after checking body completeness.
- * Only an unqualified article admits a different request (e.g. lawId corrected to MST). */
+/** Validate the requested lookup independently of amendment coverage. A verified
+ * redirect answers an as-of request, but cannot change the candidate's MST. */
 export function matchesStatuteRead(e: ResearchEvidence, request: Requirement, sameRequest: boolean) {
   const target = request.statute;
   if (!target || target.section === 'invalid' || (!sameRequest && (target.section !== 'article' || target.as_of))) return false;
-  if (!observedEnactment(e, request.document_key, target.name, target.as_of ? null : request.document_version)
+  const redirect = e.identity?.statute_resolution;
+  if (redirect) {
+    if (!sameRequest || redirect.as_of !== target.as_of || redirect.prior_law) return false;
+    if (redirect.requested_mst && 'moleg:statute:' + redirect.requested_mst !== request.document_key) return false;
+    if (redirect.requested_law_id && redirect.requested_law_id !== target.law_id) return false;
+    if (!redirect.requested_mst && !redirect.requested_law_id) return false;
+  }
+  const key = redirect ? 'moleg:statute:' + redirect.mst : request.document_key;
+  if (!observedEnactment(e, key, target.name, target.as_of ? null : request.document_version)
     || !e.units.some(u => u.role === request.role && u.date === request.date)) return false;
   if (target.as_of) {
     // An observed enactment already effective on the requested day is a
