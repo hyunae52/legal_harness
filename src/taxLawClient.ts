@@ -290,8 +290,7 @@ export class LegalRetrievalClient {
       }
       let catalogFailure: { error: unknown } | undefined;
       const started = performance.now();
-      const cold = !this.foldedLawDefs.size;
-      if (cold) {
+      if (!this.foldedLawDefs.size) {
         try { await this.listLawTools(); } catch (error) { catalogFailure = { error }; }
       }
       const foldedCandidates: Tool[] = [
@@ -316,14 +315,15 @@ export class LegalRetrievalClient {
         // Use the local fallback (or the same error), without another startup attempt.
         if (catalogFailure) throw catalogFailure.error;
         // The SDK can spend two 2s waits closing a stuck child. Reserve time
-        // for retirement and delivery, then use the rest even after a slow catalog.
+        // for retirement and delivery even when the catalog is already loaded.
         let remainingMs = timeoutMs;
-        if (cold && timeoutMs !== undefined) {
+        if (timeoutMs !== undefined) {
           const providerMs = this.law.requestTimeoutMs ?? 60_000;
-          const reserveMs = Math.min(5_000, providerMs / 10);
+          // A short HTTP deadline must still leave room for a fast upstream.
+          const reserveMs = Math.min(5_000, providerMs / 10, timeoutMs / 5);
           remainingMs = Math.min(providerMs, Math.floor(timeoutMs - (performance.now() - started) - reserveMs));
           if (remainingMs <= 0)
-            throw new LawMcpError(504, 'MCP_TIMEOUT', 'Insufficient response time for discovery after initialization.');
+            throw new LawMcpError(504, 'MCP_TIMEOUT', 'Insufficient response time for discovery.');
         }
         const upstream = await this.law.callTool(name, args, remainingMs);
         const mentionedFolded = new Set<string>();

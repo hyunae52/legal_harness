@@ -50,7 +50,7 @@ export class SourceVerifier {
   private stopped=false;
   private client?:SourceClient;
   private controller?:AbortController;
-  private previous=new Map<string,{at:number;result:Record<string,unknown>;hash:string}>();
+  private previous=new Map<string,{at:number;result:Record<string,unknown>|null;hash:string}>();
   constructor(private factory:()=>SourceClient,private now=()=>Date.now(),private timeoutMs=32_000){}
   async close(){this.stopped=true;this.controller?.abort(new ServiceError(503,'SOURCE_REFRESH_STOPPED'));await this.client?.close();}
   async check(input:unknown){
@@ -91,14 +91,14 @@ export class SourceVerifier {
         historical_access:observations.length===0?'not_requested':observations.every(o=>o.source_access==='available')?'available':observations.some(o=>o.source_access==='available')?'partial':'unavailable',
         applicability:'unverified',subsequent_interpretations:'unverified',
         note:'Fresh source retrieval does not determine transitional provisions or continuing validity of interpretations.'};
-      // Bound fallback to 20 * 200KB; oversized results are never cached.
-      if(Buffer.byteLength(JSON.stringify(result),'utf8')<=200_000){
-        this.previous.delete(key);this.previous.set(key,{at:now,result,hash});
-        if(this.previous.size>20)this.previous.delete(this.previous.keys().next().value!);
-      }
+      // Always advance the change baseline. An oversized success retires any
+      // older fallback without retaining the new response body.
+      const fallback=Buffer.byteLength(JSON.stringify(result),'utf8')<=200_000?result:null;
+      this.previous.delete(key);this.previous.set(key,{at:now,result:fallback,hash});
+      if(this.previous.size>20)this.previous.delete(this.previous.keys().next().value!);
       return result;
     }catch(error){
-      const usable=old&&this.now()-old.at<86_400_000?old:undefined;
+      const usable=old?.result&&this.now()-old.at<86_400_000?old:undefined;
       return {schema_version:1,source_access:'unavailable',version_selection:'unresolved',applicability:'unverified',
         checked_at:new Date(this.now()).toISOString(),error_code:errorCode(error),previous:usable?{age_seconds:Math.floor((this.now()-usable.at)/1000),result:usable.result}:null};
     }finally{

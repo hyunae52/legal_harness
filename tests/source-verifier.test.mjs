@@ -15,6 +15,36 @@ test('freshness check opens fresh upstream, preserves role dates, detects change
   time+=86_400_000;assert.equal((await verifier.check(input)).previous,null);
   await assert.rejects(verifier.check({...input,event_dates:{contract:'2024-02-30'}}));
 });
+test('oversized refresh replaces the change baseline and retires the old fallback', async t => {
+  let version = 'A';
+  const verifier = new SourceVerifier(() => ({
+    listTools: async () => ({}), close: async () => {},
+    async callTool(name) {
+      if (version === 'offline') throw Error('fixture outage');
+      const text = name === 'get_law_text'
+        ? '법령명: 합성법\n시행일: 20240101\n' + (version === 'A' ? '가' : '나'.repeat(49500))
+        : '다'.repeat(5500);
+      return { result: { content: [{ type: 'text', text }] } };
+    },
+  }));
+  t.after(() => verifier.close());
+  const input = { law_id: '1', law_name: '합성법', event_dates: {
+    contract: '2024-01-01', transfer: '2024-02-01', management_disposal: '2024-03-01', tax_period_start: '2024-04-01',
+  } };
+  const a = await verifier.check(input);
+  assert.equal(a.previous_content_changed, null);
+  version = 'B';
+  const b = await verifier.check(input);
+  assert.ok(Buffer.byteLength(JSON.stringify(b)) > 200_000);
+  assert.equal(b.previous_content_changed, true);
+  assert.equal((await verifier.check(input)).previous_content_changed, false);
+  version = 'offline';
+  assert.equal((await verifier.check(input)).previous, null);
+  version = 'A';
+  assert.equal((await verifier.check(input)).previous_content_changed, true);
+  version = 'offline';
+  assert.equal((await verifier.check(input)).previous.result.content_hash, a.content_hash);
+});
 test('wrong law identity and future effective dates do not become historical/current confirmation',async()=>{
   let law='Other',effective='20300101';
   const verifier=new SourceVerifier(()=>({listTools:async()=>({}),close:async()=>{},callTool:async()=>({result:{content:[{type:'text',text:`법령명: ${law}\n시행일: ${effective}`}]}})}));

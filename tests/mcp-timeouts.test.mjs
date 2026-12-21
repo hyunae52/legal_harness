@@ -55,7 +55,7 @@ test('HTTP deadline leaves time to send local discover fallback after provider t
   // Scale the real default budgets together; retain a small child-cleanup delay.
   const scale = 120, providerMs = koreanLawOptionsFromEnv({}).requestTimeoutMs / scale;
   const responseMs = new ResourceBudgets({}).limits.responseMs / scale;
-  const law = { listTools: async () => ({ tools: [{ name: 'get_annexes', inputSchema: { type: 'object' } }] }),
+  const law = { requestTimeoutMs: providerMs, listTools: async () => ({ tools: [{ name: 'get_annexes', inputSchema: { type: 'object' } }] }),
     callTool: async () => { await pause(providerMs + 25); throw new LawMcpError(504, 'MCP_TIMEOUT', 'Offline timeout fixture'); }, close: async () => {} };
   const retrieval = new LegalRetrievalClient(law, tax());
   await retrieval.listTools();
@@ -95,15 +95,20 @@ test('slow successful catalog still allows fast discovery without any local matc
   assert.ok(calls[1] > calls[0] && calls[1] <= 625, 'the next request gets its own duration');
 });
 
-test('cold discovery caps a hanging stdio call, retires it and delivers the local match before HTTP closes', async t => {
+for (const catalog of ['cold', 'preloaded'])
+test(`${catalog} discovery caps a hanging stdio call, retires it and delivers the local match before HTTP closes`, async t => {
   const provider = new KoreanLawClient({ server: { command: process.execPath,
     args: [fileURLToPath(new URL('fixtures/law-mcp-server.mjs', import.meta.url)), '--discover', '--start-delay=350'], env: safeEnv },
     connectTimeoutMs: 5000, requestTimeoutMs: 4000, maxConcurrentCalls: 1, credentialPolicy: 'none' });
   const retrieval = new LegalRetrievalClient(provider, tax());
   const origin = await host(t, retrieval, { resourceOptions: { limits: { responseMs: 2500 } } });
-  const client = new Client({ name: 'cold-hang', version: '1' });
+  const client = new Client({ name: catalog + '-hang', version: '1' });
   await client.connect(new StreamableHTTPClientTransport(new URL(origin + '/mcp')));
   t.after(() => client.close());
+  if (catalog === 'preloaded') {
+    await client.listTools();
+    assert.equal(provider.releaseVersion, '1.0.0');
+  }
   const result = await client.callTool({ name: 'discover_tools', arguments: { intent: 'search_tax_forms', query: '__hang__' } });
   assert.equal(result.structuredContent.upstream_discover_unavailable, true);
   assert.equal(provider.releaseVersion, undefined, 'a timed-out child must have retired before fallback');
@@ -129,7 +134,7 @@ test('a raw provider receives a relative HTTP budget for discovery only', async 
   assert.deepEqual(calls[1], ['search_law', undefined]);
 });
 
-test('default discovery budgets reserve cleanup time without skipping a usable 62-second request', async () => {
+test('discovery budgets reserve cleanup time without skipping usable long or short requests', async () => {
   const calls = [];
   const make = () => new LegalRetrievalClient({
     listTools: async () => ({ tools: [{ name: 'get_annexes', inputSchema: { type: 'object' } }] }),
@@ -141,10 +146,14 @@ test('default discovery budgets reserve cleanup time without skipping a usable 6
   const duration = new ResourceBudgets({ TAXLAB_MCP_RESPONSE_MS: '62000' }).limits.responseMs;
   await make().callTool('discover_tools', { intent: '행정규칙' }, duration);
   assert.ok(calls[0] > 55_000 && calls[0] <= 57_000);
+  const warm = make();
+  await warm.listTools();
+  await warm.callTool('discover_tools', { intent: '행정규칙' }, 2500);
+  assert.ok(calls[1] > 0 && calls[1] <= 2000);
   const exhausted = await make().callTool('discover_tools', { intent: 'search_tax_forms' }, 0);
   assert.equal(exhausted.result.structuredContent.upstream_discover_unavailable, true);
   await assert.rejects(make().callTool('discover_tools', { intent: '행정규칙' }, 0), { code: 'MCP_TIMEOUT' });
-  assert.equal(calls.length, 1);
+  assert.equal(calls.length, 2);
 });
 
 test('cold discover does not spend a second provider timeout after catalog failure', async () => {

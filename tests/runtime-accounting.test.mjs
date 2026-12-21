@@ -4,8 +4,9 @@ import test from 'node:test';
 import { createApp } from '../dist/app.js';
 import { LawMcpError } from '../dist/koreanLawClient.js';
 import { freshSourceClient, SourceVerifier } from '../dist/sourceVerifier.js';
-import { outcomeTools } from '../dist/retrievalOutcome.js';
-import { UsageStore } from '../dist/usage.js';
+import { outcomeTools, OUTCOME_META } from '../dist/retrievalOutcome.js';
+import { meterSourceClient, UsageStore } from '../dist/usage.js';
+import { LegalRetrievalClient } from '../dist/taxLawClient.js';
 import { coverageActor, providerResponse } from './fixtures/authority-provider.mjs';
 
 function memoryMeter() {
@@ -13,6 +14,30 @@ function memoryMeter() {
   return { rows, registerTools() {}, status: () => ({}), measure: UsageStore.prototype.measure,
     start(scope, tool) { return (success, code) => rows.push({ scope, tool, success, code }); } };
 }
+
+test('wrapper outcomes match eligible source labels without recording unknown tool names', async () => {
+  const usage = memoryMeter(), events = [];
+  const provider = { releaseVersion: '4.15.58', async callTool(name, args) {
+    if (args.tool_name === 'unknown_tool') throw new LawMcpError(400, 'MCP_UNKNOWN_TOOL', 'fixture');
+    if (args.params?.fail) throw new LawMcpError(504, 'MCP_TIMEOUT', 'fixture');
+    return { result: { content: [{ type: 'text', text: name }] } };
+  } };
+  const client = meterSourceClient(new LegalRetrievalClient(provider, undefined, undefined,
+    { enabled: true, record: event => events.push(event) }), usage);
+  const run = (tool_name, params = {}) => client.callTool('execute_tool', { tool_name, params });
+  const historical = await run('applicable_law');
+  assert.equal(historical.result._meta[OUTCOME_META].status, 'unclassified');
+  assert.equal(events.length, 0);
+  await assert.rejects(run('unknown_tool'), { code: 'MCP_UNKNOWN_TOOL' });
+  await assert.rejects(run('applicable_law', { fail: true }), { code: 'MCP_TIMEOUT' });
+  await run('legal_research'); // Folded locally before dispatch.
+  await run(' get_law_text ');
+  await assert.rejects(run('get_law_text', { fail: true }), { code: 'MCP_TIMEOUT' });
+  assert.deepEqual(events.map(e => e.tool), ['legal_research', 'get_law_text', 'get_law_text']);
+  assert.deepEqual(events.map(e => e.tool), usage.rows.filter(row => outcomeTools.has(row.tool)).map(row => row.tool));
+  assert.ok(events.every(e => e.operation === 'compound'));
+  assert.equal(events.at(-1).code, 'MCP_TIMEOUT');
+});
 
 test('stateless MCP delivery cap records one failure without reclassifying the source', async t => {
   const usage = memoryMeter();

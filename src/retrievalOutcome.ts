@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { usageFailureCode } from './usageFailures.js';
+import { sourceToolLabel } from './usage.js';
 
 export const OUTCOME_META = 'legal-harness/retrieval-outcome';
 export const OUTCOME_VERSION = 'retrieval-outcome-v1';
@@ -158,9 +159,12 @@ export function classifyRetrieval(name: string, args: Record<string, unknown>, p
     result = { isError: false, structuredContent: payload, content: [{ type: 'text', text: JSON.stringify(payload) }] };
     outcome = 'empty_confirmed'; recovered = true;
   }
-  const event: OutcomeEvent = { tool: name, operation, outcome, provider: provider.name,
+  // Keep wrapper metadata conservative, but count only the same allowlisted
+  // source tools as the morning report. Never persist arbitrary wrapper input.
+  const tool = sourceToolLabel(name, args);
+  const event: OutcomeEvent | undefined = outcomeTools.has(tool) ? { tool, operation, outcome, provider: provider.name,
     provider_version: provider.name === 'nts' && (supportsNtsProof(provider) || supportsLocalEmpty(provider)) ? provider.version!
-      : provider.name === 'law' && provider.version === LAW_EMPTY_CONFIRMED_VERSION ? LAW_EMPTY_CONFIRMED_VERSION : 'unsupported', code };
+      : provider.name === 'law' && provider.version === LAW_EMPTY_CONFIRMED_VERSION ? LAW_EMPTY_CONFIRMED_VERSION : 'unsupported', code } : undefined;
   if (result) {
     const metadata = { [OUTCOME_META]: { version: OUTCOME_VERSION, operation, status: outcome } };
     result = { ...result, _meta: { ...result._meta, ...metadata } };
