@@ -1,4 +1,5 @@
 import { candidateRead, nextRequiredResearchStep, type Coverage } from './researchCoverage.js';
+import { incompleteSourceUnits } from './researchBodyPolicy.js';
 
 /** A finished four-step job is not a finished investigation. Expose the remaining work first. */
 export function researchProgress(coverage: Coverage) {
@@ -21,7 +22,7 @@ export function researchProgress(coverage: Coverage) {
   const wait = !next && coverage.retry_after_ms;
   const pending = coverage.obligations.filter(o => !o.status.startsWith('completed')).length;
   const missing = worklist.filter(c => c.status === 'body_required').map(c => c.candidate_id);
-  const gaps = coverage.preparation_gaps.length + coverage.incomplete_attempts.length
+  const gaps = coverage.preparation_gaps.length + coverage.incomplete_attempts.length + incompleteSourceUnits(coverage.effective_evidence).length
     + Number(coverage.candidate_overflow) + coverage.candidates.filter(c => c.state === 'out_of_current_scope').length;
   return { retrieval_progress: { state: next ? 'retrieving' : wait ? 'waiting_for_retry' : pending || missing.length || gaps ? 'source_gaps' : 'ready_for_analysis',
     ...(wait ? { retry_after_ms: wait } : {}),

@@ -1,6 +1,7 @@
 import type { CitationInput, IssueAnalysisInput, Plan } from './researchContracts.js';
 import type { ResearchEvidence } from './researchEvidence.js';
 import { documentKey } from './researchIdentity.js';
+import { hasObservedBody } from './researchBodyPolicy.js';
 import { candidateBody, isCoverageComplete, requiresCoreAdoption, type Coverage } from './researchCoverage.js';
 import { substantiveCitations } from './researchCitations.js';
 import type { CheckTargetInput } from './reasoningContracts.js';
@@ -99,8 +100,7 @@ export function inspectLegalApplicability(analysis: IssueAnalysisInput, issue: P
     for (const citation of references) checkCitation(citation, 'legal_basis.subsequent_review');
     // A background quotation may distinguish a later decision, but it must come from
     // a body observed for this issue and discovered by this authority's follow-up.
-    const citedBodies = coverage?.effective_evidence.filter(e => e.issue_ids.includes(issue.id) && e.identity?.status === 'observed'
-      && e.units.every(u => u.source_access === 'available' && u.body_scope === 'body_returned')
+    const citedBodies = coverage?.effective_evidence.filter(e => e.issue_ids.includes(issue.id) && hasObservedBody(e)
       && references.some(ref => ref.evidence_id === e.evidence_id
         && e.passages.some(p => p.passage_id === ref.passage_id && p.body_scope === 'body_returned' && p.text.includes(ref.quote)))) ?? [];
     const missingSource = subsequent.some(o => o.candidate_ids.length && !coverage?.candidates.some(c =>

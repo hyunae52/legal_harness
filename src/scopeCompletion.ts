@@ -1,6 +1,7 @@
 import type { Plan, ReviewInput, ScopeAssessmentInput } from './researchContracts.js';
 import type { ResearchAttempt, ResearchEvidence } from './researchEvidence.js';
 import { researchCoverage, type Coverage } from './researchCoverage.js';
+import { coversRefresh, hasCompleteBody } from './researchBodyPolicy.js';
 
 type Finding = { code: string; severity: 'blocked' | 'needs_info'; issue_id?: string; scope_track_id?: string; detail: string };
 type Track = NonNullable<Plan['scope_review']>['tracks'][number];
@@ -56,8 +57,9 @@ export function inspectScopeCompletion(input: ReviewInput, plan: Plan, evidence:
       const receipt = byEvidence.get(evidenceId);
       if (!receipt) invalidate(`evidence_not_found:${evidenceId}`);
       else if (!track.issue_id || !receipt.issue_ids.includes(track.issue_id)) invalidate(`evidence_scope_mismatch:${evidenceId}`);
-      else if (receipt.body_scope !== 'body_returned' || receipt.units.some(unit => unit.source_access !== 'available'
-        || unit.body_scope !== 'body_returned')) invalidate(`evidence_incomplete:${evidenceId}`);
+      else if (!hasCompleteBody(receipt)) invalidate(`evidence_incomplete:${evidenceId}`);
+      else if (receipt.tool === 'check_legal_sources' && !receipt.passages.every(p =>
+        coversRefresh(coverage.effective_evidence, track.issue_id!, receipt, p.article))) invalidate(`article_research_required:${evidenceId}`);
     }
     const expectedLifecycle = assessment.status === 'overflow' ? 'overflow' : assessment.status === 'deferred' ? 'deferred' : null;
     if (expectedLifecycle && track.lifecycle !== expectedLifecycle) invalidate(`lifecycle_status_mismatch:${track.lifecycle}/${assessment.status}`);

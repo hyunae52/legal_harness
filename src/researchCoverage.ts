@@ -1,54 +1,14 @@
 import { digest } from './contracts.js';
-import { maxPlanIssues, type Plan, type IssueAnalysisInput } from './researchContracts.js';
+import { bodyReplacement, effectiveEvidence, hasCompleteBody, hasStatuteAnchor } from './researchBodyPolicy.js';
+import type { Plan, IssueAnalysisInput } from './researchContracts.js';
 import type { ResearchAttempt, ResearchEvidence } from './researchEvidence.js';
-import { documentKey, matchesDocumentNumber, type SourceIdentity } from './researchIdentity.js';
-import { normalizedSearch, normalizeQuery, type SearchFamily, type SearchHit } from './researchSearch.js';
+import { documentKey, matchesDocumentNumber } from './researchIdentity.js';
+import { normalizedSearch, attemptSignature, type SearchFamily } from './researchSearchScope.js';
+import { promoteCandidate, carryCandidates, rebuildCandidates, requiresCoreAdoption, type Candidate, type CandidateLedger } from './researchCandidates.js';
+export { addCandidates, promoteCandidate, carryCandidates, requiresCoreAdoption, type Candidate, type CandidateLedger } from './researchCandidates.js';
 import { OLTA_LIST_DEFAULT_LIMIT } from './retrievalOutcome.js';
 
-export const coveragePolicy = 'research-v12-coverage-20261221';
-export interface Candidate {
-  candidate_id: string; key: string; identity: SourceIdentity; title: string; related_laws: string;
-  discovered_in: string[]; issue_ids: string[]; first_revision: number; last_revision: number;
-  /** Receipt ID → accepted positions in its issue_ids. Raw discoveries are retained separately. */
-  accepted_in?: Record<string, number[]>;
-  unmapped_issue_ids?: string[];
-  state: 'triage_pending' | 'reassessment_required' | 'out_of_current_scope';
-  discovery_role?: 'primary' | 'subsequent' | 'exploratory'; statute?: SearchHit['statute'];
-  next_article?: string;
-  retry_exhausted?: boolean; retry_after_ms?: number;
-}
-export interface CandidateLedger { candidates: Candidate[]; overflow: boolean }
-/** These discoveries open their own follow-up only when adopted as current grounds. */
-export const requiresCoreAdoption = (candidate: Candidate) => candidate.discovery_role === 'subsequent' || candidate.discovery_role === 'exploratory';
-export function promoteCandidate(candidate: Candidate, purpose: Obligation['purpose'], attempt: ResearchAttempt, issueId: string) {
-  const position = attempt.issue_ids.indexOf(issueId);
-  const hit = attempt.search?.hits.find(h => h.key === candidate.key);
-  if (position < 0 || !hit) return;
-  if (candidate.discovery_role === 'exploratory') {
-    // An earlier exploratory or rejected page cannot donate its issues or identity.
-    candidate.issue_ids = [];
-    delete candidate.unmapped_issue_ids;
-    candidate.identity = structuredClone(hit.identity);
-    candidate.title = hit.title; candidate.related_laws = hit.related_laws;
-    if (hit.statute) candidate.statute = hit.statute;
-    candidate.discovery_role = 'subsequent';
-  } else if (candidate.identity.kind !== hit.identity.kind || candidate.identity.document_number !== hit.identity.document_number) {
-    candidate.identity.status = 'conflict';
-  }
-  if (purpose !== 'subsequent') candidate.discovery_role = 'primary';
-  candidate.accepted_in ??= {};
-  const positions = candidate.accepted_in[attempt.attempt_id] ??= [];
-  if (!positions.includes(position)) positions.push(position);
-  bindIssues(candidate, [issueId]);
-}
-function bindIssues(candidate: Candidate, ids: string[]) {
-  if (candidate.state === 'out_of_current_scope') candidate.state = 'reassessment_required';
-  candidate.issue_ids = [...new Set([...candidate.issue_ids, ...ids])];
-  if (candidate.unmapped_issue_ids) {
-    candidate.unmapped_issue_ids = candidate.unmapped_issue_ids.filter(id => !candidate.issue_ids.includes(id));
-    if (!candidate.unmapped_issue_ids.length) delete candidate.unmapped_issue_ids;
-  }
-}
+export const coveragePolicy = 'research-v13-coverage-20261221';
 export interface ResearchStep { tool: string; arguments: Record<string, unknown>; purpose: ResearchEvidence['purpose']; issue_ids: string[]; obligation_id: string }
 export interface Obligation {
   obligation_id: string; issue_id: string; family: SearchFamily; purpose: 'neutral' | 'counter' | 'subsequent' | 'amendment';
@@ -84,60 +44,13 @@ export const isTaxLaw = (name: string) => /^(?:소득세법|법인세법|부가�
 const temporaryHomes = (plan: Plan, issue: Plan['issues'][number]) => issue.profile === 'temporary_two_homes'
   || /일시적\s*2주택|마지막\s*2주택/.test(issue.question + (plan.issues.length === 1 ? plan.query : ''));
 
-export function addCandidates(ledger: CandidateLedger, attempt: ResearchAttempt, max = 128): CandidateLedger {
-  const next = structuredClone(ledger);
-  // Raw hits remain discoverable, but a page alone cannot establish a mandatory
-  // candidate. Only a validated sequence can promote these observations.
-  const confirmed = attempt.search_scope !== 'exploratory' && attempt.search?.status === 'complete'
-    && attempt.search.page === 1 && !attempt.search.has_more;
-  for (const hit of attempt.search?.hits ?? []) {
-    let current = next.candidates.find(c => c.key === hit.key);
-    if (!current) {
-      if (next.candidates.length >= max) { next.overflow = true; continue; }
-      current = { candidate_id: 'candidate-' + digest(hit.key).slice(0, 24),
-        key: hit.key, identity: hit.identity, title: hit.title, related_laws: hit.related_laws, discovered_in: [],
-        issue_ids: [], first_revision: attempt.revision, last_revision: attempt.revision, state: 'triage_pending', discovery_role: 'exploratory',
-        ...(hit.statute ? { statute: hit.statute } : {}) };
-      next.candidates.push(current);
-    }
-    if (!current.discovered_in.includes(attempt.attempt_id)) current.discovered_in.push(attempt.attempt_id);
-    current.last_revision = attempt.revision;
-    if (confirmed) {
-      for (const id of attempt.required_issue_ids ?? attempt.issue_ids) promoteCandidate(current, attempt.obligation_purpose ?? 'neutral', attempt, id);
-    } else if (current.discovery_role === 'exploratory') bindIssues(current, attempt.issue_ids);
-  }
-  return next;
-}
-export function carryCandidates(ledger: CandidateLedger, oldPlan: Plan | undefined, plan: Plan, attempts: ResearchAttempt[] = []): CandidateLedger {
-  const next = structuredClone(ledger);
-  const discoveries = new Map(attempts.map(a => [a.attempt_id, a.issue_ids]));
-  const currentQuestions = new Set(plan.issues.map(i => normalizeQuery(i.question)));
-  const retainedByQuestion = new Set(oldPlan?.issues.filter(i => currentQuestions.has(normalizeQuery(i.question))).map(i => i.id));
-  for (const candidate of next.candidates) {
-    const previousIds = [...candidate.issue_ids, ...(candidate.unmapped_issue_ids ?? [])];
-    // A dropped issue may return while another issue has stayed in scope.
-    const originalIds = new Set(candidate.accepted_in
-      ? Object.entries(candidate.accepted_in).flatMap(([id, positions]) => positions.map(i => discoveries.get(id)?.[i]))
-      : candidate.discovered_in.flatMap(id => discoveries.get(id) ?? []));
-    const mapped = plan.issues.filter(i => previousIds.includes(i.id) || originalIds.has(i.id)
-      || oldPlan?.issues.some(old => candidate.issue_ids.includes(old.id) && normalizeQuery(old.question) === normalizeQuery(i.question))).map(i => i.id);
-    candidate.state = mapped.length ? 'reassessment_required' : 'out_of_current_scope';
-    // Receipts preserve the original IDs. Keep at most one plan's worth of
-    // detached aliases, newest first, without accumulating ordinary renames.
-    const detached = previousIds.filter(id => !mapped.includes(id) && !originalIds.has(id) && !retainedByQuestion.has(id));
-    candidate.issue_ids = mapped;
-    if (detached.length) candidate.unmapped_issue_ids = detached.slice(0, maxPlanIssues);
-    else delete candidate.unmapped_issue_ids;
-  }
-  return next;
-}
 /** Check individual receipts here. A matching version alone does not complete an amendment read. */
 export function candidateBody(candidate: Candidate, evidence: ResearchEvidence[]) {
   const statute = candidate.statute;
   return evidence.filter(e => e.identity && (statute
     ? e.tool === 'get_law_text' && e.statute_anchor?.mst === statute.mst && e.statute_anchor.name === statute.name
       && (!statute.effective_date || e.document_version === statute.effective_date)
-    : documentKey(e.identity) === candidate.key) && e.body_scope === 'body_returned'
+    : documentKey(e.identity) === candidate.key) && hasCompleteBody(e)
     // Native identity can verify the body match without establishing the authority tier.
     && (e.identity.status === 'observed' || (e.identity.olta && e.identity.status !== 'conflict'))
     && candidate.identity.status !== 'conflict' && matchesDocumentNumber(candidate.identity, e.identity));
@@ -153,7 +66,7 @@ export function candidateRead(candidate: Candidate, evidence: ResearchEvidence[]
   }
   const scoped = bodies.filter(e => e.issue_ids.some(id => issueIds.includes(id)));
   for (const id of issueIds) {
-    const required = new Set(evidence.flatMap(e => e.issue_ids.includes(id) && e.body_scope === 'body_returned'
+    const required = new Set(evidence.flatMap(e => e.issue_ids.includes(id) && hasStatuteAnchor(e)
       && e.statute_anchor?.name === statute.name ? e.statute_anchor.articles : []));
     const read = new Set(scoped.flatMap(e => e.issue_ids.includes(id) ? e.statute_anchor!.articles : []));
     if (!required.size) missing.set(undefined, [...(missing.get(undefined) ?? []), id]);
@@ -203,36 +116,18 @@ export function researchCoverage(plan: Plan, revision: number, evidence: Researc
   storedLedger?: CandidateLedger, policy = coveragePolicy, coreEvidenceIds: string[] = [], now = Date.now()): Coverage {
   const current = attempts.filter(a => a.revision === revision), currentEvidence = evidence.filter(e => e.revision === revision);
   // Adoption is specific to this revision's obligations, not a mutation of historical discoveries.
-  let ledger = storedLedger ? structuredClone(storedLedger) : { candidates: [], overflow: false };
+  let ledger = storedLedger ? structuredClone(storedLedger) : rebuildCandidates(attempts);
   if (!storedLedger) {
-    for (const a of attempts) ledger = addCandidates(ledger, a);
     // Rebuilding from receipts has no earlier plan for matching renamed issues.
     if (attempts.some(a => a.revision !== revision)) {
       ledger = carryCandidates(ledger, undefined, plan);
     }
   }
-  const sameIssues = (a: ResearchAttempt, b: ResearchAttempt) => a.issue_ids.length === b.issue_ids.length && a.issue_ids.every(id => b.issue_ids.includes(id));
-  const groupedStatute = (a: ResearchAttempt, b: ResearchAttempt) => a.tool === 'get_law_text' && a.requirement?.document_key.startsWith('moleg:statute:')
-    && b.tool === a.tool && b.arguments_hash === a.arguments_hash && a.issue_ids.every(id => b.issue_ids.includes(id));
-  const bodyReplacement = (a: ResearchAttempt, index: number) => current.find((b, i) => !b.search && b.attempt_id !== a.attempt_id && b.purpose === a.purpose
-    && ['completed', 'empty'].includes(b.status)
-    && ((sameIssues(a, b) && b.tool === a.tool && b.arguments_hash === a.arguments_hash
-      && (b.evidence_ids ?? [b.evidence_id]).some(id => currentEvidence.some(e => e.evidence_id === id && e.body_scope === 'body_returned')))
-      || (a.requirement && (sameIssues(a, b) || (i > index && groupedStatute(a, b)))
-        && (b.evidence_ids ?? [b.evidence_id]).some(id => currentEvidence.some(e => e.evidence_id === id
-        && e.body_scope === 'body_returned' && e.identity?.status === 'observed' && documentKey(e.identity) === a.requirement!.document_key
-        && (!a.requirement!.document_number || e.identity.document_number === a.requirement!.document_number)
-        && e.document_version !== 'unknown' && (!a.requirement!.document_version || e.document_version.replace(/-/g, '') === a.requirement!.document_version.replace(/-/g, ''))
-        && (!a.requirement!.article || (e.statute_anchor?.mst && e.statute_anchor.articles.includes(a.requirement!.article)))
-        && e.units.some(u => u.role === a.requirement!.role && u.date === a.requirement!.date && u.body_scope === 'body_returned' && u.source_access === 'available'))))));
-  const effectiveEvidence = currentEvidence.filter(e => !['partial', 'unknown'].includes(e.body_scope)
-    || !currentEvidence.some(n => n !== e && n.body_scope === 'body_returned' && n.identity && e.identity && documentKey(e.identity) && documentKey(n.identity) === documentKey(e.identity)
-      && n.document_version !== 'unknown' && n.document_version === e.document_version && digest([...n.issue_ids].sort()) === digest([...e.issue_ids].sort())));
   const out: Coverage = { policy_version: policy, revision, candidates: ledger.candidates, candidate_overflow: ledger.overflow,
-    obligations: [], incomplete_attempts: [], effective_evidence: effectiveEvidence, resolved_attempts: [], preparation_gaps: [],
+    obligations: [], incomplete_attempts: [], effective_evidence: effectiveEvidence(currentEvidence), resolved_attempts: [], preparation_gaps: [],
     exploratory_gaps: current.filter(a => a.search_scope === 'exploratory' && (a.status === 'failed' || a.search?.status !== 'complete' || a.search?.has_more)) };
   for (const issue of plan.issues) {
-    const anchors = [...new Map(currentEvidence.filter(e => e.issue_ids.includes(issue.id) && e.statute_anchor && e.body_scope === 'body_returned')
+    const anchors = [...new Map(currentEvidence.filter(e => e.issue_ids.includes(issue.id) && hasStatuteAnchor(e))
       .map(e => [digest({ name: e.statute_anchor!.name, articles: e.statute_anchor!.articles }), e.statute_anchor!])).values()];
     if (!anchors.length) out.preparation_gaps.push({ issue_id: issue.id, code: 'ANCHOR_PENDING' });
     for (const anchor of anchors) {
@@ -240,7 +135,7 @@ export function researchCoverage(plan: Plan, revision: number, evidence: Researc
       // A legal-version subissue about the exact same observed statute/article does not
       // become an unrelated whole-article investigation just because its issue label differs.
       // Separate statutes (e.g. an independent VAT issue) never inherit this context.
-      const sharedTopic = currentEvidence.some(e => e.statute_anchor && e.body_scope === 'body_returned'
+      const sharedTopic = currentEvidence.some(e => hasStatuteAnchor(e)
         && digest({ name: e.statute_anchor.name, articles: e.statute_anchor.articles }) === anchorKey
         && plan.issues.some(other => e.issue_ids.includes(other.id) && temporaryHomes(plan, other)));
       const article = anchor.articles.join(' '), topic = temporaryHomes(plan, issue) || sharedTopic ? '일시적 2주택' : '';
@@ -295,7 +190,7 @@ export function researchCoverage(plan: Plan, revision: number, evidence: Researc
           let total: number | null = null, startAt = 0, canRestart = false;
           for (let page = 1; page <= (family === 'statute' ? 1 : 2); page++) {
             const queryArgs = family === 'statute' ? parameters : { ...parameters, page }, signature = normalizedSearch(tool, queryArgs).signature;
-            const matching = current.filter((a, i) => i >= startAt && a.tool === tool && a.issue_ids.includes(issue.id) && (a.search?.signature ?? a.search_signature) === signature
+            const matching = current.filter((a, i) => i >= startAt && a.tool === tool && a.issue_ids.includes(issue.id) && attemptSignature(a) === signature
               && (purpose !== 'counter' || a.purpose === 'counter'));
             const last = matching.at(-1);
             if (last?.search?.status !== 'complete' || !['completed', 'empty'].includes(last.status)) {
@@ -382,9 +277,9 @@ export function researchCoverage(plan: Plan, revision: number, evidence: Researc
     if (attempt.search_scope === 'exploratory') continue;
     if (attempt.status === 'pending') { out.incomplete_attempts.push(attempt); continue; }
     if (attempt.status !== 'failed' && (attempt.search ? attempt.search.status === 'complete' : attempt.status !== 'empty')) continue;
-    const signature = attempt.search?.signature ?? attempt.search_signature;
+    const signature = attemptSignature(attempt);
     if (!signature) {
-      const b = bodyReplacement(attempt, index);
+      const b = bodyReplacement(current, currentEvidence, attempt, index);
       if (b) out.resolved_attempts.push({ attempt_id: attempt.attempt_id, resolved_by_attempt_id: b.attempt_id });
       else out.incomplete_attempts.push(attempt);
       continue;

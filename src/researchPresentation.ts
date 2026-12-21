@@ -1,7 +1,8 @@
 import { ServiceError } from './contracts.js';
 import { maxReuseEvidenceIds, type Plan, type ResearchTool } from './researchContracts.js';
 import type { ResearchEvidence } from './researchEvidence.js';
-import { hasRequirementSourceBody, type Requirement } from './researchRequirements.js';
+import type { Requirement } from './researchRequirements.js';
+import { hasVersionedBody } from './researchBodyPolicy.js';
 import { storedBytes, verifyManifest, type DocumentManifest } from './researchStorage.js';
 import { answerWritingGuide, researchReadingGuide } from './evidence.js';
 import { reviewRecoveryGuide } from './inputDiagnostics.js';
@@ -32,7 +33,7 @@ function requirementSourceGuide(state: RecordValue, requirements: (Requirement &
   const manifests: DocumentManifest[] = state.manifests ?? [];
   const complete = new Map(manifests.filter(m => m.complete && verifyManifest(m, evidence)).map(m => [m.manifest_id, m]));
   const candidates = evidence.filter(e => e.manifest_id && complete.has(e.manifest_id)
-    && hasRequirementSourceBody(e) && e.document_version !== 'unknown' && e.passages.some(p => p.body_scope === 'body_returned')).reverse();
+    && hasVersionedBody(e) && e.passages.some(p => p.body_scope === 'body_returned')).reverse();
   const rebindable = candidates.filter(e => complete.get(e.manifest_id!)!.evidence_ids.length <= maxReuseEvidenceIds);
   const reuseManifests = new Map<string, Pick<DocumentManifest, 'manifest_id' | 'evidence_ids'>>();
   const steps = issues.map((issue): RequirementSourceGuide['issues'][number] => {

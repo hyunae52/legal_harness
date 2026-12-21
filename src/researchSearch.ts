@@ -1,8 +1,9 @@
 import { digest } from './contracts.js';
 import { object, short, contents, identityFromDocument, documentKey, type SourceIdentity } from './researchIdentity.js';
-import { OUTCOME_META, OUTCOME_VERSION, ordinaryNtsList, ordinaryLawList, retrievalOperation, isNtsDocumentRead, NTS_LIST_DEFAULT_LIMIT, OLTA_LIST_DEFAULT_LIMIT } from './retrievalOutcome.js';
+import { OUTCOME_META, OUTCOME_VERSION, ordinaryNtsList, ordinaryLawList } from './retrievalOutcome.js';
+import { normalizedSearch, searchFamily, type SearchFamily } from './researchSearchScope.js';
 
-export type SearchFamily = 'court' | 'administrative' | 'adjudication' | 'statute';
+export { searchFamily, normalizedSearch, normalizeQuery, type SearchFamily } from './researchSearchScope.js';
 export interface SearchHit { key: string; identity: SourceIdentity; title: string; related_laws: string; source_url: string | null;
   statute?: { law_id: string; mst: string; name: string; effective_date: string | null } }
 export interface SearchObservation {
@@ -12,37 +13,13 @@ export interface SearchObservation {
   retry_after_ms?: number;
   indexed_scope: string; provider_internal_calls: 'unobserved';
 }
-export function searchFamily(tool: string, args: Record<string, unknown>): SearchObservation['family'] {
-  if (isNtsDocumentRead(tool, args)) return 'unknown';
-  if (tool === 'search_law') return 'statute';
-  if (tool === 'search_decisions') return args.domain === 'precedent' ? 'court' : args.domain === 'tax_tribunal' ? 'adjudication' : 'unknown';
-  if (tool === 'search_tax_decisions') return args.type === 'court' ? 'court' : ['review', 'tribunal'].includes(String(args.type)) ? 'adjudication' : 'unknown';
-  if (tool === 'search_tax_interpretations') return 'administrative';
-  if (tool.startsWith('search_local_tax_') && retrievalOperation(tool, args) === 'list_search') {
-    if (tool === 'search_local_tax_interpretations') return 'administrative';
-    const type = args.type ?? 'all';
-    if (type === 'court' || type === 'constitutional') return 'court';
-    if (type === 'tribunal' || type === 'audit') return 'adjudication';
-    if (type === 'all') return 'mixed';
-  }
-  return 'unknown';
-}
-export const normalizeQuery = (v: unknown) => typeof v === 'string' ? v.normalize('NFKC').trim().replace(/\s+/g, ' ') : '';
-// Use the OLTA provider default when registering the attempt as well as when observing its result.
-export function normalizedSearch(tool: string, args: Record<string, unknown>,
-  defaultPageSize = tool.startsWith('search_local_tax_') ? OLTA_LIST_DEFAULT_LIMIT : 20) {
-  const keys = ['domain', 'type', 'law', 'article', 'match', 'exclude', 'tax_type', 'date_from', 'date_to', 'sort', 'options'];
-  const filters = Object.fromEntries(keys.filter(k => args[k] !== undefined && args[k] !== null).map(k => [k, args[k]]));
-  const query = normalizeQuery(args.query), page = Number(args.page ?? 1), pageSize = Number(args.limit ?? args.display ?? defaultPageSize);
-  return { query, filters, page, page_size: pageSize, signature: digest({ tool, query, filters, page, pageSize }) };
-}
 export function observeSearch(tool: string, args: Record<string, unknown>, response: unknown): SearchObservation {
   const wrapper = object(response), result = object(wrapper.result), data = object(result.structuredContent);
   const outcome = object(object(result._meta)[OUTCOME_META]);
   const verifiedMode = outcome.version === OUTCOME_VERSION;
   const requiresNtsProof = verifiedMode && ordinaryNtsList(tool, args);
   const tax = tool.startsWith('search_tax_'), local = tool.startsWith('search_local_tax_');
-  const obs: SearchObservation = { ...normalizedSearch(tool, args, requiresNtsProof ? NTS_LIST_DEFAULT_LIMIT : undefined), family: searchFamily(tool, args), namespace: tax ? 'nts' : local ? 'olta' : 'moleg',
+  const obs: SearchObservation = { ...normalizedSearch(tool, args, verifiedMode), family: searchFamily(tool, args), namespace: tax ? 'nts' : local ? 'olta' : 'moleg',
     status: 'partial', error_code: 'SEARCH_SCOPE_UNOBSERVED', total: null, has_more: null, hits: [],
     indexed_scope: tax ? '국세법령정보시스템 수록 자료; 전체 법원 판결 수록 보증 아님' : local ? '지방세법령정보시스템 수록 자료' : '국가법령정보센터 수록 자료', provider_internal_calls: 'unobserved' };
   const fail = (code: string) => { obs.status = 'failed'; obs.error_code = code; return obs; };
@@ -95,7 +72,8 @@ export function observeSearch(tool: string, args: Record<string, unknown>, respo
       const identity = identityFromDocument({ id: m[2] + '/' + m[3] }, 'moleg', 'statute');
       identity.kind = 'other'; identity.status = 'observed';
       obs.hits.push({ key: documentKey(identity)!, identity, title: m[1].slice(0, 1000), related_laws: '', source_url: null,
-        statute: { law_id: m[2].trim(), mst: m[3].trim(), name: m[1].replace(/\s*\[[^\]]*\]\s*$/, '').trim(), effective_date: m[4] ?? null } });
+        // Keep the provider's full display label in title. Strip only its known status suffixes from the matching name.
+        statute: { law_id: m[2].trim(), mst: m[3].trim(), name: m[1].trim().replace(/[ \t]+(?:\[현행\]|⚠\uFE0F?\[연혁-과거버전\])$/u, ''), effective_date: m[4] ?? null } });
     }
   } else if (tool === 'search_decisions' && args.domain === 'precedent') {
     const text = contents(result), header = /^판례 검색 결과 \(총 (\d+)건, (\d+)페이지\)/m.exec(text);

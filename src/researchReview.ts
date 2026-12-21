@@ -1,6 +1,7 @@
 import { digest } from './contracts.js';
 import type { ReviewInput, Plan, CitationInput } from './researchContracts.js';
 import type { ResearchAttempt, ResearchEvidence } from './researchEvidence.js';
+import { coversRefresh, hasCompleteBody, incompleteSourceUnits } from './researchBodyPolicy.js';
 import { inspectScopeCompletion } from './scopeCompletion.js';
 import { inspectLegalApplicability } from './legalApplicability.js';
 import { researchCoverage, candidateGaps, isCoverageComplete, type CandidateLedger } from './researchCoverage.js';
@@ -12,9 +13,10 @@ import type { CheckTargetInput } from './reasoningContracts.js';
 
 export const coreEvidenceIds = (input: ReviewInput) => input.analysis.flatMap(a => [...substantiveCitations(a, input.answer_blocks).filter(c => c.relation !== 'background').map(c => c.evidence_id),
     ...(a.legal_basis?.authorities.filter(a => a.disposition === 'applied' || a.disposition === 'analogy').map(a => a.evidence_id) ?? [])]);
-export function inspectResearch(input: ReviewInput, plan: Plan, evidence: ResearchEvidence[], attempts: ResearchAttempt[], ledger?: CandidateLedger, registeredRequirements?: Requirement[]) {
+export function inspectResearch(input: ReviewInput, plan: Plan, evidence: ResearchEvidence[], attempts: ResearchAttempt[],
+  ledger?: CandidateLedger, registeredRequirements?: Requirement[], policy?: string, now?: number) {
   const core = coreEvidenceIds(input);
-  const coverage = researchCoverage(plan, input.expected_revision, evidence, attempts, ledger, undefined, core);
+  const coverage = researchCoverage(plan, input.expected_revision, evidence, attempts, ledger, policy, core, now);
   evidence = evidence.filter(e => e.revision === input.expected_revision);
   const requirements = effectiveRequirements(registeredRequirements ?? makeRequirements(plan, input.expected_revision), plan, input.expected_revision, evidence);
   const findings: { code: string; severity: 'blocked' | 'needs_info'; issue_id?: string; scope_track_id?: string; detail: string; gap_id?: string; target?: CheckTargetInput }[] = [];
@@ -43,7 +45,9 @@ export function inspectResearch(input: ReviewInput, plan: Plan, evidence: Resear
       && r.basis?.kind === 'source' && requirementMissing(r, plan))) {
       const basis = r.basis!;
       if (basis.kind !== 'source') continue;
-      const linked = analysis.legal_basis?.statutes.some(s => s.citation.evidence_id === basis.evidence_id && s.version === basis.version)
+      const source = byEvidence.get(basis.evidence_id);
+      const linked = analysis.legal_basis?.statutes.some(s => s.citation.evidence_id === basis.evidence_id && s.version === basis.version
+        && (source?.tool !== 'check_legal_sources' || s.citation.passage_id === basis.passage_id))
         || analysis.legal_basis?.authorities.some(a => a.evidence_id === basis.evidence_id && a.statute_evidence_ids.length
           && a.law_version_relation !== 'unverified' && a.disposition !== 'unresolved');
       if (!linked) gap('REQUIREMENT_APPLICABILITY_LINK_REQUIRED', r.requirement_id + ': 필요성 근거도 최종 legal_basis의 적용·구별 검토에 연결하세요.');
@@ -57,17 +61,13 @@ export function inspectResearch(input: ReviewInput, plan: Plan, evidence: Resear
     }
     // A successful current unit cannot erase failed roles in the same lookup,
     // including receipts that the model does not cite in its claims.
-    for (const receipt of coverage.effective_evidence.filter(e => e.issue_ids.includes(issue.id))) {
-      for (const unit of receipt.units) {
-        const detail = `${receipt.evidence_id}: ${unit.role} (${unit.date ?? 'unknown'})`;
-        if (unit.source_access === 'unavailable') gap('UNAVAILABLE_SOURCE_ROLE', detail);
-        else if (unit.body_scope === 'unknown' || unit.body_scope === 'partial') gap('SOURCE_ROLE_BODY_INCOMPLETE', detail);
-      }
-    }
+    for (const { evidence_id, unit, code } of incompleteSourceUnits(coverage.effective_evidence, issue.id))
+      gap(code, `${evidence_id}: ${unit.role} (${unit.date ?? 'unknown'})`);
     if (analysis.claims.length === 0 || analysis.conclusion_mode === 'withheld') {
       if (analysis.conclusion_mode !== 'withheld' || !analysis.withholding_reason.trim()) block('CLAIM_REQUIRED', '주장을 제출하거나 명시적으로 유보 사유를 적으세요.');
       gap('CONCLUSION_WITHHELD', analysis.withholding_reason || '주장이 제출되지 않았습니다.');
     }
+    const missingArticles = new Set<string>();
     const checkCitation = (citation: CitationInput, claimId: string) => {
       const receipt = byEvidence.get(citation.evidence_id);
       const passage = receipt?.passages.find(p => p.passage_id === citation.passage_id);
@@ -81,11 +81,21 @@ export function inspectResearch(input: ReviewInput, plan: Plan, evidence: Resear
         if (['discovery_only', 'unknown'].includes(passage.body_scope)) errors.push('BODY_NOT_AVAILABLE');
         if (passage.body_scope === 'partial') gap('PARTIAL_BODY', citation.evidence_id);
         if (receipt.units.some(u => u.source_access === 'unavailable')) gap('UNAVAILABLE_SOURCE_ROLE', citation.evidence_id);
+        if (receipt.tool === 'check_legal_sources' && hasCompleteBody(receipt)
+          && (citation.relation !== 'background' || claimId === 'legal_basis.statutes')
+          && !coversRefresh(coverage.effective_evidence, issue.id, receipt, passage.article)) {
+          const key = receipt.evidence_id + '/' + (passage.article ?? passage.passage_id);
+          if (!missingArticles.has(key)) gap('STATUTE_ARTICLE_RESEARCH_REQUIRED',
+            key + ' 법령 재확인을 적용 근거로 쓰려면 같은 쟁점에서 get_law_text로 해당 법령과 조문을 먼저 조사하세요.',
+            { kind: 'evidence', id: receipt.evidence_id });
+          missingArticles.add(key);
+        }
       }
       for (const code of errors) block(code, `${claimId}: ${citation.evidence_id}/${citation.passage_id}`);
       citationChecks.push({ issue_id: issue.id, claim_id: claimId, citation, quote_match: match,
         body_scope: passage?.body_scope ?? receipt?.body_scope ?? 'unknown', errors, semantic_support: 'unverified' });
-      return !errors.length && match && citation.relation === 'direct' && passage?.body_scope === 'body_returned';
+      return !errors.length && match && citation.relation === 'direct' && passage?.body_scope === 'body_returned'
+        && !!receipt && hasCompleteBody(receipt);
     };
     for (const claim of analysis.claims) {
       if (claimIds.has(claim.id)) block('DUPLICATE_CLAIM', claim.id);
@@ -112,7 +122,7 @@ export function inspectResearch(input: ReviewInput, plan: Plan, evidence: Resear
         // A neutral search can discover the strongest contrary authority. Retrieval purpose is
         // provenance, not a restriction on the later legal use of the observed body.
         if (!receipt.issue_ids.includes(issue.id)) block('COUNTER_SCOPE_MISMATCH', counter.evidence_id);
-        if (receipt.body_scope !== 'body_returned') gap('COUNTER_BODY_REQUIRED', counter.evidence_id);
+        if (!hasCompleteBody(receipt)) gap('COUNTER_BODY_REQUIRED', counter.evidence_id);
       }
       if (counter.disposition === 'unresolved') gap('UNRESOLVED_COUNTER', counter.reason);
       if (counter.disposition === 'resolved' && !counter.resolution_citations?.length) gap('COUNTER_RESOLUTION_SOURCE_REQUIRED', counter.evidence_id);
