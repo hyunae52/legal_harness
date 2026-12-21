@@ -7,7 +7,7 @@ import { adaptResearchEvidence, researchSourceTools, type ResearchEvidence, type
 import { inspectResearch, coreEvidenceIds } from './researchReview.js';
 import { interviewState, applyInterviewAnswer, type Deferral } from './researchInterview.js';
 import { actorBudgetKey } from './publicAccess.js';
-import { coveragePolicy, researchCoverage, addCandidates, carryCandidates, nextRequiredResearchStep, candidateBody, requiresCoreAdoption, type CandidateLedger } from './researchCoverage.js';
+import { coveragePolicy, researchCoverage, addCandidates, promoteCandidate, carryCandidates, nextRequiredResearchStep, candidateBody, requiresCoreAdoption, type CandidateLedger } from './researchCoverage.js';
 import { observeSearch, searchFamily, normalizedSearch } from './researchSearch.js';
 import { splitDocument, storedBytes as bytes, verifyManifest, type DocumentManifest } from './researchStorage.js';
 import { researchProgress } from './researchProgress.js';
@@ -277,6 +277,16 @@ export class ResearchService {
       const finished: Session = { ...current, state_version: current.state_version + 1, transient_reservation: 0, reservation: 1024, ledger,
         evidence: [...current.evidence, ...chunks], manifests: manifest ? [...current.manifests, manifest] : current.manifests,
         attempts: current.attempts.map(a => a.attempt_id === attempt.attempt_id ? observation : a) };
+      if (observation.search && observation.search.page > 1 && observation.search.status === 'complete') {
+        // Carry confirmed multi-page discoveries into later revisions. Keep
+        // inconsistent rounds as observations without creating body obligations.
+        const coverage = this.coverage(finished);
+        for (const obligation of coverage.obligations) {
+          if (!obligation.attempt_ids.includes(observation.attempt_id)) continue;
+          for (const candidate of ledger.candidates) if (obligation.candidate_ids.includes(candidate.candidate_id))
+            promoteCandidate(candidate, obligation.purpose);
+        }
+      }
       if (manifest) this.options.beforeDocumentCommit?.();
       this.save(finished); // Chunks, manifest, candidate observations and step status become visible together.
     } catch (e) {
