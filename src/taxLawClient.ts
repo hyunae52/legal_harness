@@ -6,7 +6,7 @@ import { z } from 'zod';
 import { assertNoOutputPath, KoreanLawClient, LawMcpError, type LawMcpOptions } from './koreanLawClient.js';
 import { documentParserFromEnv, parserPin } from './documentParser.js';
 import { attachmentTool, TaxAttachmentClient } from './taxAttachment.js';
-import { classifyRetrieval, outcomeEnabled, retrievalOperation, supportsNtsProof, OLTA_LIST_DEFAULT_LIMIT, OUTCOME_VERSION,
+import { classifyRetrieval, outcomeEnabled, retrievalOperation, isNtsDocumentRead, supportsNtsProof, OLTA_LIST_DEFAULT_LIMIT, OUTCOME_VERSION,
   type OutcomeEvent, type ProviderIdentity } from './retrievalOutcome.js';
 
 const pin = JSON.parse(readFileSync(new URL('../upstreams/korean-taxlaw-mcp.json', import.meta.url), 'utf8')) as { commit: string; version: string };
@@ -99,7 +99,7 @@ export class TaxLawClient {
     // lookup_tax_document does not promote get_document's bodyUnavailable marker.
     // Do not let a found metadata record masquerade as a successful body read.
     if (document.success && document.data.bodyUnavailable === true && args.include_full_text !== false
-      && ['lookup_tax_document', 'get_tax_document'].includes(name)) {
+      && isNtsDocumentRead(name, args)) {
       const failure = { ok: false, error: { code: 'DETAIL_NOT_AVAILABLE',
         message: '문서는 찾았으나 국세청 본문을 확보하지 못했습니다.', detail: { document: document.data } },
         guardrail: '메타데이터와 원문 링크만 확인된 상태입니다. 본문 내용을 추측하지 마세요.' };

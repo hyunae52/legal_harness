@@ -48,6 +48,12 @@ export function retrievalOperation(name: string, args: Record<string, unknown>):
   if (name === 'search_decisions' && object(args.options).caseNumber) return 'exact_lookup';
   return 'list_search';
 }
+// The NTS server delegates its two numbered searches to lookup_tax_document.
+export function isNtsDocumentRead(name: string, args: Record<string, unknown>): boolean {
+  return name === 'lookup_tax_document' || name === 'get_tax_document'
+    || ((name === 'search_tax_interpretations' || name === 'search_tax_decisions')
+      && retrievalOperation(name, args) === 'exact_lookup');
+}
 /** The opt-in proof contract covers only these ordinary NTS list arguments. */
 export function ordinaryNtsList(name: string, args: Record<string, unknown>): boolean {
   const allowed = new Set(['query', 'type', 'law', 'article', 'match', 'exclude', 'tax_type', 'date_from', 'date_to', 'sort', 'page', 'limit',

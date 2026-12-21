@@ -8,7 +8,7 @@ const server = new Server({ name: 'korean-taxlaw', version: '2.0.0' }, { capabil
 server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools }));
 server.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
   const args = params.arguments ?? {};
-  const query = args.document_number ?? args.query ?? '';
+  const query = args.document_number ?? args.case_number ?? args.query ?? '';
   if (query === '__hang__') await new Promise(() => {});
   if (query === '__crash__') process.exit(7);
   const label = query === '__missing__' ? 'NOT_FOUND' : query === '__offline__' ? 'UPSTREAM_ERROR'

@@ -116,7 +116,11 @@ test('tax-law hangs retire the actual child and recover without affecting the st
 
 test('a found lookup without a body cannot be reported as a successful full-text read', async t => {
   const { client } = fixture(t);
-  await assert.rejects(client.callTool('lookup_tax_document', { document_number: '__body_missing__' }), e =>
+  for (const [name, args] of [
+    ['lookup_tax_document', { document_number: '__body_missing__' }],
+    ['search_tax_interpretations', { document_number: '__body_missing__' }],
+    ['search_tax_decisions', { case_number: '__body_missing__' }],
+  ]) await assert.rejects(client.callTool(name, args), e =>
     e.status === 502 && e.result.structuredContent.error.code === 'DETAIL_NOT_AVAILABLE');
   const metadata = await client.callTool('lookup_tax_document', { document_number: '__body_missing__', include_full_text: false });
   assert.equal(metadata.result._meta['legal-harness/taxlaw'].body_scope, 'unavailable');
