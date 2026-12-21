@@ -1,4 +1,7 @@
+import contextlib
+import io
 import json
+import subprocess
 from pathlib import Path
 import sys
 import unittest
@@ -6,6 +9,8 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'deploy/autodeploy'))
 import smoke
+import providers
+import worker
 
 
 class DeploymentSmoke(unittest.TestCase):
@@ -72,6 +77,51 @@ class DeploymentSmoke(unittest.TestCase):
         self.health['access_mode'] = 'authenticated'
         with self.assertRaisesRegex(smoke.Rejected, 'SMOKE_PUBLIC_ACCESS_REQUIRED'):
             self.run_smoke(39_900)
+
+
+class SmokeDiagnostics(unittest.TestCase):
+    def failure_event(self, error):
+        deployment = object.__new__(worker.Deployment)
+        deployment.data = dict(head='a' * 40, previous_pid='no-such-process', events=[])
+        deployment.record = Path('unused')
+        deployment.fence = deployment.ready = deployment.files = deployment.providers = deployment.state = lambda *a, **kw: None
+        with patch.object(worker, 'save'), patch.object(worker, 'prop', return_value=str(deployment.candidate)), \
+                patch.object(subprocess, 'check_output', side_effect=error), contextlib.redirect_stdout(io.StringIO()):
+            return deployment.phase('verify-candidate')
+
+    def test_only_documented_codes_reach_the_phase(self):
+        for code in providers.SMOKE_CODES:
+            with self.subTest(code=code):
+                output = json.dumps(dict(status='failed', error_code=code))
+                event = self.failure_event(subprocess.CalledProcessError(1, ['smoke.py'], output, 'private stderr'))
+                self.assertEqual(event['status'], 'failed')
+                self.assertEqual(event['error_code'], code)
+                self.assertNotIn('private', json.dumps(event))
+                self.assertNotIn('operation_state_unknown', event)
+
+    def test_invalid_reports_and_unknown_exits_stay_generic(self):
+        for output in ['private data', '[]', '{"status":"failed","error_code":["x"]}',
+                       '{"status":"failed","error_code":"SMOKE_PRIVATE_VALUE"}',
+                       '{"status":"pass","error_code":"SMOKE_PARTIAL_CATALOG"}']:
+            with self.subTest(output=output):
+                event = self.failure_event(subprocess.CalledProcessError(1, ['smoke.py'], output))
+                self.assertEqual(event['error_code'], 'CalledProcessError')
+                self.assertNotIn(output, json.dumps(event))
+        report = '{"status":"failed","error_code":"SMOKE_PARTIAL_CATALOG"}'
+        for error in [subprocess.TimeoutExpired(['smoke.py'], 180, output=report),
+                      subprocess.CalledProcessError(-9, ['smoke.py'], report),
+                      subprocess.CalledProcessError(137, ['smoke.py'], report)]:
+            event = self.failure_event(error)
+            self.assertEqual(event['error_code'], type(error).__name__)
+            self.assertTrue(event['operation_state_unknown'])
+
+    def test_preflight_retains_its_port_and_pass_report(self):
+        env = {'SMOKE_PORT': '3101'}
+        report = {'status': 'pass', 'handshake_chars': 39_999}
+        with patch.object(subprocess, 'check_output', return_value=json.dumps(report)) as run:
+            self.assertEqual(providers.run_smoke(Path('bin'), env), report)
+            self.assertEqual(run.call_args.kwargs['env'], env)
+            self.assertEqual(run.call_args.kwargs['timeout'], 180)
 
 
 if __name__ == '__main__':

@@ -121,7 +121,7 @@ class DeploymentContract(unittest.TestCase):
                 'files':{},'package_sha256':'4'*64,'artifact_digest':'sha256:'+'5'*64}
             d.fence=lambda action:None;d.fence_present=lambda:True;d.files=lambda:None;d.providers=lambda *args:None;d.ready=lambda head:{'release_commit':head}
             with patch.object(w,'ROOT',root),patch.object(w,'MARKER',root/'maintenance.json'),patch.object(w,'run',return_value='{"status":"pass"}'),contextlib.redirect_stdout(io.StringIO()):
-                with patch.object(w,'prop',return_value=str(d.candidate)):
+                with patch.object(w,'prop',return_value=str(d.candidate)), patch.object(w.providers,'run_smoke',return_value={'status':'pass'}):
                     self.assertEqual(d.phase('verify-candidate')['status'],'pass')
                     self.assertEqual(json.loads((root/'active.json').read_text())['head'],HEAD)
                     d.phase_resume()

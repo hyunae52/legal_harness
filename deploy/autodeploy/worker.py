@@ -224,7 +224,7 @@ class Deployment:
         self.fence('-C'); h=self.ready(self.data['head']); self.files(); self.providers()
         require(prop('WorkingDirectory')==str(self.candidate),'CANDIDATE_PROCESS_PATH')
         require(not pathlib.Path('/proc',self.data['previous_pid']).exists(),'PREVIOUS_PROCESS_ALIVE')
-        result=json.loads(run(['python3',str(BIN/'smoke.py')],timeout=180))
+        result=providers.run_smoke(BIN)
         require(result['status']=='pass','MCP_SMOKE_FAILED')
         # Commit the next deployment's baseline before opening public traffic.
         # A crash after resume must not leave an active release with no baseline.
