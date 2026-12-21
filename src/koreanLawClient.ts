@@ -5,6 +5,7 @@ import { dirname, isAbsolute } from "node:path";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
+import { sourceToolLabel } from "./sourceAccounting.js";
 
 export function assertNoOutputPath(args: unknown): void {
   const hasKey = (v: unknown) => Boolean(v && typeof v === 'object' && !Array.isArray(v) && Object.keys(v).some(k => k.toLowerCase() === 'outputpath'));
@@ -53,7 +54,9 @@ function remainingBeforeDispatch(deadline: number) {
 /** With both identifiers the provider caches by MST but resolves the history by
  * lawId. Reject the ambiguous input before it can affect a later MST-only read. */
 export function assertStatuteSelector(tool: string, args: Record<string, unknown>) {
-  if (tool === 'get_law_text' && args.efYd && args.mst && args.lawId)
+  if (sourceToolLabel(tool, args) !== 'get_law_text') return;
+  const selector = tool === 'execute_tool' ? args.params as Record<string, unknown> | undefined : args;
+  if (selector?.efYd && selector.mst && selector.lawId)
     throw new LawMcpError(400, 'INVALID_INPUT', 'efYd 조회에는 mst와 lawId 중 하나만 지정하세요.');
 }
 

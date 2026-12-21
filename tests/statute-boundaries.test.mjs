@@ -99,3 +99,25 @@ test('adjacent legacy headings retain every distinct candidate, including the fi
   assert.equal(parsed.scope, 'discovery_only');
   assert.deepEqual(parsed.ambiguous_articles, ['제10조', '제10조의2', '제10조의3']);
 });
+
+for (const reference of ['제2조 제1항에 따른 기준을 적용한다', '제2조(정의)에서 정한 용어를 사용한다']) {
+  for (const tail of ['', '\n적용 시기는 공포일부터다.']) {
+    test('an unnumbered decree retains ' + reference + (tail ? ' and its following line' : ' on its last line'), async () => {
+      const body = '이 영의 적용 기준은 다음과 같다.\n' + reference + tail;
+      const { e } = await read([{ 조문번호: '0', 조문여부: '전문', 조문내용: body }]);
+      assert.equal(e.body_scope, 'body_returned');
+      assert.equal(e.statute_anchor, undefined);
+      assert.deepEqual(e.passages.map(p => [p.article, p.text]), [[undefined, body]]);
+    });
+  }
+}
+
+test('a genuine first heading can start its title with a paragraph number', async () => {
+  const units = [unit(2, '제1항의 적용 특례', '제2조(제1항의 적용 특례) 해당 규정을 적용한다.')];
+  for (const jo of [undefined, '제2조']) {
+    const { e } = await read(units, jo);
+    assert.equal(e.body_scope, 'body_returned');
+    assert.deepEqual(e.statute_anchor.articles, ['제2조']);
+    assert.deepEqual(e.passages.map(p => [p.article, p.text]), [['제2조', '해당 규정을 적용한다.']]);
+  }
+});

@@ -2,7 +2,7 @@
 
 [기능 흐름과 변경 기준](RESEARCH_ARCHITECTURE.md) · `node scripts/code-graph.mjs`로 갱신
 
-서버 모듈 65개에서 직접 연결 188개를 찾았다. 화살표는 가져오는 쪽에서 사용하는 모듈을 향한다. 숫자는 영역 사이의 연결 수다. 점선은 별도 프로세스나 워커로 실행하는 파일이다. 타입 전용 참조와 외부 패키지, 런타임 의존성 주입은 제외한다.
+서버 모듈 65개에서 직접 연결 189개를 찾았다. 화살표는 가져오는 쪽에서 사용하는 모듈을 향한다. 숫자는 영역 사이의 연결 수다. 점선은 별도 프로세스나 워커로 실행하는 파일이다. 타입 전용 참조와 외부 패키지, 런타임 의존성 주입은 제외한다.
 
 ```mermaid
 flowchart TD
@@ -19,6 +19,7 @@ flowchart TD
   g0 -->|7| g1
   g0 -->|2| g3
   g0 -->|4| g5
+  g2 -->|2| g5
   g4 -->|7| g2
   g4 -->|3| g3
   g5 -->|2| g3
@@ -35,7 +36,6 @@ flowchart TD
   g2 -->|3| g3
   g4 -->|1| g1
   g3 -->|2| g5
-  g2 -->|1| g5
 ```
 
 아래 그림은 각 영역 내부의 연결을 보여준다. 영역을 넘는 연결은 표에서 소스 파일을 열어 확인할 수 있다.
@@ -166,7 +166,7 @@ flowchart LR
 
 | 소스 | 다른 영역에서 사용하는 모듈 |
 |---|---|
-| [koreanLawClient](../src/koreanLawClient.ts) | — |
+| [koreanLawClient](../src/koreanLawClient.ts) | [sourceAccounting](../src/sourceAccounting.ts) |
 | [taxLawClient](../src/taxLawClient.ts) | [retrievalOutcome](../src/retrievalOutcome.ts) |
 | [sourceVerifier](../src/sourceVerifier.ts) | [contracts](../src/contracts.ts), [dates](../src/dates.ts), [retrievalOutcome](../src/retrievalOutcome.ts), [usage](../src/usage.ts) |
 | [taxAttachment](../src/taxAttachment.ts) | — |

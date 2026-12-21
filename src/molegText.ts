@@ -84,8 +84,11 @@ function followsArticle(previous: RegExpExecArray, current: RegExpExecArray) {
   return next > article || (next === article && sub > branch);
 }
 
-function mainHeadings(text: string, singleArticle: boolean, ambiguous: Set<string>) {
-  const lines = [...text.matchAll(articleHeading)].filter((line, i) => !i || !isArticleReference(line));
+function mainHeadings(text: string, singleArticle: boolean, ambiguous: Set<string>, headerEnd = 0) {
+  // A title can start with 제1항. Only the first line after the metadata
+  // gets that exception, since unnumbered decrees can cite articles later.
+  const lines = [...text.matchAll(articleHeading)].filter((line, i) =>
+    !isArticleReference(line) || (i === 0 && !text.slice(headerEnd, line.index).trim()));
   const headings: RegExpExecArray[] = [];
   for (const line of lines) {
     const previous = headings.at(-1);
@@ -139,7 +142,8 @@ export function statuteText(result: Record<string, unknown>, jo: unknown):
   const ranges: TextRange[] = [];
   const ambiguous = new Set<string>();
   for (const { index, text } of blocks) {
-    const headings = addenda ? [...text.matchAll(addendumHeading)] : mainHeadings(text, !!requested, ambiguous);
+    const headings = addenda ? [...text.matchAll(addendumHeading)]
+      : mainHeadings(text, !!requested, ambiguous, index === blocks[0].index ? headerEnd : 0);
     // A short decree can consist of one unnumbered 전문. Require the renderer's
     // header separator and exclude navigation, diagnostic text and empty titles.
     if (!headings.length && !addenda && !requested && blocks.length === 1 && headerEnd !== undefined) {
