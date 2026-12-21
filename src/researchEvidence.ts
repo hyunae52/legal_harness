@@ -33,6 +33,8 @@ export interface ResearchAttempt {
   search?: import('./researchSearch.js').SearchObservation;
   /** Requested scope, retained even when the provider throws without a response. */
   search_signature?: string;
+  /** Set when a single request also lists issues outside the required search. */
+  required_issue_ids?: string[];
   observed_at?: string; response_hash?: string; resolved_by_attempt_id?: string;
   evidence_ids?: string[]; request_key?: string;
   attempt_id: string; revision: number; issue_ids: string[]; purpose: ResearchEvidence['purpose']; tool: string;

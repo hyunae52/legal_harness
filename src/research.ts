@@ -201,14 +201,16 @@ export class ResearchService {
       : localLookup ? localCandidate(localNumber) : ntsCandidates.length === 1 ? ntsCandidates[0] : undefined;
     if (input.candidate_id && !expectedCandidate) throw new ServiceError(400, 'CANDIDATE_NOT_FOUND');
     const search = searchFamily(input.tool, input.arguments) !== 'unknown' ? normalizedSearch(input.tool, input.arguments) : undefined;
-    const requiredSearch = search ? this.coverage(old).obligations.find(o => input.issue_ids.includes(o.issue_id)
+    const requiredSearches = search ? this.coverage(old).obligations.filter(o => input.issue_ids.includes(o.issue_id)
       && (o.purpose !== 'counter' || input.purpose === 'counter')
       && (o.obligation_id === input.obligation_id || (o.next_step?.tool === input.tool
         && normalizedSearch(input.tool, o.next_step.arguments).signature === search.signature)
-      || o.attempt_ids.some(id => old.attempts.some(a => a.attempt_id === id && a.tool === input.tool && a.search?.signature === search.signature)))) : undefined;
+      || o.attempt_ids.some(id => old.attempts.some(a => a.attempt_id === id && a.tool === input.tool && a.search?.signature === search.signature)))) : [];
+    const requiredSearch = requiredSearches[0], requiredIds = [...new Set(requiredSearches.map(o => o.issue_id))];
     const attempt: ResearchAttempt = { attempt_id: randomUUID(), revision, issue_ids: input.issue_ids, purpose: input.purpose,
       tool: input.tool, arguments_hash: digest(input.arguments), status: 'pending',
       ...(search ? { search_signature: search.signature } : {}),
+      ...(requiredSearch && requiredIds.length < input.issue_ids.length ? { required_issue_ids: requiredIds } : {}),
       ...(input.obligation_id ? { obligation_id: input.obligation_id } : {}),
       ...(searchFamily(input.tool, input.arguments) !== 'unknown' ? { search_scope: requiredSearch ? 'required' as const : 'exploratory' as const,
         ...(requiredSearch ? { obligation_id: requiredSearch.obligation_id, obligation_purpose: requiredSearch.purpose } : {}) } : {}),
@@ -290,8 +292,10 @@ export class ResearchService {
         const coverage = this.coverage(finished);
         for (const obligation of coverage.obligations) {
           if (!obligation.attempt_ids.includes(observation.attempt_id)) continue;
-          for (const candidate of ledger.candidates) if (obligation.candidate_ids.includes(candidate.candidate_id))
-            promoteCandidate(candidate, obligation.purpose);
+          for (const candidate of ledger.candidates) if (obligation.candidate_ids.includes(candidate.candidate_id)) {
+            const page = finished.attempts.find(a => obligation.attempt_ids.includes(a.attempt_id) && candidate.discovered_in.includes(a.attempt_id));
+            if (page) promoteCandidate(candidate, obligation.purpose, page, obligation.issue_id);
+          }
         }
       }
       if (manifest) this.options.beforeDocumentCommit?.();
