@@ -22,6 +22,7 @@ if (process.argv.includes('--hang-start')) {
   server.setRequestHandler(ListToolsRequestSchema, async request => {
     lists++;
     const names = request.params?.cursor === 'second' ? ['search_law'] : ['legal_research', 'get_law_text'];
+    if (process.argv.includes('--discover') && !request.params?.cursor) names.push('discover_tools', 'get_annexes');
     return {
       tools: names.map(name => ({ name, inputSchema: { type: 'object', properties: { query: { type: 'string' } } } })),
       ...(request.params?.cursor ? {} : { nextCursor: 'second' }),

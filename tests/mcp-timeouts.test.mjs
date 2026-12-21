@@ -70,16 +70,16 @@ test('HTTP deadline leaves time to send local discover fallback after provider t
   assert.match(text, /upstream_discover_unavailable/);
 });
 
-test('slow successful catalog leaves time to send local discovery, then warm discovery uses upstream', async t => {
-  let calls = 0;
+test('slow successful catalog still allows fast discovery without any local match', async t => {
+  const calls = [];
   const law = { requestTimeoutMs: 500, close: async () => {},
     listTools: async () => {
       await pause(350);
       return { tools: [{ name: 'get_annexes', inputSchema: { type: 'object' } }] };
     },
-    callTool: async () => {
-      calls++;
-      return { result: { content: [{ type: 'text', text: 'warm discovery' }] } };
+    callTool: async (name, args, timeoutMs) => {
+      calls.push(timeoutMs);
+      return { result: { content: [{ type: 'text', text: 'upstream discovery' }] } };
     } };
   const retrieval = new LegalRetrievalClient(law, tax(), undefined, { enabled: true });
   const usage = { registerTools() {}, start: () => () => {}, measure: (_scope, _tool, run) => run() };
@@ -87,12 +87,64 @@ test('slow successful catalog leaves time to send local discovery, then warm dis
   const client = new Client({ name: 'cold-discovery', version: '1' });
   await client.connect(new StreamableHTTPClientTransport(new URL(origin + '/mcp')));
   t.after(() => client.close());
-  const discover = () => client.callTool({ name: 'discover_tools', arguments: { intent: 'search_tax_forms' } });
-  const cold = await discover();
-  assert.equal(cold.structuredContent.upstream_discover_unavailable, true);
-  assert.equal(calls, 0);
-  assert.match(JSON.stringify((await discover()).content), /warm discovery/);
-  assert.equal(calls, 1);
+  const discover = () => client.callTool({ name: 'discover_tools', arguments: { intent: '행정규칙' } });
+  assert.match(JSON.stringify((await discover()).content), /upstream discovery/);
+  assert.ok(calls[0] > 0 && calls[0] < 250, 'the cold call must account for catalog time and cleanup');
+  assert.match(JSON.stringify((await discover()).content), /upstream discovery/);
+  assert.equal(calls.length, 2);
+  assert.ok(calls[1] > calls[0] && calls[1] <= 625, 'the next request gets its own duration');
+});
+
+test('cold discovery caps a hanging stdio call, retires it and delivers the local match before HTTP closes', async t => {
+  const provider = new KoreanLawClient({ server: { command: process.execPath,
+    args: [fileURLToPath(new URL('fixtures/law-mcp-server.mjs', import.meta.url)), '--discover', '--start-delay=350'], env: safeEnv },
+    connectTimeoutMs: 5000, requestTimeoutMs: 4000, maxConcurrentCalls: 1, credentialPolicy: 'none' });
+  const retrieval = new LegalRetrievalClient(provider, tax());
+  const origin = await host(t, retrieval, { resourceOptions: { limits: { responseMs: 2500 } } });
+  const client = new Client({ name: 'cold-hang', version: '1' });
+  await client.connect(new StreamableHTTPClientTransport(new URL(origin + '/mcp')));
+  t.after(() => client.close());
+  const result = await client.callTool({ name: 'discover_tools', arguments: { intent: 'search_tax_forms', query: '__hang__' } });
+  assert.equal(result.structuredContent.upstream_discover_unavailable, true);
+  assert.equal(provider.releaseVersion, undefined, 'a timed-out child must have retired before fallback');
+  assert.equal(provider.requestTimeoutMs, 4000, 'a per-call budget does not change the provider configuration');
+  const next = await client.callTool({ name: 'discover_tools', arguments: { intent: '행정규칙' } });
+  assert.equal(next.structuredContent.args.intent, '행정규칙');
+  assert.equal(provider.releaseVersion, '1.0.0');
+});
+
+test('a raw provider receives a relative HTTP budget for discovery only', async t => {
+  const calls = [];
+  const origin = await host(t, { listTools: async () => ({ tools: [] }), close: async () => {},
+    callTool: async (name, args, timeoutMs) => {
+      calls.push([name, timeoutMs]);
+      return { result: { content: [{ type: 'text', text: 'fixture' }] } };
+    } }, { resourceOptions: { limits: { responseMs: 625 } } });
+  const client = new Client({ name: 'direct-discovery', version: '1' });
+  await client.connect(new StreamableHTTPClientTransport(new URL(origin + '/mcp')));
+  t.after(() => client.close());
+  await client.callTool({ name: 'discover_tools', arguments: { intent: '행정규칙' } });
+  await client.callTool({ name: 'search_law', arguments: { query: '민법' } });
+  assert.ok(calls[0][1] > 0 && calls[0][1] <= 625);
+  assert.deepEqual(calls[1], ['search_law', undefined]);
+});
+
+test('default discovery budgets reserve cleanup time without skipping a usable 62-second request', async () => {
+  const calls = [];
+  const make = () => new LegalRetrievalClient({
+    listTools: async () => ({ tools: [{ name: 'get_annexes', inputSchema: { type: 'object' } }] }),
+    callTool: async (_name, _args, timeoutMs) => {
+      calls.push(timeoutMs);
+      return { result: { content: [{ type: 'text', text: 'success' }] } };
+    },
+  }, tax());
+  const duration = new ResourceBudgets({ TAXLAB_MCP_RESPONSE_MS: '62000' }).limits.responseMs;
+  await make().callTool('discover_tools', { intent: '행정규칙' }, duration);
+  assert.ok(calls[0] > 55_000 && calls[0] <= 57_000);
+  const exhausted = await make().callTool('discover_tools', { intent: 'search_tax_forms' }, 0);
+  assert.equal(exhausted.result.structuredContent.upstream_discover_unavailable, true);
+  await assert.rejects(make().callTool('discover_tools', { intent: '행정규칙' }, 0), { code: 'MCP_TIMEOUT' });
+  assert.equal(calls.length, 1);
 });
 
 test('cold discover does not spend a second provider timeout after catalog failure', async () => {

@@ -30,8 +30,7 @@ import { meterSourceClient, type UsageRecorder } from './usage.js';
 import { WorkAdmission, type WorkMode, type WorkOperation, type WorkQueueOptions, type WorkRetention } from './workAdmission.js';
 
 interface Options {
-  law: Pick<KoreanLawClient, 'close' | 'releaseVersion'> & {
-    callTool(name: string, args: Record<string, unknown>, responseDeadline?: number): ReturnType<KoreanLawClient['callTool']>;
+  law: Pick<KoreanLawClient, 'callTool' | 'close' | 'releaseVersion'> & {
     listTools(): Promise<Pick<ListToolsResult, 'tools' | '_meta'>>;
     taxlawRelease?: { version?: string; commit: string } | null;
     documentParserRelease?: { name: string; version: string; commit: string } | null;
@@ -142,7 +141,10 @@ export function createApp(options: Options) {
   const retrieve = async (actor: Actor, name: string, args: Record<string, unknown>, dates: Record<string, string> = {}, responseDeadline?: number) => {
     assertNoPublicSession(args);
     budgets.consume(actor, 'lookup');
-    const result = await law.callTool(name, args, responseDeadline);
+    // Pass durations to both the retrieval adapter and standalone source clients.
+    const timeoutMs = name === 'discover_tools' && responseDeadline !== undefined
+      ? Math.floor(responseDeadline - performance.now()) : undefined;
+    const result = await law.callTool(name, args, timeoutMs);
     const evidence = { ...retrievalEnvelope(name, args, result.result, result.server?.version ?? version, dates),
       upstream_name: result.server?.name ?? 'unidentified' };
     const reference = rawStatuteNavigation(name, args, result.result);

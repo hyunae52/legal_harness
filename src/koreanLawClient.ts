@@ -142,7 +142,7 @@ export class KoreanLawClient {
     return { server: connection.client.getServerVersion(), tools: connection.tools };
   }
 
-  async callTool(name: string, args: Record<string, unknown>) {
+  async callTool(name: string, args: Record<string, unknown>, timeoutMs = this.options.requestTimeoutMs) {
     assertNoOutputPath(args);
     if (this.options.credentialPolicy !== 'none' && !this.options.server.env?.LAW_OC) {
       throw new LawMcpError(503, "MCP_NOT_CONFIGURED", "Set LAW_OC on the Express server before requesting legal data.");
@@ -151,11 +151,13 @@ export class KoreanLawClient {
     if (this.activeCalls >= this.options.maxConcurrentCalls) {
       throw new LawMcpError(429, "MCP_AT_CAPACITY", "Legal retrieval is at capacity. Please retry later.");
     }
+    const budgetMs = Math.min(this.options.requestTimeoutMs, Math.floor(timeoutMs));
+    if (!(budgetMs > 0)) throw new LawMcpError(504, 'MCP_TIMEOUT', 'Legal retrieval expired before dispatch.');
     this.activeCalls++;
-    const deadline = Date.now() + this.options.requestTimeoutMs;
+    const deadline = Date.now() + budgetMs;
     let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
     const expired = new Promise<never>((_resolve, reject) => {
-      deadlineTimer = setTimeout(() => reject(new McpError(ErrorCode.RequestTimeout, 'Legal retrieval deadline exceeded')), this.options.requestTimeoutMs);
+      deadlineTimer = setTimeout(() => reject(new McpError(ErrorCode.RequestTimeout, 'Legal retrieval deadline exceeded')), budgetMs);
     });
     let connection: Connection | undefined;
     let acquiring: Promise<Connection> | undefined;
