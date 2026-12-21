@@ -161,7 +161,20 @@ test('CF-10/11: renaming and deleting a requirement cannot silently resolve it a
   withdrawal.requirement_assessments[0].scope_issue_id = 'case';
   next = await f.service.run('update_legal_research', coverageActor, withdrawal);
   assert.equal(next.requirements.find(r => r.requirement_id === requirementId).scope_status, 'withdrawn');
+  for (const status of ['required', 'unresolved']) {
+    const change = { ...withdrawal.requirement_assessments[0], status };
+    if (status === 'unresolved') delete change.basis;
+    await assert.rejects(f.api('update_legal_research', next, { requirement_assessments: [change] }),
+      { status: 409, code: 'REQUIREMENT_SCOPE_RECONCILIATION_REQUIRED' });
+  }
+  const after = await f.service.run('get_legal_research', coverageActor, { research_id: next.research_id });
+  assert.equal(after.state_version, next.state_version);
+  assert.deepEqual(after.requirements, next.requirements);
   assert.equal((await f.service.run('review_legal_reasoning', coverageActor, coverageReview(next))).status, 'structurally_complete');
+  const restored = await f.api('update_legal_research', next, { plan: renamed });
+  const revived = restored.requirements.find(r => r.requirement_id === requirementId);
+  assert.equal(revived.scope_status, 'current');
+  assert.equal(revived.status, 'unresolved');
 });
 
 test('CF-10: real plan changes invalidate old necessity citations without converting old retrievals into fresh ones', async t => {

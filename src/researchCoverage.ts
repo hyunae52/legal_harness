@@ -5,7 +5,7 @@ import { documentKey, matchesDocumentNumber, type SourceIdentity } from './resea
 import { normalizedSearch, normalizeQuery, type SearchFamily, type SearchHit } from './researchSearch.js';
 import { OLTA_LIST_DEFAULT_LIMIT } from './retrievalOutcome.js';
 
-export const coveragePolicy = 'research-v10-olta-20261221';
+export const coveragePolicy = 'research-v11-coverage-20261221';
 export interface Candidate {
   candidate_id: string; key: string; identity: SourceIdentity; title: string; related_laws: string;
   discovered_in: string[]; issue_ids: string[]; first_revision: number; last_revision: number;
@@ -34,6 +34,7 @@ export interface Coverage {
   exploratory_gaps: ResearchAttempt[];
   retry_after_ms?: number;
 }
+const maxTransientAttempts = 2;
 const transientFailures = new Set(['MCP_TIMEOUT', 'MCP_UNAVAILABLE', 'MCP_CONNECTION_ERROR', 'MCP_AT_CAPACITY',
   'SEARCH_RATE_LIMITED', 'REQUEST_TIMEOUT', 'EXTERNAL_API_ERROR']);
 function retryState(attempts: ResearchAttempt[], now: number) {
@@ -41,7 +42,7 @@ function retryState(attempts: ResearchAttempt[], now: number) {
   const settled = attempts.filter(a => a.status !== 'pending' && !a.capacity_reason), last = settled.at(-1);
   if (!last) return { exhausted: false };
   const transient = transientFailures.has(last.error_code ?? last.search?.error_code ?? '');
-  if (settled.length >= (transient ? 2 : 1)) return { exhausted: true };
+  if (settled.length >= (transient ? maxTransientAttempts : 1)) return { exhausted: true };
   const until = Date.parse(last.observed_at ?? '') + (last.search?.retry_after_ms ?? 0);
   return { exhausted: false, ...(Number.isFinite(until) && until > now ? { retry_after_ms: until - now } : {}) };
 }
@@ -217,14 +218,19 @@ export function researchCoverage(plan: Plan, revision: number, evidence: Researc
         const obligation: Obligation = { obligation_id: 'ob-' + digest({ policy, issue: issue.id, anchorKey, family, purpose, key, channel }).slice(0, 24), issue_id: issue.id,
           family, purpose, channel, anchor_key: anchorKey, ...(key ? { document_key: key } : {}), recipe_id: 'criterion-v2', status: 'not_attempted', attempt_ids: [], candidate_ids: [], next_step: null };
         const requestPurpose = purpose === 'counter' ? 'counter' : purpose === 'amendment' ? 'timing' : 'context';
+        const request = (parameters: Record<string, unknown>): ResearchStep => ({
+          tool, arguments: parameters, purpose: requestPurpose, issue_ids: [issue.id], obligation_id: obligation.obligation_id,
+        });
         const pages = (parameters: Record<string, unknown>, broadened: boolean): boolean => {
+          const keys = new Set<string>();
+          let total: number | null = null, startAt = 0, canRestart = false;
           for (let page = 1; page <= (family === 'statute' ? 1 : 2); page++) {
             const queryArgs = family === 'statute' ? parameters : { ...parameters, page }, signature = normalizedSearch(tool, queryArgs).signature;
-            const matching = current.filter(a => a.tool === tool && a.issue_ids.includes(issue.id) && (a.search?.signature ?? a.search_signature) === signature
+            const matching = current.filter((a, i) => i >= startAt && a.tool === tool && a.issue_ids.includes(issue.id) && (a.search?.signature ?? a.search_signature) === signature
               && (purpose !== 'counter' || a.purpose === 'counter'));
             const accepted = [...matching].reverse().find(a => a.search?.status === 'complete' && ['completed', 'empty'].includes(a.status));
             if (!accepted) {
-              const last = matching.at(-1); obligation.status = last ? last.status === 'failed' ? 'failed' : 'partial' : 'not_attempted';
+              const last = matching.at(-1); obligation.status = last?.status === 'failed' ? 'failed' : last || page > 1 ? 'partial' : 'not_attempted';
               obligation.gap = last?.error_code ?? last?.search?.error_code;
               if (obligation.gap === 'SEARCH_EMPTY_UNPROVED' && !broadened && digest(parameters) !== digest(broad)) {
                 pages(broad, true);
@@ -236,13 +242,22 @@ export function researchCoverage(plan: Plan, revision: number, evidence: Researc
               const retry = retryState(matching, now);
               if (retry.exhausted) obligation.retry_exhausted = true;
               else {
-                obligation.next_step = { tool, arguments: queryArgs, purpose: requestPurpose, issue_ids: [issue.id], obligation_id: obligation.obligation_id };
+                obligation.next_step = request(queryArgs);
                 if (retry.retry_after_ms) obligation.retry_after_ms = retry.retry_after_ms;
               }
               return false;
             }
             obligation.attempt_ids.push(accepted.attempt_id);
-            for (const h of accepted.search!.hits) {
+            const search = accepted.search!;
+            if (page === 1) {
+              total = search.total;
+              canRestart = matching.filter(a => a.status !== 'pending' && !a.capacity_reason).length < maxTransientAttempts;
+            }
+            // A fresh first page invalidates older continuations, even with the same signature.
+            startAt = current.indexOf(accepted) + 1;
+            const previousSize = keys.size;
+            for (const h of search.hits) {
+              keys.add(h.key); // The provider total includes the original document.
               if (h.key === key) continue;
               const c = ledger.candidates.find(c => c.key === h.key);
               if (c) {
@@ -253,8 +268,15 @@ export function researchCoverage(plan: Plan, revision: number, evidence: Researc
                 if (!obligation.candidate_ids.includes(c.candidate_id)) obligation.candidate_ids.push(c.candidate_id);
               }
             }
-            if (accepted.search!.total === 0 && !broadened && digest(parameters) !== digest(broad)) return pages(broad, true);
-            if (!accepted.search!.has_more) return true;
+            if (total === null || search.total !== total || keys.size !== previousSize + search.hits.length
+              || (!search.has_more && keys.size !== total)) {
+              obligation.status = 'partial'; obligation.gap = 'SEARCH_PAGE_SET_INCONSISTENT';
+              if (canRestart) obligation.next_step = request(parameters);
+              else obligation.retry_exhausted = true;
+              return false;
+            }
+            if (total === 0 && !broadened && digest(parameters) !== digest(broad)) return pages(broad, true);
+            if (!search.has_more) return true;
           }
           obligation.status = 'partial'; obligation.gap = 'PAGE_LIMIT_REACHED'; return false;
         };
