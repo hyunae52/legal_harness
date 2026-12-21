@@ -12,6 +12,7 @@ export interface Candidate {
   unmapped_issue_ids?: string[];
   state: 'triage_pending' | 'reassessment_required' | 'out_of_current_scope';
   discovery_role?: 'primary' | 'subsequent' | 'exploratory'; statute?: SearchHit['statute'];
+  next_article?: string;
   retry_exhausted?: boolean; retry_after_ms?: number;
 }
 export interface CandidateLedger { candidates: Candidate[]; overflow: boolean }
@@ -105,32 +106,57 @@ export function carryCandidates(ledger: CandidateLedger, oldPlan: Plan | undefin
   }
   return next;
 }
+/** Check individual receipts here. A matching version alone does not complete an amendment read. */
 export function candidateBody(candidate: Candidate, evidence: ResearchEvidence[]) {
-  return evidence.filter(e => e.identity && (documentKey(e.identity) === candidate.key || (candidate.statute
-    && e.tool === 'get_law_text' && e.document_id === candidate.statute.mst && e.statute_anchor?.name === candidate.statute.name
-    && (!candidate.statute.effective_date || e.document_version === candidate.statute.effective_date))) && e.body_scope === 'body_returned'
+  const statute = candidate.statute;
+  return evidence.filter(e => e.identity && (statute
+    ? e.tool === 'get_law_text' && e.statute_anchor?.mst === statute.mst && e.statute_anchor.name === statute.name
+      && (!statute.effective_date || e.document_version === statute.effective_date)
+    : documentKey(e.identity) === candidate.key) && e.body_scope === 'body_returned'
     // Native identity can verify the body match without establishing the authority tier.
     && (e.identity.status === 'observed' || (e.identity.olta && e.identity.status !== 'conflict'))
     && candidate.identity.status !== 'conflict' && matchesDocumentNumber(candidate.identity, e.identity));
 }
-function bodyRequest(candidate: Candidate, coverage: Coverage): Omit<ResearchStep, 'obligation_id'> | null {
+/** The provider accepts one JO code. Share that read only across issues missing the same article. */
+export function candidateRead(candidate: Candidate, evidence: ResearchEvidence[], issueIds = candidate.issue_ids) {
+  const bodies = candidateBody(candidate, evidence), statute = candidate.statute;
+  const articles = new Set<string>();
+  const missing = new Map<string | undefined, string[]>();
+  if (!statute) {
+    if (!bodies.length) missing.set(undefined, issueIds);
+    return { bodies, articles, missing };
+  }
+  const scoped = bodies.filter(e => e.issue_ids.some(id => issueIds.includes(id)));
+  for (const id of issueIds) {
+    const required = new Set(evidence.flatMap(e => e.issue_ids.includes(id) && e.body_scope === 'body_returned'
+      && e.statute_anchor?.name === statute.name ? e.statute_anchor.articles : []));
+    const read = new Set(scoped.flatMap(e => e.issue_ids.includes(id) ? e.statute_anchor!.articles : []));
+    if (!required.size) missing.set(undefined, [...(missing.get(undefined) ?? []), id]);
+    for (const jo of required) {
+      articles.add(jo);
+      if (!read.has(jo)) missing.set(jo, [...(missing.get(jo) ?? []), id]);
+    }
+  }
+  return { bodies: scoped, articles, missing };
+}
+function bodyRequest(candidate: Candidate, issueIds: string[], article?: string): Omit<ResearchStep, 'obligation_id'> | null {
   const i = candidate.identity;
   if (!documentKey(i) || (i.olta && i.status === 'conflict')) return null;
-  const articles = coverage.effective_evidence.flatMap(e => candidate.statute && e.statute_anchor?.name === candidate.statute.name ? e.statute_anchor.articles : []);
-  const request = candidate.statute ? { tool: 'get_law_text', arguments: { mst: candidate.statute.mst, ...(articles.length ? { jo: [...new Set(articles)].join(',') } : {}) } }
+  const request = candidate.statute ? { tool: 'get_law_text', arguments: { mst: candidate.statute.mst, ...(article ? { jo: article } : {}) } }
     : i.namespace === 'nts' ? { tool: 'get_tax_document', arguments: { ntst_dcm_id: i.document_id, include_full_text: true, detail: 'full', body_limit: 200000 } }
     : i.namespace === 'moleg' && i.family === 'precedent' ? { tool: 'get_decision_text', arguments: { domain: 'precedent', id: i.document_id, full: true } }
     : i.olta ? { tool: 'lookup_local_tax_document', arguments: { document_id: i.document_id, kind: i.olta.kind,
       ...(i.olta.relationship_num ? { relationship_num: i.olta.relationship_num } : {}) } }
     : i.namespace === 'olta' && i.document_number ? { tool: 'lookup_local_tax_document', arguments: { document_number: i.document_number } } : null;
-  return request ? { ...request, issue_ids: candidate.issue_ids, purpose: 'context' } : null;
+  return request ? { ...request, issue_ids: issueIds, purpose: 'context' } : null;
 }
 export function nextCandidateStep(coverage: Coverage): ResearchStep | null {
   const priority = (c: Candidate) => c.identity.kind === 'supreme_court' ? 0 : c.statute ? 1 : c.discovery_role === 'subsequent' ? 3 : 2;
   for (const c of [...coverage.candidates].sort((a, b) => priority(a) - priority(b))) {
-    if (c.discovery_role === 'exploratory' || c.state === 'out_of_current_scope' || c.retry_exhausted || c.retry_after_ms
-      || candidateBody(c, coverage.effective_evidence).length) continue;
-    const request = bodyRequest(c, coverage);
+    if (c.discovery_role === 'exploratory' || c.state === 'out_of_current_scope' || c.retry_exhausted || c.retry_after_ms) continue;
+    const ids = candidateRead(c, coverage.effective_evidence).missing.get(c.next_article);
+    if (!ids) continue;
+    const request = bodyRequest(c, ids, c.next_article);
     if (request) return { ...request, obligation_id: c.candidate_id };
   }
   return null;
@@ -170,6 +196,7 @@ export function researchCoverage(plan: Plan, revision: number, evidence: Researc
         && e.body_scope === 'body_returned' && e.identity?.status === 'observed' && documentKey(e.identity) === a.requirement!.document_key
         && (!a.requirement!.document_number || e.identity.document_number === a.requirement!.document_number)
         && e.document_version !== 'unknown' && (!a.requirement!.document_version || e.document_version.replace(/-/g, '') === a.requirement!.document_version.replace(/-/g, ''))
+        && (!a.requirement!.article || (e.statute_anchor?.mst && e.statute_anchor.articles.includes(a.requirement!.article)))
         && e.units.some(u => u.role === a.requirement!.role && u.date === a.requirement!.date && u.body_scope === 'body_returned' && u.source_access === 'available'))))));
   const incomplete = current.filter((a, index) => {
     if (a.search_scope === 'exploratory') return false;
@@ -329,13 +356,28 @@ export function researchCoverage(plan: Plan, revision: number, evidence: Researc
     }
   }
   for (const candidate of out.candidates) {
-    if (candidate.discovery_role === 'exploratory' || candidate.state === 'out_of_current_scope'
-      || candidateBody(candidate, out.effective_evidence).length) continue;
-    const request = bodyRequest(candidate, out);
-    if (!request) continue;
-    const retry = retryState(current.filter(a => a.tool === request.tool && a.arguments_hash === digest(request.arguments)), now);
-    if (retry.exhausted) candidate.retry_exhausted = true;
-    if (retry.retry_after_ms) candidate.retry_after_ms = retry.retry_after_ms;
+    if (candidate.discovery_role === 'exploratory' || candidate.state === 'out_of_current_scope') continue;
+    // One deleted or throttled article must not hide other readable articles.
+    const { missing } = candidateRead(candidate, out.effective_evidence);
+    if (!missing.size) continue;
+    let delay: number | undefined, scheduled = false;
+    for (const [article, ids] of missing) {
+      const request = bodyRequest(candidate, ids, article);
+      if (!request) break;
+      const hash = digest(request.arguments);
+      const retry = retryState(current.filter(a => a.tool === request.tool && a.arguments_hash === hash
+        && (!candidate.statute || ids.every(id => a.issue_ids.includes(id)))), now);
+      if (retry.exhausted) continue;
+      if (retry.retry_after_ms) {
+        delay = Math.min(delay ?? Infinity, retry.retry_after_ms);
+        continue;
+      }
+      if (article) candidate.next_article = article;
+      scheduled = true;
+      break;
+    }
+    if (!scheduled && delay) candidate.retry_after_ms = delay;
+    else if (!scheduled) candidate.retry_exhausted = true;
   }
   const delays = [...out.obligations, ...out.candidates].map(item => item.retry_after_ms ?? 0).filter(ms => ms > 0);
   if (delays.length) out.retry_after_ms = Math.min(...delays);
@@ -348,11 +390,14 @@ export function candidateGaps(coverage: Coverage, analysis: IssueAnalysisInput):
     if (c.discovery_role === 'exploratory' && !analysis.legal_basis?.authorities.some(a => candidateBody(c, coverage.effective_evidence).some(e => e.evidence_id === a.evidence_id))) continue;
     if (c.state === 'out_of_current_scope') { gaps.push({ code: 'CANDIDATE_SCOPE_CHANGED', detail: c.candidate_id }); continue; }
     if (!c.issue_ids.includes(analysis.issue_id)) continue;
-    const bodies = candidateBody(c, coverage.effective_evidence);
-    if (!bodies.length) { gaps.push({ code: 'CANDIDATE_BODY_REQUIRED', detail: c.candidate_id }); continue; }
+    const { bodies, missing, articles } = candidateRead(c, coverage.effective_evidence, [analysis.issue_id]);
+    if (missing.size) { gaps.push({ code: 'CANDIDATE_BODY_REQUIRED', detail: c.candidate_id }); continue; }
     if (c.statute) {
-      if (!analysis.legal_basis?.statutes.some(s => bodies.some(e => e.evidence_id === s.citation.evidence_id))
-        || !analysis.legal_basis.temporal_application.citations.some(c => bodies.some(e => e.evidence_id === c.evidence_id)))
+      const covers = (citations: { evidence_id: string; passage_id: string }[]) => [...articles].every(article =>
+        citations.some(ref => bodies.some(e => e.evidence_id === ref.evidence_id
+          && e.passages.some(p => p.passage_id === ref.passage_id && p.article === article))));
+      if (!analysis.legal_basis || !covers(analysis.legal_basis.statutes.map(s => s.citation))
+        || !covers(analysis.legal_basis.temporal_application.citations))
         gaps.push({ code: 'AMENDMENT_VERSION_REVIEW_REQUIRED', detail: c.candidate_id });
       continue;
     }
