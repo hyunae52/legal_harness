@@ -18,6 +18,35 @@ test('auto-deploy: public catalog and handshake production checks', async () => 
   assert.match(result.stderr, /Ran 6 tests/);
   assert.match(result.stderr, /OK/);
 });
+test('auto-deploy: only confirmed candidate failures carry approved smoke codes through rollback', async () => {
+  const { stdout } = await exec(process.platform === 'win32' ? 'python' : 'python3',
+    ['-B', '-c', "import sys,json;sys.path.insert(0,'deploy/autodeploy');import providers;print(json.dumps(sorted(providers.SMOKE_CODES)))"],
+    { windowsHide: true, timeout: 10000 });
+  const codes = JSON.parse(stdout);
+  assert.ok(codes.includes('SMOKE_PUBLIC_CATALOG_MISMATCH'));
+  const completed = async (name, events, failure) => runRemotePhase(name, async () => {
+    const event = { phase: name, finished_at: '2026-12-21T00:00:00Z', status: failure ? 'failed' : 'pass' };
+    if (failure) throw { code: 1, stdout: JSON.stringify({ ...event, detail: 'private', ...failure }) };
+    return { stdout: JSON.stringify(event) };
+  }, event => events.push(event));
+  for (const code of [...codes, 'SMOKE_PRIVATE_VALUE', ['SMOKE_PARTIAL_CATALOG']]) {
+    const events = [];
+    const run = name => () => completed(name, events);
+    const result = await performRollout({ fence: run('fence'), drain: run('drain'), activate: run('activate'),
+      verifyCandidate: () => completed('verify-candidate', events, { error_code: code }),
+      rollback: run('rollback'), verifyPrevious: run('verify-previous'), resume: run('resume') });
+    assert.equal(result.status, 'previous_restored_verified');
+    assert.equal(result.public_resumed, true);
+    assert.deepEqual(events.map(e => e.phase), ['fence', 'drain', 'activate', 'verify-candidate', 'rollback', 'verify-previous', 'resume']);
+    assert.deepEqual(events[3], { phase: 'verify-candidate', status: 'failed', ...(codes.includes(code) ? { error_code: code } : {}) });
+  }
+  const events = [];
+  await assert.rejects(completed('verify-candidate', events, { error_code: codes[0], operation_state_unknown: true }),
+    { operation_state_unknown: true });
+  assert.deepEqual(events, []);
+  await assert.rejects(completed('activate', events, { error_code: codes[0] }));
+  assert.deepEqual(events, [{ phase: 'activate', status: 'failed' }]);
+});
 test('auto-deploy: actual worker timeout event reaches the rollout uncertainty boundary',async()=>{
   const code=`import pathlib,sys,tempfile,subprocess
 sys.path.insert(0,str(pathlib.Path.cwd()/'deploy/autodeploy'))

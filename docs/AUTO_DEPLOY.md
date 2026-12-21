@@ -15,6 +15,8 @@
 
 사전 점검과 후보 버전 검증에서 `smoke.py`가 실패하면 배포기는 허용 목록에 있는 오류 코드만 단계 기록에 남긴다. 예를 들어 공개 도구 목록이 다르면 `SMOKE_PUBLIC_CATALOG_MISMATCH`를 기록한다. 알 수 없는 종료 결과나 출력 원문은 전달하지 않는다. 시간 초과와 시그널 종료에는 기존처럼 `operation_state_unknown`을 표시한다. 이 진단 기능을 운영에 적용하려면 7번 절차에 따라 GCE에 설치된 배포기와 기준 fingerprint를 함께 검토해야 한다.
 
+후보 검증 실패가 확인되면 복구 후에도 최종 상태의 `rollout.events`에서 `phase=verify-candidate`, `status=failed`와 허용된 `error_code`를 확인할 수 있다. 이 변경을 적용할 때는 `deploy/autodeploy/run.mjs`와 `deploy/remote-phase.mjs`를 함께 검증하고 고정 배포기와 보호 지문을 함께 갱신한다. 보호 지문이 다르면 자동 배포는 `MANUAL_OPERATIONS_REQUIRED`로 중단된다.
+
 ## 사용 방법
 
 앱 코드·규칙·안내 페이지 변경을 PR로 검토하고 main에 병합한다. GitHub Actions의 Review 다음 Deploy 실행에서 결과를 확인한다. 배포 실행은 활성화 도중 새 push 때문에 취소되지 않는다. 배포 직전 main이 바뀌었으면 이전 실행을 건너뛰고 새 검사를 기다린다.
