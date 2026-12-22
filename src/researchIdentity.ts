@@ -109,8 +109,20 @@ export function documentKey(i: Pick<SourceIdentity, 'namespace' | 'family' | 'do
     : i.document_id;
   return `${i.namespace}:${i.family}:${suffix}`;
 }
-export function matchesDocumentNumber(expected: SourceIdentity, actual: SourceIdentity) {
-  return matchesNativeDocumentNumber(expected.document_number, actual, expected.olta?.kind === 'court');
+export type Issuer = Pick<SourceIdentity, 'kind' | 'agency'>;
+const agencyName = (s: string) => s.normalize('NFKC').replace(/\s+/g, '').replace(/^SupremeCourt$/i, '대법원');
+/** Compare signals present on both sides. An OLTA court row may omit the court tier. */
+export function compatibleIssuer(expected: Issuer, actual: Issuer) {
+  return (expected.kind === 'unknown' || actual.kind === 'unknown' || expected.kind === actual.kind)
+    && (!expected.agency || !actual.agency || agencyName(expected.agency) === agencyName(actual.agency));
+}
+/** Compare the provider's native document, not just its displayed number. */
+export function matchesListedIdentity(expected: SourceIdentity, actual: SourceIdentity) {
+  const key = documentKey(expected);
+  return !!key && key === documentKey(actual) && expected.status !== 'conflict' && actual.status !== 'conflict'
+    && matchesNativeDocumentNumber(expected.document_number, actual, expected.olta?.kind === 'court')
+    && compatibleIssuer(expected, actual)
+    && (!expected.date || !actual.date || documentDateIso(expected.date) === documentDateIso(actual.date));
 }
 /** Only after verifying the native key. Some OLTA court details omit the public case number. */
 export function matchesNativeDocumentNumber(expected: string | null, actual: SourceIdentity, allowMissingCourtNumber = true) {

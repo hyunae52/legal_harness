@@ -12,10 +12,10 @@ import { addCandidates, carryCandidates, confirmSearches, requiresCoreAdoption, 
 import { observeSearch } from './researchSearch.js';
 import { searchFamily, normalizedSearch, registerSearch } from './researchSearchScope.js';
 import { candidateRequirement, matchesStatuteRead } from './statuteRead.js';
-import { hasCompleteBody } from './researchBodyPolicy.js';
+import { conflictsWithCandidate, hasCompleteBody } from './researchBodyPolicy.js';
 import { splitDocument, storedBytes as bytes, verifyManifest, type DocumentManifest } from './researchStorage.js';
 import { researchProgress } from './researchProgress.js';
-import { documentKey, matchesDocumentNumber, matchesOltaLookup, object, short } from './researchIdentity.js';
+import { documentKey, matchesListedIdentity, matchesOltaLookup, object, short } from './researchIdentity.js';
 import { isNtsDocumentRead, retrievalOperation } from './retrievalOutcome.js';
 import { ResearchCapacityError, type CapacityReason } from './researchRecovery.js';
 import { profileRequirements, effectiveRequirements, assessRequirements, requirementMissing, type Requirement, type RequirementHistory } from './researchRequirements.js';
@@ -164,7 +164,8 @@ export class ResearchService {
           ambiguous_articles: e.ambiguous_articles })) } : {}),
       evidence: selectedIds ? evidence.filter(e => selectedIds.includes(e.evidence_id)) : evidence });
   }
-  private requirements(s: Session) { return effectiveRequirements(s.requirements, s.plan, s.revision, this.evidence(s)); }
+  private requirementEvidence(s: Session) { return this.evidence(s).filter(e => !conflictsWithCandidate(s.ledger.candidates, e)); }
+  private requirements(s: Session) { return effectiveRequirements(s.requirements, s.plan, s.revision, this.requirementEvidence(s)); }
   private requirementHistory(s: Session, records: Requirement[], event: RequirementHistory['event'], reason: string): RequirementHistory[] {
     if (s.requirement_history.length >= 128) throw this.capacity('ledger_bytes', s);
     // The event already records the revision transition and hashes the full arrays.
@@ -272,12 +273,11 @@ export class ResearchService {
             if (resolved && resolved.key !== documentKey(identity)) throw new ServiceError(409, 'CANDIDATE_DOCUMENT_MISMATCH');
           }
         }
-        if (ntsCandidates.length > 1 && !ntsCandidates.some(c => adapted.identity
-          && documentKey(adapted.identity) === c.key && matchesDocumentNumber(c.identity, adapted.identity)))
+        if (ntsCandidates.length > 1 && !ntsCandidates.some(c => adapted.identity && matchesListedIdentity(c.identity, adapted.identity)))
           throw new ServiceError(409, 'CANDIDATE_DOCUMENT_MISMATCH');
         if (expectedCandidate && !expectedCandidate.statute) {
           const identity = adapted.identity;
-          if (!identity || documentKey(identity) !== expectedCandidate.key || !matchesDocumentNumber(expectedCandidate.identity, identity))
+          if (!identity || !matchesListedIdentity(expectedCandidate.identity, identity))
             throw new ServiceError(409, 'CANDIDATE_DOCUMENT_MISMATCH');
           if (identity.olta?.kind === 'court' && !identity.document_number && expectedCandidate.identity.document_number) {
             identity.document_number = expectedCandidate.identity.document_number;
@@ -373,6 +373,7 @@ export class ResearchService {
         || input.issue_ids.some(id => !old.plan.issues.some(i => i.id === id))) throw new ServiceError(400, 'RESEARCH_INVALID_ARGUMENTS');
       for (const id of input.evidence_ids) {
         const e = old.evidence.find(e => e.evidence_id === id), manifest = old.manifests.find(m => m.manifest_id === e?.manifest_id);
+        if (e && conflictsWithCandidate(old.ledger.candidates, e)) throw new ServiceError(409, 'CANDIDATE_DOCUMENT_MISMATCH');
         if (!e || !manifest?.complete || !verifyManifest(manifest, old.evidence)
           || manifest.evidence_ids.some(part => !input.evidence_ids.includes(part))) throw new ServiceError(409, 'RESEARCH_REUSE_INCOMPLETE');
       }
@@ -411,7 +412,7 @@ export class ResearchService {
       }
       if (input.requirement_assessments) {
         if (old.manifests.some(m => !verifyManifest(m, old.evidence))) throw new ServiceError(409, 'RESEARCH_MANIFEST_INVALID');
-        const requirements = assessRequirements(old.requirements, input.requirement_assessments, old.plan, old.revision, this.evidence(old));
+        const requirements = assessRequirements(old.requirements, input.requirement_assessments, old.plan, old.revision, this.requirementEvidence(old));
         if (digest(requirements) === digest(old.requirements)) return this.view(old);
         const next = { ...old, requirements, state_version: old.state_version + 1, last_review: null,
           requirement_history: this.requirementHistory(old, requirements, 'assessment', input.requirement_assessments.map(a => a.reason).join('\n').slice(0, 2000)) };

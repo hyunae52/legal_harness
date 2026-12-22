@@ -1,7 +1,7 @@
 import type { Plan, ReviewInput, ScopeAssessmentInput } from './researchContracts.js';
 import type { ResearchAttempt, ResearchEvidence } from './researchEvidence.js';
 import { researchCoverage, type Coverage } from './researchCoverage.js';
-import { isInvestigated, hasCompleteBody } from './researchBodyPolicy.js';
+import { conflictsWithCandidate, isInvestigated, hasCompleteBody } from './researchBodyPolicy.js';
 
 type Finding = { code: string; severity: 'blocked' | 'needs_info'; issue_id?: string; scope_track_id?: string; detail: string };
 type Track = NonNullable<Plan['scope_review']>['tracks'][number];
@@ -58,6 +58,7 @@ export function inspectScopeCompletion(input: ReviewInput, plan: Plan, evidence:
       if (!receipt) invalidate(`evidence_not_found:${evidenceId}`);
       else if (!track.issue_id || !receipt.issue_ids.includes(track.issue_id)) invalidate(`evidence_scope_mismatch:${evidenceId}`);
       else if (!hasCompleteBody(receipt)) invalidate(`evidence_incomplete:${evidenceId}`);
+      else if (conflictsWithCandidate(coverage.candidates, receipt)) invalidate(`evidence_candidate_mismatch:${evidenceId}`);
       else if (!receipt.passages.every(p =>
         isInvestigated(coverage.effective_evidence, track.issue_id!, receipt, p.article))) invalidate(`article_research_required:${evidenceId}`);
     }

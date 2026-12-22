@@ -3,7 +3,7 @@ import { digest, ServiceError } from './contracts.js';
 import type { Plan, RequirementAssessmentInput } from './researchContracts.js';
 import type { ResearchEvidence } from './researchEvidence.js';
 import { hasObservedBody, hasVersionedBody, isInvestigated } from './researchBodyPolicy.js';
-import { applyResearchProfiles, confirmedNoDisposal, hasNoRecordedDisposalDate, otherHomesDisposalDate, type ProfileAddition } from './researchProfiles.js';
+import { applyResearchProfiles, confirmedNoDisposal, disposalHistory, hasNoRecordedDisposalDate, otherHomesDisposalDate, separateDisposalDate, type ProfileAddition } from './researchProfiles.js';
 
 export interface Requirement {
   requirement_id: string; revision: number; issue_id: string; issue_question: string;
@@ -11,6 +11,8 @@ export interface Requirement {
   scope_status: 'current' | 'unmapped' | 'withdrawn'; status: 'unresolved' | 'required' | 'not_required_for_question';
   profile_key?: string; reason: string; assessment_issue_id?: string;
   profile_addition?: ProfileAddition;
+  /** Set on a bound, provided date in conflict. Kept on withdrawal, rebuilt on re-registration. */
+  had_disposal_conflict?: true;
   basis?: { kind: 'profile'; profile_key: string } | { kind: 'source'; evidence_id: string; passage_id: string;
     version: string; quote_hash: string; start: number; end: number };
 }
@@ -34,7 +36,7 @@ function alignDisposalIssues(input: Plan, previous: Requirement[]) {
   if (!incoming.length) return previous;
   const outgoing = [...current].filter(([id]) => !retained.has(id));
   return previous.map(r => {
-    if (retained.has(r.issue_id) || r.scope_status === 'unmapped' || !r.profile_addition
+    if (retained.has(r.issue_id) || r.scope_status === 'unmapped' || !(r.profile_addition || r.had_disposal_conflict)
       || r.basis?.kind !== 'profile' || r.target.kind !== 'date' || r.target.id !== otherHomesDisposalDate) return r;
     const question = current.get(r.issue_id);
     const matches = incoming.filter(issue => normal(issue.question) === question);
@@ -45,8 +47,7 @@ function alignDisposalIssues(input: Plan, previous: Requirement[]) {
 
 export function profileRequirements(input: Plan, revision: number, previous: Requirement[] = []) {
   const aligned = alignDisposalIssues(input, previous);
-  // A registered profile key identifies the rule, not who supplied the role.
-  // Remember additions across plan round trips only while the placeholder is untouched.
+  // Remember server additions across plan round trips only while the placeholder is untouched.
   const additions = new Map<string, ProfileAddition>();
   if (hasNoRecordedDisposalDate(input)) {
     const hasDate = input.event_dates.some(d => d.role === otherHomesDisposalDate);
@@ -64,11 +65,28 @@ export function profileRequirements(input: Plan, revision: number, previous: Req
   return { plan, requirements: makeRequirements(plan, revision, aligned, additions) };
 }
 
+/** An explicit negative history and a provided disposal date cannot both be
+ * accepted for the same transaction. Keep the original records for correction. */
+export function disposalConflict(plan: Plan, usage?: { issue_id: string; date_roles: ReadonlySet<string> }) {
+  if (disposalHistory(plan) !== 'none') return;
+  const date = plan.event_dates.find(d => d.role === otherHomesDisposalDate && d.basis === 'provided');
+  if (!date) return;
+  const unbound = !plan.issues.some(i => i.required_date_roles.includes(otherHomesDisposalDate));
+  const issue_ids = plan.issues.filter(i => i.required_fact_ids.includes('housing_timeline')
+    && (i.required_date_roles.includes(otherHomesDisposalDate) || (unbound && i.profile === 'temporary_two_homes')
+      || (usage?.issue_id === i.id && usage.date_roles.has(otherHomesDisposalDate)))).map(i => i.id);
+  if (issue_ids.length) return { date, issue_ids };
+}
+
 function withdrawnByProfile(r: Requirement, plan: Plan) {
-  return r.profile_addition && r.target.kind === 'date' && r.target.id === otherHomesDisposalDate
-    && r.basis?.kind === 'profile' && confirmedNoDisposal(plan)
-    && plan.issues.some(i => i.id === r.issue_id && i.profile === 'temporary_two_homes'
-      && !i.required_date_roles.includes(otherHomesDisposalDate));
+  if (r.target.kind !== 'date' || r.target.id !== otherHomesDisposalDate || r.basis?.kind !== 'profile'
+    || !plan.issues.some(i => i.id === r.issue_id && i.profile === 'temporary_two_homes'
+      && !i.required_date_roles.includes(otherHomesDisposalDate))) return false;
+  if (separateDisposalDate(plan)) return true;
+  // An explicit correction removes both the issue link and the event. Even a
+  // blank unknown event can be a caller's own requirement and must survive.
+  return confirmedNoDisposal(plan) && (!!r.profile_addition
+    || (r.had_disposal_conflict === true && !plan.event_dates.some(d => d.role === otherHomesDisposalDate)));
 }
 
 type RequirementTarget = Pick<Requirement, 'issue_id' | 'issue_question' | 'target' | 'description'>;
@@ -122,20 +140,25 @@ export function makeRequirements(plan: Plan, revision: number, previous: Require
       issue_id: issue.id, issue_question: issue.question, target: { kind, id }, description: kind === 'fact' ? descriptions.get(id)! : id,
     }))));
   const { matches, used } = matchPriorRequirements(targets, previous);
+  const conflict = disposalConflict(plan);
   const out = targets.map((target): Requirement => {
     const { issue_id, target: { kind, id } } = target;
     const profile = registeredProfile(issues.get(issue_id)!, kind, id);
-    const added = profile && kind === 'date' && id === otherHomesDisposalDate && additions?.get(issue_id);
+    const disposal = profile && kind === 'date' && id === otherHomesDisposalDate;
+    const added = disposal && additions?.get(issue_id);
     return { ...target, requirement_id: matches.get(target)?.requirement_id ?? randomUUID(), revision,
       scope_status: 'current', status: profile ? 'required' : 'unresolved',
       ...(added ? { profile_addition: added } : {}),
+      ...(disposal && conflict?.issue_ids.includes(issue_id) ? { had_disposal_conflict: true } : {}),
       ...(profile ? { profile_key: profile, basis: { kind: 'profile', profile_key: profile } as const } : {}),
       reason: profile ? '서버가 등록한 사건 연혁 확인 항목입니다.' : '법적 필요성은 원문과 질문 범위로 평가해야 합니다.' };
   });
   for (const old of previous.filter(r => !used.has(r.requirement_id))) {
     if (withdrawnByProfile(old, plan)) {
       out.push({ ...old, revision, scope_status: 'withdrawn', status: 'not_required_for_question',
-        reason: '세대 연혁에서 다른 주택 처분 이력이 없다고 명시해 프로필이 추가한 처분일 확인 항목을 철회했습니다.' });
+        reason: separateDisposalDate(plan) ? '처분일이 별도 거래 쟁점에 재배정되어 이 주택 쟁점의 날짜 연결을 철회했습니다.'
+          : old.had_disposal_conflict ? '처분 이력 없음과 충돌했던 처분일과 해당 쟁점의 날짜 연결을 계획에서 모두 삭제해 요건을 철회했습니다.'
+          : '세대 연혁에서 다른 주택 처분 이력이 없다고 명시해 프로필이 추가한 처분일 확인 항목을 철회했습니다.' });
       continue;
     }
     // Renaming/deleting a declaration cannot silently discharge an unresolved condition.

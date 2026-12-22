@@ -68,13 +68,15 @@ export function statuteHeader(text: string) {
   };
 }
 
-function isArticleReference(line: RegExpExecArray) {
+function articleLineKind(line: RegExpExecArray) {
   const title = line[0].slice(line[1].length).trim();
-  // A particle after a parenthesized title continues the sentence, even
-  // when it ends with another parenthesis or follows a blank paragraph.
-  return /^\([^()]*\)[가-힣]/.test(title) || /^(?:제\s*\d+\s*[항호]|각\s*호(?:의|\s|$)|이하에서)/.test(title)
-    || /[.!?]$/.test(title);
+  if (/^\([^()]*\)[가-힣]/.test(title) || /[.!?]$/.test(title) || /^제\s*\d+\s*[항호]$/.test(title)) return 'reference';
+  // The renderer drops title delimiters. A paragraph reference with more
+  // words can be either a title or the start of a sentence in the body.
+  return /^(?:제\s*\d+\s*[항호]|각\s*호(?:의|\s|$)|이하에서)/.test(title) ? 'ambiguous' : 'heading';
 }
+
+const afterBlankLine = (text: string, at: number) => /\r?\n\r?\n$/.test(text.slice(Math.max(0, at - 4), at));
 
 function followsArticle(previous: RegExpExecArray, current: RegExpExecArray) {
   // The renderer emits articles in order. A branch can start at 의2, and
@@ -85,15 +87,22 @@ function followsArticle(previous: RegExpExecArray, current: RegExpExecArray) {
 }
 
 function mainHeadings(text: string, singleArticle: boolean, ambiguous: Set<string>, headerEnd = 0) {
-  // A title can start with 제1항. Only the first line after the metadata
-  // gets that exception, since unnumbered decrees can cite articles later.
-  const lines = [...text.matchAll(articleHeading)].filter((line, i) =>
-    !isArticleReference(line) || (i === 0 && !text.slice(headerEnd, line.index).trim()));
+  // Only a JO lookup identifies a specific article independently of its
+  // heading. An unnumbered decree can itself begin with a citation.
+  const lines = [...text.matchAll(articleHeading)].filter((line, i) => {
+    const kind = articleLineKind(line);
+    return kind === 'heading' || (singleArticle ? i === 0 && !text.slice(headerEnd, line.index).trim() : kind === 'ambiguous');
+  });
+  if (!singleArticle && headerEnd && lines.length && text.slice(headerEnd, lines[0].index).trim()) return [];
   const headings: RegExpExecArray[] = [];
   for (const line of lines) {
     const previous = headings.at(-1);
-    if (!previous || (followsArticle(previous, line) && /\r?\n\r?\n$/.test(text.slice(Math.max(0, line.index - 4), line.index))))
-      headings.push(line);
+    if (previous && (!followsArticle(previous, line) || !afterBlankLine(text, line.index))) continue;
+    if (!singleArticle && articleLineKind(line) === 'ambiguous') {
+      if (previous) ambiguous.add(previous[1]);
+      ambiguous.add(line[1]);
+    }
+    headings.push(line);
   }
   if (singleArticle || lines.length === headings.length) return headings;
   // A separately rendered article disambiguates an earlier reference to it.
@@ -150,7 +159,9 @@ export function statuteText(result: Record<string, unknown>, jo: unknown):
       const separator = /^\r?\n\r?\n/.exec(text.slice(headerEnd));
       const start = headerEnd + (separator?.[0].length ?? 0);
       const body = text.slice(start).split(providerHint, 1)[0].trimEnd();
-      if (separator && body && !/^(?:부칙|제\s*\d+\s*(?:편|장|절|관|조)|목차|\[|⚠️|ℹ️|→)/.test(body.trimStart())) {
+      const first = body.matchAll(articleHeading).next().value;
+      const openingReference = first?.index === 0 && articleLineKind(first) === 'reference';
+      if (separator && body && (openingReference || !/^(?:부칙|제\s*\d+\s*(?:편|장|절|관|조)|목차|\[|⚠️|ℹ️|→)/.test(body.trimStart()))) {
         ranges.push({ index, text, start, end: start + body.length });
         return { name, version, unnumbered: true, scope: partial ? 'partial' : 'body_returned', ranges };
       }
@@ -206,17 +217,25 @@ export function decisionText(result: Record<string, unknown>, args: Record<strin
     // or [2] belongs to the preceding section, including its exact line breaks.
     const sections = [...text.matchAll(section)].flatMap(m => {
       const kind = decisionSections.get((m[1] ?? m[2] ?? m[3] ?? m[4] ?? m[5]).replace(/\s+/g, ''));
-      return kind ? [{ kind, topLevel: !!m[4], index: m.index, start: m.index + m[0].length }] : [];
+      return kind ? [{ kind, field: m[4], index: m.index, start: m.index + m[0].length }] : [];
     });
-    let inOpinion = false;
+    // The renderer separates its fields by a blank line. Bracketed headings
+    // belong to the enclosing field, even when a summary quotes another case.
+    // korean-law-mcp 4.15.58 formatPrecedentText ends 전문 with one newline
+    // and summaries/references with two. Recheck tests/source-policy.test.mjs
+    // on upgrades: a quoted 전문: can otherwise look like the final field.
+    const summaryOnly = precedent && afterBlankLine(text, text.length);
+    let outer: string | undefined;
     for (let n = 0; n < sections.length; n++) {
-      const { kind, topLevel, start } = sections[n], end = sections[n + 1]?.index ?? text.length;
-      if (kind !== 'reason' && kind !== 'order') inOpinion = kind === 'opinion';
-      if (kind === 'references' || !text.slice(start, end).trim()) continue;
+      const { kind, field, index: at, start } = sections[n], end = sections[n + 1]?.index ?? text.length;
+      const opinionField = !precedent || (field === '전문' && (!outer || !summaryOnly));
+      if (field && (!n || afterBlankLine(text, at)) && outer !== 'opinion'
+        && (kind !== 'opinion' || opinionField)) outer = kind;
+      if (outer === 'references' || kind === 'references' || !text.slice(start, end).trim()) continue;
       // Only an opinion, its reasons, or a separately rendered reply/reason
       // establishes a body. Orders and questions remain inspectable context.
-      if (kind === 'opinion' || (kind === 'reason' && inOpinion)
-        || (!precedent && topLevel && (kind === 'reason' || kind === 'reply'))) hasBody = true;
+      if ((outer === 'opinion' && (kind === 'opinion' || kind === 'reason'))
+        || (!precedent && outer === kind && (kind === 'reason' || kind === 'reply'))) hasBody = true;
       ranges.push({ index, text, start, end });
     }
   }
