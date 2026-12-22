@@ -188,7 +188,8 @@ export function effectiveRequirements(records: Requirement[], plan: Plan, revisi
         && e.document_version === basis.version && p?.body_scope === 'body_returned'
         && (r.status !== 'not_required_for_question' || isInvestigated(evidence, scopeId, e, p.article))
         && digest(p.text.slice(basis.start, basis.end)) === basis.quote_hash);
-    return valid ? r : { ...r, status: 'unresolved' as const, reason: '필요성 근거가 현재 revision·원문·쟁점에 유효하지 않습니다.' };
+    return valid ? r : { ...r, ...(r.scope_status === 'withdrawn' ? { scope_status: 'unmapped' as const } : {}),
+      status: 'unresolved' as const, reason: '필요성 근거가 현재 revision·원문·쟁점에 유효하지 않습니다.' };
   });
 }
 

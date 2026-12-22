@@ -58,6 +58,7 @@ export function inspectScopeCompletion(input: ReviewInput, plan: Plan, evidence:
       if (!receipt) invalidate(`evidence_not_found:${evidenceId}`);
       else if (!track.issue_id || !receipt.issue_ids.includes(track.issue_id)) invalidate(`evidence_scope_mismatch:${evidenceId}`);
       else if (!hasCompleteBody(receipt)) invalidate(`evidence_incomplete:${evidenceId}`);
+      else if (receipt.identity?.status === 'conflict') invalidate(`evidence_identity_conflict:${evidenceId}`);
       else if (conflictsWithCandidate(coverage.candidates, receipt)) invalidate(`evidence_candidate_mismatch:${evidenceId}`);
       else if (!receipt.passages.every(p =>
         isInvestigated(coverage.effective_evidence, track.issue_id!, receipt, p.article))) invalidate(`article_research_required:${evidenceId}`);

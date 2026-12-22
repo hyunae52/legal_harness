@@ -5,7 +5,7 @@ import type { Plan, IssueAnalysisInput } from './researchContracts.js';
 import type { ResearchAttempt, ResearchEvidence } from './researchEvidence.js';
 import { compatibleIssuer, documentDateIso, documentKey, isNonTaxDecisionDomain } from './researchIdentity.js';
 import { normalizedSearch, attemptSignature, type SearchFamily } from './researchSearchScope.js';
-import { promoteCandidate, carryCandidates, rebuildCandidates, requiresCoreAdoption, singlePageIssues, type Candidate, type CandidateLedger } from './researchCandidates.js';
+import { matchesAmendmentHit, promoteCandidate, carryCandidates, rebuildCandidates, requiresCoreAdoption, singlePageIssues, type Candidate, type CandidateLedger } from './researchCandidates.js';
 export { addCandidates, promoteCandidate, carryCandidates, requiresCoreAdoption, type Candidate, type CandidateLedger } from './researchCandidates.js';
 import { OLTA_LIST_DEFAULT_LIMIT } from './retrievalOutcome.js';
 
@@ -60,8 +60,10 @@ export function candidateRead(candidate: Candidate, evidence: ResearchEvidence[]
   const articles = new Set<string>();
   const missing = new Map<string | undefined, string[]>();
   if (!statute) {
-    if (!bodies.length) missing.set(undefined, issueIds);
-    return { bodies, articles, missing };
+    const scoped = bodies.filter(e => e.issue_ids.some(id => issueIds.includes(id)));
+    const uncovered = issueIds.filter(id => !scoped.some(e => e.issue_ids.includes(id)));
+    if (uncovered.length) missing.set(undefined, uncovered);
+    return { bodies: scoped, articles, missing };
   }
   const scoped = bodies.filter(e => e.issue_ids.some(id => issueIds.includes(id)));
   for (const id of issueIds) {
@@ -79,7 +81,9 @@ export function candidateRead(candidate: Candidate, evidence: ResearchEvidence[]
 function bodyRequest(candidate: Candidate, issueIds: string[], article?: string): Omit<ResearchStep, 'obligation_id'> | null {
   const i = candidate.identity;
   if (!documentKey(i) || (i.olta && i.status === 'conflict')) return null;
-  const request = candidate.statute ? { tool: 'get_law_text', arguments: { mst: candidate.statute.mst, ...(article ? { jo: article } : {}) } }
+  const request = candidate.statute ? { tool: 'get_law_text', arguments: { mst: candidate.statute.mst,
+    ...(candidate.statute.upcoming && candidate.statute.effective_date ? { efYd: candidate.statute.effective_date } : {}),
+    ...(article ? { jo: article } : {}) } }
     : i.namespace === 'nts' ? { tool: 'get_tax_document', arguments: { ntst_dcm_id: i.document_id, include_full_text: true, detail: 'full', body_limit: 200000 } }
     : i.namespace === 'moleg' && (i.family === 'precedent' || isNonTaxDecisionDomain(i.family))
       ? { tool: 'get_decision_text', arguments: { domain: i.family, id: i.document_id, full: true } }
@@ -194,6 +198,8 @@ export function researchCoverage(plan: Plan, revision: number, evidence: Researc
             obligation.attempt_ids.push(...selectedIds);
             for (const [hitKey, attempt] of keys) {
               if (hitKey === key) continue;
+              const hit = attempt.search?.hits.find(h => h.key === hitKey);
+              if (purpose === 'amendment' && hit && !matchesAmendmentHit(attempt, hit, anchor.name)) continue;
               const c = ledger.candidates.find(c => c.key === hitKey);
               if (!c) continue;
               promoteCandidate(c, purpose, attempt, issue.id, confirmed);
@@ -363,6 +369,7 @@ export function researchCoverage(plan: Plan, revision: number, evidence: Researc
       const retry = retryState(current.filter((a, i) => {
         if (i <= since || a.tool !== request.tool || a.arguments_hash !== hash) return false;
         if (candidate.statute) return ids.every(id => a.issue_ids.includes(id));
+        if (!ids.some(id => a.issue_ids.includes(id))) return false;
         const issuer = a.status === 'completed' && a.evidence_id ? readIssuers.get(a.evidence_id) : undefined;
         return !issuer || compatibleIssuer(candidate.identity, issuer);
       }), now);

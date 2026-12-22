@@ -118,7 +118,8 @@ export function inspectResearch(input: ReviewInput, plan: Plan, evidence: Resear
       if (counter.disposition === 'resolved' && !counter.resolution_citations?.length) gap('COUNTER_RESOLUTION_SOURCE_REQUIRED', counter.evidence_id);
       for (const citation of counter.resolution_citations ?? []) checkCitation(citation, 'counter_resolution');
     }
-    const counters = coverage.effective_evidence.filter(e => e.purpose === 'counter' && e.issue_ids.includes(issue.id) && e.body_scope !== 'discovery_only');
+    const counters = coverage.effective_evidence.filter(e => e.purpose === 'counter' && e.issue_ids.includes(issue.id)
+      && e.body_scope !== 'discovery_only' && !conflictsWithCandidate(coverage.candidates, e));
     const counterSearch = obligations.filter(o => o.purpose === 'counter');
     if (!counterSearch.length || counterSearch.some(o => !isCoverageComplete(o))) gap('COUNTER_RESEARCH_REQUIRED', '반대 검색 수행 범위를 확인하세요. 정상 0건은 반례 부재의 증명이 아닙니다.');
     for (const counter of counters) if (!counterIds.includes(counter.evidence_id)) gap('COUNTER_NOT_ADDRESSED', counter.evidence_id);

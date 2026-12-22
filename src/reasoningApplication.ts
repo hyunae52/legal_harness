@@ -90,7 +90,7 @@ export function inspectApplication(a: IssueAnalysisInput, plan: Plan, evidence: 
   }
   const dates = new Set([...newDateRoles(a), ...a.timing.date_roles]);
   for (const c of a.claims) for (const id of c.fact_ids) usedFacts.add(id);
-  for (const r of requirements.filter(r => (r.assessment_issue_id ?? r.issue_id) === a.issue_id && r.status === 'not_required_for_question')) {
+  for (const r of requirements.filter(r => r.scope_status === 'current' && (r.assessment_issue_id ?? r.issue_id) === a.issue_id && r.status === 'not_required_for_question')) {
     if (r.target.kind === 'fact' ? usedFacts.has(r.target.id) : dates.has(r.target.id)) block('ELEMENT_EXCLUDED_REQUIREMENT_USED', r.requirement_id, { kind: 'requirement', id: r.requirement_id });
   }
 }
