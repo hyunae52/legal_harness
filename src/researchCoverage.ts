@@ -289,19 +289,25 @@ export function researchCoverage(plan: Plan, revision: number, evidence: Researc
   const history = current.flatMap(a => a.confirmed_pages ?? []);
   const accepted = [...out.obligations, ...history];
   const confirmed = [...history, ...out.obligations.filter(complete)];
-  const identityStart = (c: Candidate) => c.identity_since ? current.findIndex(a => a.attempt_id === c.identity_since) : -1;
-  // Different issues may confirm the same corrected day in separate searches.
-  // A published prefix enters accepted_in before its last page is validated.
+  const positions = new Map(current.map((a, i) => [a.attempt_id, i]));
+  const identityStart = (c: Candidate) => c.identity_since ? positions.get(c.identity_since) ?? -1 : -1;
   const correctionIndex = (c: Candidate, issue: string, failed: number) => {
     const since = identityStart(c), day = documentDateIso(c.identity.date);
     if (since <= failed || !day || c.identity.status === 'conflict') return -1;
+    const hasCorrectedHit = (id: string) => {
+      const index = positions.get(id);
+      if (index === undefined || index <= failed) return false;
+      const a = current[index];
+      return a.search?.status === 'complete' && c.accepted_in?.[id]?.includes(a.issue_ids.indexOf(issue))
+        && a.search.hits.some(h => h.key === c.key && documentDateIso(h.identity.date) === day);
+    };
+    // Order corrections by the page that completed the listing. Another issue
+    // may have established this version between the matching hit and that page.
     for (let i = since; i < current.length; i++) {
       const a = current[i];
-      if (!c.accepted_in?.[a.attempt_id]?.includes(a.issue_ids.indexOf(issue)) || a.search?.status !== 'complete'
-        || !a.search.hits.some(h => h.key === c.key && documentDateIso(h.identity.date) === day)) continue;
-      if (singlePageIssues(a)?.includes(issue)) return i;
-      const pages = confirmed.find(o => o.issue_id === issue && o.document_key !== c.key && o.attempt_ids.includes(a.attempt_id));
-      if (pages) return current.findIndex(p => p.attempt_id === pages.attempt_ids.at(-1));
+      if (singlePageIssues(a)?.includes(issue) && hasCorrectedHit(a.attempt_id)) return i;
+      if (confirmed.some(o => o.issue_id === issue && o.document_key !== c.key
+        && o.attempt_ids.at(-1) === a.attempt_id && o.attempt_ids.some(hasCorrectedHit))) return i;
     }
     return -1;
   };
