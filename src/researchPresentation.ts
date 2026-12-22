@@ -125,6 +125,7 @@ export function presentResearch(
         revision: state.revision, state_version: state.state_version, view: input.view, offset: end } : null } };
   }
   const progress = state.retrieval_progress ?? {}, interview = state.interview ?? {};
+  const nextStep = retrievalAllowed && progress.state !== 'waiting_for_retry' ? progress.next_step : null;
   const assessingRequirements = interview.next_action === 'assess_requirements';
   const out: RecordValue = { ...head, response_mode: 'summary', recovery: state.recovery,
     ...(state.model_review ? { model_review: { ...pick(state.model_review, ['status', 'result', 'reviewer', 'review_number', 'accepted_count', 'remaining']),
@@ -133,7 +134,7 @@ export function presentResearch(
     ...(state.job ? { job: state.job } : {}), ...(state.replayed ? { replayed: true } : {}),
     retrieval_progress: { ...pick(progress, ['state', 'pending_search_count', 'source_gap_count', 'retry_after_ms']),
       missing_body_candidate_count: progress.missing_body_candidate_ids?.length ?? 0,
-      next_step: available.includes('retrieve') ? progress.next_step : null,
+      next_step: nextStep,
       retrieval_allowed: available.includes('retrieve') },
     interview: { ...pick(interview, ['next_action', 'next_question', 'unresolved_count', 'assessment_pending_count', 'coverage', 'fact_verification', 'legal_verification']),
       details_view: 'requirements' },
@@ -153,7 +154,7 @@ export function presentResearch(
     pending: Boolean(state.pending),
     reviewCurrent: Boolean((state.last_review?.current && state.last_review?.status !== 'blocked') || state.ready_for_answer),
     retrievalAllowed: assessingRequirements ? requirementRetrievalAllowed : retrievalAllowed,
-    hasNextStep: Boolean(progress.next_step),
+    hasNextStep: Boolean(nextStep),
     retryAfterMs: progress.retry_after_ms,
     anchorPending,
     evidenceCount: currentEvidenceCount,

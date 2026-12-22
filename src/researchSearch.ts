@@ -1,12 +1,12 @@
 import { digest } from './contracts.js';
 import { object, short, contents, identityFromDocument, documentKey, type SourceIdentity,
   isNonTaxDecisionDomain, nonTaxDecisionDomains, nonTaxDecisionIdentity, type NonTaxDecisionDomain } from './researchIdentity.js';
-import { shortened } from './providerText.js';
+import { documentDateIso, shortened } from './providerText.js';
 import { OUTCOME_META, OUTCOME_VERSION, ordinaryNtsList, ordinaryLawList } from './retrievalOutcome.js';
-import { normalizedSearch, searchFamily, type SearchFamily } from './researchSearchScope.js';
+import { normalizedSearch, normalizeQuery, searchFamily, type SearchFamily } from './researchSearchScope.js';
 
 export interface SearchHit { key: string; identity: SourceIdentity; title: string; related_laws: string; source_url: string | null;
-  statute?: { law_id: string; mst: string; name: string; effective_date: string | null; upcoming?: true } }
+  statute?: { law_id: string; mst: string; name: string; effective_date: string | null; upcoming?: true; linked_names?: string[] } }
 export interface SearchObservation {
   family: SearchFamily | 'mixed' | 'unknown'; namespace: string; query: string; filters: Record<string, unknown>;
   signature: string; status: 'complete' | 'partial' | 'failed'; error_code?: string;
@@ -54,6 +54,46 @@ function decisionList(domain: NonTaxDecisionDomain, text: string, page: number) 
     hits.push({ key, identity, title: row[2].slice(0, 1000), related_laws: '', source_url: short(fields.get('링크'), 1024) });
   }
   return { total, hits };
+}
+
+/** The pinned renderer names a successor even when the old title has no row.
+ * Trust the link only if both identifiers and the new name agree with a listed row. */
+function lawNotices(text: string, query: string, current: SearchHit[]): SearchHit[] | undefined {
+  const lines = text.split(/\r?\n/).map(line => line.trimStart());
+  for (const line of lines.filter(l => l.startsWith('📛'))) {
+    const link = /^📛 「([^」]+)」은\(는\) 옛 법령명입니다 — 제명이 바뀌어 현행은 「([^」]+)」\(법령ID (\d+), MST (\d+)\)입니다\./.exec(line);
+    if (!link || ![link[1], link[2]].some(name => normalizeQuery(name) === query)) return;
+    const successor = current.find(h => h.statute?.law_id === link[3] && h.statute.mst === link[4])?.statute;
+    if (!successor || successor.name !== link[2].trim()) return;
+    successor.linked_names = [link[1].trim()];
+  }
+
+  const upcoming: SearchHit[] = [];
+  for (const line of lines.filter(l => l.startsWith('🔜'))) {
+    // korean-law-mcp 4.15.58 coalesces all dates of an MST into one
+    // note. Only the first day is repeated in its sample get_law_text call.
+    const notice = /, 시행 ([^)]+)\) — 시행예정본 조문: get_law_text\(mst="(\d+)", efYd="(\d{8})"\)/.exec(line);
+    const rename = /^🔜\s*제명변경 예정:\s*「([^」]+)」\s*→\s*「([^」]+)」/.exec(line);
+    const name = (rename ? rename[2] : /「([^」]+)」/.exec(line)?.[1])?.trim();
+    if (!notice || !name) return;
+    const [, schedule, mst, first] = notice;
+    const dates = schedule.split(/\s*·\s*/).map(d => documentDateIso(d)?.replaceAll('-', ''));
+    if (dates[0] !== first || new Set(dates).size !== dates.length) return;
+    const prior = current.filter(h => h.statute?.name === (rename?.[1].trim() ?? name));
+    const ids = new Set(prior.map(h => h.statute!.law_id));
+    if (ids.size > 1 || (rename && !ids.size)) return;
+    const lawId = prior[0]?.statute?.law_id ?? '';
+    const linked = new Set(prior.flatMap(h => [h.statute!.name, ...(h.statute!.linked_names ?? [])]));
+    linked.delete(name);
+    for (const day of dates) {
+      if (!day) return;
+      const identity = identityFromDocument({ id: (lawId || 'upcoming') + '/' + mst + '/' + day }, 'moleg', 'statute');
+      identity.kind = 'other'; identity.status = 'observed';
+      upcoming.push({ key: documentKey(identity)!, identity, title: (name + ' [시행예정]').slice(0, 1000), related_laws: '', source_url: null,
+        statute: { law_id: lawId, mst, name, effective_date: day, upcoming: true, ...(linked.size ? { linked_names: [...linked] } : {}) } });
+    }
+  }
+  return upcoming;
 }
 
 export function observeSearch(tool: string, args: Record<string, unknown>, response: unknown): SearchObservation {
@@ -118,22 +158,10 @@ export function observeSearch(tool: string, args: Record<string, unknown>, respo
         // Keep the provider's full display label in title. Strip only its known status suffixes from the matching name.
         statute: { law_id: m[2].trim(), mst: m[3].trim(), name: m[1].trim().replace(/[ \t]+(?:\[현행\]|⚠\uFE0F?\[연혁-과거버전\])$/u, ''), effective_date: m[4] ?? null } });
     }
-    const currentHits = [...obs.hits];
-    for (const line of text.split(/\r?\n/).filter(l => l.trimStart().startsWith('🔜'))) {
-      const mst = /get_law_text\([^)]*mst="(\d+)"/.exec(line)?.[1];
-      const efYd = /get_law_text\([^)]*efYd="(\d{8})"/.exec(line)?.[1] ?? null;
-      const rename = /🔜\s*제명변경 예정:\s*「([^」]+)」\s*→\s*「([^」]+)」/.exec(line);
-      const oldName = rename?.[1]?.trim();
-      const name = (rename ? rename[2] : /「([^」]+)」/.exec(line)?.[1])?.trim();
-      if (!mst || !name) return obs;
-      const matchingIds = new Set(currentHits.filter(h => h.statute?.name === (oldName ?? name) && h.statute.law_id).map(h => h.statute!.law_id));
-      const lawId = matchingIds.size === 1 ? [...matchingIds][0] : '';
-      const identity = identityFromDocument({ id: (lawId || 'upcoming') + '/' + mst }, 'moleg', 'statute');
-      identity.kind = 'other'; identity.status = 'observed';
-      obs.hits.push({ key: documentKey(identity)!, identity, title: `${name} [시행예정]`.slice(0, 1000), related_laws: '', source_url: null,
-        statute: { law_id: lawId, mst, name, effective_date: efYd, upcoming: true } });
-      extraHits++;
-    }
+    const upcoming = lawNotices(text, obs.query, obs.hits);
+    if (!upcoming) return obs;
+    extraHits = upcoming.length;
+    obs.hits.push(...upcoming);
     obs.total = Number(header[1]) + extraHits;
   } else if (tool === 'search_decisions' && typeof args.domain === 'string' && isNonTaxDecisionDomain(args.domain)) {
     // Exact-number scans and provider-specific options have different search scopes.

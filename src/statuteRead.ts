@@ -31,9 +31,22 @@ function observedEnactment(e: ResearchEvidence, key: string, name: string, versi
     && lookup.name === name && e.document_version !== 'unknown' && (!version || e.document_version === version);
 }
 
+/** Compare the enactment actually returned (including resolved history). Law IDs
+ * are not MSTs. One MST may explicitly list several separate effective dates. */
+export function conflictsWithStatute(candidates: Candidate[], e: ResearchEvidence) {
+  const mst = (e.statute_anchor ?? e.statute_lookup)?.mst;
+  if (!mst) return false;
+  const listed = candidates.filter(c => c.statute?.mst === mst && c.discovery_role !== 'exploratory' && c.state !== 'out_of_current_scope');
+  return listed.length > 0 && !listed.some(c => c.identity.status !== 'conflict' && matchesStatuteVersion(e, c.statute!));
+}
+
+function matchesStatuteVersion(e: ResearchEvidence, statute: Statute) {
+  return observedEnactment(e, 'moleg:statute:' + statute.mst, statute.name, statute.effective_date);
+}
+
 /** Only an article-bearing read can satisfy the amendment research obligation. */
 export function matchesStatuteCandidate(e: ResearchEvidence, statute: Statute) {
-  return !!e.statute_anchor && observedEnactment(e, 'moleg:statute:' + statute.mst, statute.name, statute.effective_date);
+  return !!e.statute_anchor && matchesStatuteVersion(e, statute);
 }
 
 /** Validate the requested lookup independently of amendment coverage. A verified
