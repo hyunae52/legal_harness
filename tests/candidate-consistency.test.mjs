@@ -289,24 +289,37 @@ for (const first of both) test('separate corrected listings recover a grouped re
   assert.deepEqual(researchCoverage(s.plan, s.revision, s.evidence, s.attempts).incomplete_attempts, []);
 });
 
-test('undated, provisional and post-read confirmations do not discharge an issue', async t => {
+for (const interleaved of [false, true]) test('a grouped read must follow the confirmed last page, with the other correction '
+  + (interleaved ? 'between pages' : 'before both pages'), async t => {
   const f = setup(t);
-  let s = await f.repeat(await groupedMismatch(f), ['case']);
+  let s = await groupedMismatch(f);
   const reread = state => f.read(state, 'get_tax_document', { ntst_dcm_id: id }, both);
-  const pending = state => assert.deepEqual(state.coverage.incomplete_attempts[0]?.issue_ids, ['extra']);
-  f.source.list = { ...ruling, productionDate: null };
-  s = await reread(await f.repeat(s, ['extra']));
-  pending(s);
+  const check = (state, missing) => {
+    const replay = researchCoverage(state.plan, state.revision, state.evidence, state.attempts);
+    for (const coverage of [state.coverage, replay])
+      assert.deepEqual(coverage.incomplete_attempts.map(a => a.issue_ids), missing);
+  };
+  if (!interleaved) {
+    s = await f.repeat(s, ['case']);
+    f.source.list = { ...ruling, productionDate: null };
+    s = await reread(await f.repeat(s, ['extra']));
+    check(s, [['extra']]);
+  }
   f.source.page = { total: 21, items: Array.from({ length: 20 }, (_, n) => ({ ...f.source.detail, ntstDcmId: n ? String(n) : id })) };
-  s = await reread(await f.repeat(s, ['extra']));
-  pending(s);
+  s = await f.repeat(s, ['extra']);
+  if (interleaved) {
+    f.source.page = undefined;
+    s = await f.repeat(s, ['case']);
+  }
+  s = await reread(s);
+  check(s, [['extra']]);
   const next = s.coverage.obligations.find(o => o.issue_id === 'extra' && o.family === 'administrative' && o.purpose === 'neutral').next_step;
   assert.equal(next.arguments.page, 2);
   f.source.page = { total: 21, items: [{ ...f.source.detail, ntstDcmId: '20' }] };
   s = await f.read(s, next.tool, next.arguments, ['extra']);
   // The completed listing is valid only now, after the earlier body read.
-  pending(s);
+  check(s, [['extra']]);
   s = await reread(s);
-  assert.deepEqual(s.coverage.incomplete_attempts, []);
-  assert.deepEqual(researchCoverage(s.plan, s.revision, s.evidence, s.attempts).incomplete_attempts, []);
+  assert.deepEqual(details(s).at(-1).issue_ids, both);
+  check(s, []);
 });
