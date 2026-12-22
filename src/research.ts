@@ -26,7 +26,7 @@ import type { WorkRetention } from './workAdmission.js';
 
 export const researchPolicyVersion = coveragePolicy;
 const defaults = { ttlMs: 1_800_000, maxSessions: 50, maxSessionsPerActor: 5, maxReceipts: 32, maxAttempts: 40,
-  maxSessionBytes: 1_048_576, maxTotalBytes: 8_388_608, receiptBytes: 131_072, metadataReserve: 8192,
+  maxSessionBytes: 1_048_576, maxRetainedBytes: 12_582_912, maxTotalBytes: 25_165_824, receiptBytes: 131_072, metadataReserve: 8192,
   bodyBytes: 655_360, ledgerBytes: 262_144, transientBytes: 4_194_304, yieldMs: 40_000 };
 export interface ResearchOptions { now?: () => number; limits?: Partial<typeof defaults>; policyVersion?: string;
   reasoningV2Enabled?: boolean;
@@ -62,6 +62,7 @@ export class ResearchService {
   constructor(private readonly provider: Pick<KoreanLawClient, 'callTool'> & { readonly retrievalOutcomeMode?: { enabled: boolean } },
     private readonly checkSources?: (input: unknown) => Promise<unknown>, private readonly options: ResearchOptions = {}) {
     this.now = options.now ?? Date.now; this.limits = { ...defaults, ...options.limits };
+    this.limits.maxRetainedBytes = Math.min(this.limits.maxRetainedBytes, this.limits.maxTotalBytes);
     this.policy = options.policyVersion ?? researchPolicyVersion;
     for (const v of Object.values(this.limits)) if (!Number.isSafeInteger(v) || v <= 0) throw Error('Invalid research limit');
   }
@@ -80,29 +81,40 @@ export class ResearchService {
     return bytes(s) + s.reservation + (this.options.reasoningV2Enabled ? Math.max(0, 98304 - bytes(s.reasoning ?? {})) : 0) + Math.max(0, 2048
       - bytes({ last_review: s.last_review, review_adopted_evidence_ids: s.review_adopted_evidence_ids }));
   }
-  private save(s: Session, commit = true) {
+  private save(s: Session, commit = true, completingToken?: string) {
     this.purge();
     // Fixed review slot permits a conditional review even after storage admission stops.
     const size = this.retainedSize(s);
-    const active = [...this.activeReservations.values()].reduce((n, r) => n + r.bytes
-      + (this.sessions.has(r.research_id) ? 0 : r.retainedBytes), 0);
-    const total = [...this.sessions.values()].filter(x => x.research_id !== s.research_id)
-      .reduce((n, x) => n + this.retainedSize(x), 0) + size + active
-      + (s.busy && this.activeReservations.has(s.busy) ? 0 : s.transient_reservation);
+    const otherRetained = [...this.sessions.values()].filter(x => x.research_id !== s.research_id)
+      .reduce((n, x) => n + this.retainedSize(x), 0);
+    const retained = otherRetained + size;
+    // Exclude the completing token on commit so a finished lookup never double-counts its own transient reservation.
+    const active = [...this.activeReservations.entries()].reduce((n, [token, r]) => token === completingToken ? n
+      : n + r.bytes + (this.sessions.has(r.research_id) ? 0 : r.retainedBytes), 0);
+    const transient = s.busy && this.activeReservations.has(s.busy) && s.busy !== completingToken ? 0 : s.transient_reservation;
+    const total = retained + active + transient;
     const reason: CapacityReason | null = s.evidence.length > this.limits.maxReceipts ? 'receipts'
       : bytes(s.evidence) > this.limits.bodyBytes ? 'body_bytes'
       : this.ledgerBytes(s) + s.reservation > this.limits.ledgerBytes ? 'ledger_bytes'
       : size > this.limits.maxSessionBytes ? 'session_bytes'
+      : retained > this.limits.maxRetainedBytes ? 'shared_bytes'
       : total > this.limits.maxTotalBytes ? active > 0 ? 'shared_reservation' : 'shared_bytes' : null;
     if (reason) throw this.capacity(reason, this.sessions.get(s.research_id));
     if (commit) this.sessions.set(s.research_id, s);
+  }
+  get limitsSummary() {
+    return { max_sessions: this.limits.maxSessions, max_retained_bytes: this.limits.maxRetainedBytes,
+      max_total_bytes: this.limits.maxTotalBytes, transient_bytes: this.limits.transientBytes };
   }
   private ledgerBytes(s: Session) { return bytes({ attempts: s.attempts, ledger: s.ledger, manifests: s.manifests, jobs: s.jobs,
     requirements: s.requirements, requirement_history: s.requirement_history }); }
   private recovery(s?: Session, reason?: CapacityReason) {
     const pending = Boolean(s?.busy), remaining = s ? Math.max(0, this.limits.maxAttempts - s.attempts.length) : 0;
+    const retainedTotal = [...this.sessions.values()].reduce((n, x) => n + this.retainedSize(x), 0);
     const hard = reason && reason !== 'shared_reservation';
-    const canRetrieve = Boolean(s && !pending && !hard && remaining > 0 && s.jobs.length < this.limits.maxAttempts
+    const hasSharedHeadroom = retainedTotal + this.limits.metadataReserve <= this.limits.maxRetainedBytes
+      && retainedTotal + this.limits.transientBytes <= this.limits.maxTotalBytes;
+    const canRetrieve = Boolean(s && !pending && !hard && hasSharedHeadroom && remaining > 0 && s.jobs.length < this.limits.maxAttempts
       && this.ledgerBytes(s) + this.limits.metadataReserve < this.limits.ledgerBytes);
     const actions = s ? ['read_stored_evidence'] : [];
     if (s && !pending) actions.push('review', 'answer_with_gaps', 'fix_input', 'assess_requirements', 'promote_independent_notice');
@@ -300,13 +312,13 @@ export class ResearchService {
         evidence: [...current.evidence, ...chunks], manifests: manifest ? [...current.manifests, manifest] : current.manifests,
         attempts: current.attempts.map(a => a.attempt_id === attempt.attempt_id ? observation : a) };
       if (manifest) this.options.beforeDocumentCommit?.();
-      this.save(this.confirmAdoptions(finished, observation)); // Commit adoptions with their evidence and attempts.
+      this.save(this.confirmAdoptions(finished, observation), true, token); // Commit adoptions with their evidence and attempts.
     } catch (e) {
       const current = this.owned(actor, id, revision, token);
       observation = { ...attempt, status: 'failed', error_code: safeCode(e), observed_at: new Date(this.now()).toISOString(),
         ...(e instanceof ResearchCapacityError ? { capacity_reason: e.capacity_reason } : {}) };
       this.save({ ...current, state_version: current.state_version + 1, transient_reservation: 0, reservation: 1024,
-        attempts: current.attempts.map(a => a.attempt_id === attempt.attempt_id ? observation : a) });
+        attempts: current.attempts.map(a => a.attempt_id === attempt.attempt_id ? observation : a) }, true, token);
     } finally {
       this.activeReservations.delete(token);
     }
