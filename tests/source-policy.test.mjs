@@ -91,6 +91,8 @@ test('only the outer opinion field establishes which nested reasons belong to th
     const result = await getPrecedentText({ fetchApi: async () => JSON.stringify({ PrecService: {
       법원명: '대법원', 사건명: '합성 판결', 사건번호: '2025두1', 선고일자: '20250301', ...fields,
     } }) }, args);
+    assert.match(result.content[0].text, fields.판례내용 ? /[^\r\n]\r?\n$/ : /[^\r\n](?:\r?\n){2}$/,
+      'Recheck decisionText because the korean-law-mcp precedent field terminator changed');
     const e = adaptResearchEvidence('get_decision_text', args, { result });
     for (const p of e.passages) assert.equal(result.content[0].text.slice(p.start, p.end), p.text);
     return e;
@@ -99,6 +101,7 @@ test('only the outer opinion field establishes which nested reasons belong to th
     const e = await read({ 판결요지: '요지에 인용한 다른 판결\n' + heading + '\n인용문\n【이유】\n다른 사건의 이유.' });
     assert.equal(e.body_scope, 'partial', heading);
   }
+  assert.equal((await read({ 판결요지: '요약', 참조판례: '다른 판결' })).body_scope, 'partial');
   const nested = '【판시사항】\n합성 쟁점\n【판결요지】\n요약\n【참조판례】\n다른 판결\n【주문】\n기각한다.';
   assert.equal((await read({ 판례내용: nested })).body_scope, 'partial');
   const e = await read({ 판결요지: '별도 요약', 판례내용: nested + '\n【이유】\n본건 판결 이유.' });

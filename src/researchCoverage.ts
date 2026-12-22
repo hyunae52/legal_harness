@@ -3,7 +3,7 @@ import { bodyReplacement, conflictsWithCandidate, effectiveEvidence, hasComplete
 import { candidateRequirement, matchesStatuteCandidate } from './statuteRead.js';
 import type { Plan, IssueAnalysisInput } from './researchContracts.js';
 import type { ResearchAttempt, ResearchEvidence } from './researchEvidence.js';
-import { documentKey, isNonTaxDecisionDomain } from './researchIdentity.js';
+import { compatibleIssuer, documentKey, isNonTaxDecisionDomain } from './researchIdentity.js';
 import { normalizedSearch, attemptSignature, type SearchFamily } from './researchSearchScope.js';
 import { promoteCandidate, carryCandidates, rebuildCandidates, requiresCoreAdoption, type Candidate, type CandidateLedger } from './researchCandidates.js';
 export { addCandidates, promoteCandidate, carryCandidates, requiresCoreAdoption, type Candidate, type CandidateLedger } from './researchCandidates.js';
@@ -323,6 +323,9 @@ export function researchCoverage(plan: Plan, revision: number, evidence: Researc
     if (missing.length) out.incomplete_attempts.push({ ...attempt, issue_ids: missing });
     else for (const id of replacements) out.resolved_attempts.push({ attempt_id: attempt.attempt_id, resolved_by_attempt_id: id });
   }
+  // Issuer enrichment does not reset failed attempts. Only a completed read
+  // of a demonstrably different authority belongs to another lookup target.
+  const readIssuers = new Map(currentEvidence.filter(hasCompleteBody).map(e => [e.evidence_id, e.identity]));
   for (const candidate of out.candidates) {
     if (candidate.discovery_role === 'exploratory' || candidate.state === 'out_of_current_scope') continue;
     // One deleted or throttled article must not hide other readable articles.
@@ -334,8 +337,12 @@ export function researchCoverage(plan: Plan, revision: number, evidence: Researc
       const request = bodyRequest(candidate, ids, article);
       if (!request) break;
       const hash = digest(request.arguments);
-      const retry = retryState(current.filter((a, i) => i > since && a.tool === request.tool && a.arguments_hash === hash
-        && (!candidate.statute || ids.every(id => a.issue_ids.includes(id)))), now);
+      const retry = retryState(current.filter((a, i) => {
+        if (i <= since || a.tool !== request.tool || a.arguments_hash !== hash) return false;
+        if (candidate.statute) return ids.every(id => a.issue_ids.includes(id));
+        const issuer = a.status === 'completed' && a.evidence_id ? readIssuers.get(a.evidence_id) : undefined;
+        return !issuer || compatibleIssuer(candidate.identity, issuer);
+      }), now);
       if (retry.exhausted) continue;
       if (retry.retry_after_ms) {
         delay = Math.min(delay ?? Infinity, retry.retry_after_ms);

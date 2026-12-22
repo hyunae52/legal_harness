@@ -221,8 +221,9 @@ export function decisionText(result: Record<string, unknown>, args: Record<strin
     });
     // The renderer separates its fields by a blank line. Bracketed headings
     // belong to the enclosing field, even when a summary quotes another case.
-    // In a precedent, the final 전문 field ends with one newline. A trailing
-    // blank line means the last rendered field was still a summary or reference.
+    // korean-law-mcp 4.15.58 formatPrecedentText ends 전문 with one newline
+    // and summaries/references with two. Recheck tests/source-policy.test.mjs
+    // on upgrades: a quoted 전문: can otherwise look like the final field.
     const summaryOnly = precedent && afterBlankLine(text, text.length);
     let outer: string | undefined;
     for (let n = 0; n < sections.length; n++) {

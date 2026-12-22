@@ -25,7 +25,8 @@ export const requiresCoreAdoption = (candidate: Candidate) => candidate.discover
 export function promoteCandidate(candidate: Candidate, purpose: Obligation['purpose'], attempt: ResearchAttempt, issueId: string, confirmed = true) {
   const position = attempt.issue_ids.indexOf(issueId);
   const hit = attempt.search?.hits.find(h => h.key === candidate.key);
-  if (position < 0 || !hit) return;
+  const index = candidate.discovered_in.indexOf(attempt.attempt_id);
+  if (position < 0 || !hit || index < 0) return;
   if (candidate.discovery_role === 'exploratory') {
     // An earlier exploratory or rejected page cannot donate its issues or identity.
     candidate.issue_ids = [];
@@ -35,7 +36,7 @@ export function promoteCandidate(candidate: Candidate, purpose: Obligation['purp
     candidate.title = hit.title; candidate.related_laws = hit.related_laws;
     if (hit.statute) candidate.statute = hit.statute;
     candidate.discovery_role = 'subsequent';
-  } else if (confirmed) reconcileIdentity(candidate, hit, attempt.attempt_id);
+  } else if (confirmed) reconcileIdentity(candidate, hit, index);
   if (purpose !== 'subsequent') candidate.discovery_role = 'primary';
   candidate.accepted_in ??= {};
   const positions = candidate.accepted_in[attempt.attempt_id] ??= [];
@@ -43,7 +44,7 @@ export function promoteCandidate(candidate: Candidate, purpose: Obligation['purp
   bindIssues(candidate, [issueId]);
 }
 
-function reconcileIdentity(candidate: Candidate, hit: SearchHit, id: string) {
+function reconcileIdentity(candidate: Candidate, hit: SearchHit, index: number) {
   const previous = candidate.identity, next = hit.identity;
   if (previous.status === 'conflict') return;
   if (!compatibleIssuer(previous, next) || previous.document_number !== next.document_number || next.status === 'conflict') {
@@ -53,17 +54,17 @@ function reconcileIdentity(candidate: Candidate, hit: SearchHit, id: string) {
   if (candidate.statute) return;
   // The coverage walk replays recipes, not chronological observations. A
   // correction can move the day backwards, but replay cannot rewind it.
-  const index = candidate.discovered_in.indexOf(id);
   const later = candidate.discovered_in.slice(index + 1).some(other => candidate.accepted_in?.[other]);
-  const newDay = !later && next.date && documentDateIso(previous.date) !== documentDateIso(next.date);
+  const nextIso = documentDateIso(next.date);
+  const newDay = !later && nextIso !== null && documentDateIso(previous.date) !== nextIso;
   const stronger = (!previous.agency && next.agency) || (previous.kind === 'unknown' && next.kind !== 'unknown');
   if (!newDay && !stronger) return;
   candidate.identity = { ...previous, ...(newDay ? { date: next.date } : {}),
     agency: previous.agency ?? next.agency, kind: previous.kind === 'unknown' ? next.kind : previous.kind,
     status: next.status === 'observed' ? next.status : previous.status,
     observations: [...next.observations, ...previous.observations.filter(o => !next.observations.some(n => n.field === o.field))] };
+  if (newDay) candidate.identity_since = candidate.discovered_in[index];
   if (!later) {
-    candidate.identity_since = id;
     candidate.title = hit.title; candidate.related_laws = hit.related_laws;
   }
 }

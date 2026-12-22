@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { researchCoverage, candidateBody } from '../dist/researchCoverage.js';
+import { researchCoverage, candidateBody, addCandidates, promoteCandidate } from '../dist/researchCoverage.js';
 import { coverageActor, coverageFixture, coverageReview, providerResponse } from './fixtures/authority-provider.mjs';
 
 const id = '110000000000000009';
@@ -56,6 +56,33 @@ function checkCurrent(s, receipt) {
   }
   assert.deepEqual(work(s).evidence_ids, [receipt.evidence_id]);
 }
+
+test('a malformed day in a replayed hit cannot replace a validated day or restart retries', async t => {
+  const f = setup(t);
+  const s = await f.complete(await f.law(await f.start()));
+  const original = candidate(s.ledger);
+  const retry = structuredClone(s.attempts.find(a => a.attempt_id === original.identity_since));
+  retry.attempt_id = 'malformed';
+  // The adapter normally drops an invalid day. Exercise the ledger boundary directly.
+  retry.search.hits[0].identity.date = '2025-02-30';
+  const current = candidate(addCandidates(s.ledger, retry));
+  assert.deepEqual(current.identity, original.identity);
+  assert.equal(current.identity_since, original.identity_since);
+  assert.deepEqual(current.discovered_in, [...original.discovered_in, retry.attempt_id]);
+  assert.deepEqual(candidateBody(current, s.evidence), details(s));
+});
+
+test('a hit outside the discovery ledger cannot change identity or claim an issue', async t => {
+  const f = setup(t);
+  const s = await f.complete(await f.law(await f.start()));
+  const original = candidate(s.ledger), current = structuredClone(original);
+  const stray = structuredClone(s.attempts.find(a => a.attempt_id === original.identity_since));
+  stray.attempt_id = 'untracked';
+  stray.issue_ids = ['unrelated'];
+  stray.search.hits[0].identity.document_number = '다른 번호';
+  promoteCandidate(current, 'neutral', stray, 'unrelated');
+  assert.deepEqual(current, original);
+});
 
 test('equivalent list and detail days survive a repeated required search without another read', async t => {
   const f = setup(t);
@@ -165,6 +192,33 @@ test('a manual detail predating the required search cannot stand in for a differ
   assert.ok(f.calls.some(c => c.name === 'search_tax_interpretations' && c.args.query === ruling.documentNumber + ' 변경'));
   assert.equal((await f.review(s, fresh)).status, 'structurally_complete');
   assert.equal((await f.review(s, fresh, manual)).status, 'blocked');
+});
+
+test('same-day issuer enrichment alone cannot reopen an exhausted detail lookup', async t => {
+  const f = setup(t);
+  f.source.list = { ntstDcmId: id, documentNumber: ruling.documentNumber, productionDate: ruling.productionDate };
+  f.source.detail = { ...f.source.detail, ntstDcmId: '110000000000000010' };
+  let s = await f.law(await f.start());
+  for (let n = 0; n < 8 && s.retrieval_progress.next_step; n++) s = await f.run(s);
+  const failed = s.attempts.find(a => a.tool === 'get_tax_document');
+  assert.equal(failed.error_code, 'CANDIDATE_DOCUMENT_MISMATCH');
+  const since = candidate(s.coverage).identity_since;
+  assert.equal(candidate(s.coverage).identity.kind, 'unknown');
+  assert.equal(candidate(s.coverage).retry_exhausted, true);
+  assert.equal(s.retrieval_progress.next_step, null);
+
+  f.source.list = ruling;
+  s = await f.repeat(s);
+  for (const coverage of [s.coverage, researchCoverage(s.plan, s.revision, s.evidence, s.attempts)]) {
+    const c = candidate(coverage);
+    assert.equal(c.identity.agency, ruling.issuingAgency);
+    assert.equal(c.identity.kind, 'administrative_interpretation');
+    assert.equal(c.identity_since, since);
+    assert.equal(c.retry_exhausted, true);
+    assert.ok(coverage.incomplete_attempts.some(a => a.attempt_id === failed.attempt_id));
+  }
+  assert.equal(s.retrieval_progress.state, 'source_gaps');
+  assert.equal(s.retrieval_progress.next_step, null);
 });
 
 test('same-day issuer metadata acquired on a required retry disqualifies an earlier incompatible body', async t => {
