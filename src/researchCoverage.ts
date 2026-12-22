@@ -83,11 +83,14 @@ export function candidateRead(candidate: Candidate, evidence: ResearchEvidence[]
   }
   return { bodies: scoped, articles, missing };
 }
-function bodyRequest(candidate: Candidate, issueIds: string[], article?: string): Omit<ResearchStep, 'obligation_id'> | null {
-  const i = candidate.identity;
+function bodyRequest(candidates: Candidate[], candidate: Candidate, issueIds: string[], article?: string): Omit<ResearchStep, 'obligation_id'> | null {
+  const { identity: i, statute } = candidate;
   if (!documentKey(i) || (i.olta && i.status === 'conflict')) return null;
-  const request = candidate.statute ? { tool: 'get_law_text', arguments: { mst: candidate.statute.mst,
-    ...(candidate.statute.upcoming && candidate.statute.effective_date ? { efYd: candidate.statute.effective_date } : {}),
+  // A bare MST may select a scheduled version even for the current article.
+  const dated = statute && (statute.upcoming || candidates.some(c => c.statute?.mst === statute.mst
+    && c.statute.effective_date !== statute.effective_date && c.discovery_role !== 'exploratory' && c.state !== 'out_of_current_scope'));
+  const request = statute ? { tool: 'get_law_text', arguments: { mst: statute.mst,
+    ...(dated && statute.effective_date ? { efYd: statute.effective_date } : {}),
     ...(article ? { jo: article } : {}) } }
     : i.namespace === 'nts' ? { tool: 'get_tax_document', arguments: { ntst_dcm_id: i.document_id, include_full_text: true, detail: 'full', body_limit: 200000 } }
     : i.namespace === 'moleg' && (i.family === 'precedent' || isNonTaxDecisionDomain(i.family))
@@ -103,7 +106,7 @@ export function nextCandidateStep(coverage: Coverage): ResearchStep | null {
     if (c.discovery_role === 'exploratory' || c.state === 'out_of_current_scope' || c.retry_exhausted || c.retry_after_ms) continue;
     const ids = candidateRead(c, coverage.effective_evidence).missing.get(c.next_article);
     if (!ids) continue;
-    const request = bodyRequest(c, ids, c.next_article);
+    const request = bodyRequest(coverage.candidates, c, ids, c.next_article);
     if (request) return { ...request, obligation_id: c.candidate_id };
   }
   return null;
@@ -381,7 +384,7 @@ export function researchCoverage(plan: Plan, revision: number, evidence: Researc
     let delay: number | undefined, scheduled = false;
     const since = identityStart(candidate);
     for (const [article, ids] of missing) {
-      const request = bodyRequest(candidate, ids, article);
+      const request = bodyRequest(out.candidates, candidate, ids, article);
       if (!request) break;
       const hash = digest(request.arguments);
       const retry = retryState(current.filter((a, i) => {

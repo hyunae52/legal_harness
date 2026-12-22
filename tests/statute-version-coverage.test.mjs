@@ -54,6 +54,17 @@ test('each explicitly listed effective day of one upcoming MST needs its own rea
   assert.ok((await review(f, input)).findings.some(g => g.code === 'AMENDMENT_VERSION_REVIEW_REQUIRED'));
 });
 
+test('a current and a future enactment sharing one MST both select an explicit day', async t => {
+  const list = await listing({current:['200', args.query, '20200101', '현행'], future:[['200', args.query, '20270701', '시행예정']]});
+  const f = coverageFixture((name,a) => name === 'search_law' ? text(list)
+    : name === 'get_law_text' && a.mst ? body(args.query, a.efYd ?? '20270701') : providerResponse(name,a));
+  t.after(() => f.service.close());
+  const s = await f.finish(await f.law(await f.start()));
+  assert.deepEqual(f.calls.filter(c => c.args.mst === '200').map(c => c.args.efYd), ['20200101', '20270701']);
+  assert.equal(s.retrieval_progress.state,'ready_for_analysis');
+  assert.equal((await review(f,coverageReview(s))).status,'structurally_complete');
+});
+
 test('a malformed second day, conflicting example or failure to read the last day cannot complete the schedule', async t => {
   const list = await schedule();
   for (const invalid of [list.replace('2027-07-01', '2027-02-30'), list.replace('efYd="20270101"', 'efYd="20270701"')])
@@ -99,6 +110,18 @@ test('manual MST reads cannot opt out of the listed day by omitting candidate_id
   changed = false;
   s = await read(f,s,'200');
   assert.deepEqual(s.coverage.incomplete_attempts, []);
+});
+
+test('a whole law beyond the article planning limit still checks its listed version', async t => {
+  const long = Array.from({length:33}, (_,i) => '제' + (i+1) + '조 제목\n합성 조문').join('\n\n');
+  const f = coverageFixture((name,a) => name === 'get_law_text' && !a.jo
+    ? text('법령명: 소득세법\n시행일: 20150101\n\n' + long) : providerResponse(name,a));
+  t.after(() => f.service.close());
+  const s = await f.finish(await f.law(await f.start()));
+  const r = await f.api('research_legal_sources', s, {issue_ids:['case'], purpose:'context',
+    tool:'get_law_text', arguments:{mst:'200'}});
+  assert.equal(r.job.error_code, 'CANDIDATE_DOCUMENT_MISMATCH');
+  assert.equal(r.evidence.length, s.evidence.length);
 });
 
 test('a manual receipt saved before discovery cannot block a fresh read or validate a stale citation in v1 or v2', async t => {

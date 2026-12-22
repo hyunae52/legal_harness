@@ -37,7 +37,22 @@ export function conflictsWithStatute(candidates: Candidate[], e: ResearchEvidenc
   const mst = (e.statute_anchor ?? e.statute_lookup)?.mst;
   if (!mst) return false;
   const listed = candidates.filter(c => c.statute?.mst === mst && c.discovery_role !== 'exploratory' && c.state !== 'out_of_current_scope');
-  return listed.length > 0 && !listed.some(c => c.identity.status !== 'conflict' && matchesStatuteVersion(e, c.statute!));
+  if (!listed.length) return false;
+  const asOf = e.identity?.statute_as_of;
+  if (!asOf) return !listed.some(c => c.identity.status !== 'conflict' && matchesStatuteVersion(e, c.statute!));
+
+  // A day before every listed enactment may legitimately resolve to an
+  // earlier version. Once a listed day applies, the read cannot precede it.
+  const versions = listed.filter(c => c.identity.status !== 'conflict' && c.statute!.name === (e.statute_anchor ?? e.statute_lookup)?.name);
+  const day = documentDateIso(e.document_version);
+  if (!versions.length || !day || day > asOf) return true;
+  const active = versions.filter(c => {
+    const date = documentDateIso(c.statute!.effective_date);
+    return date && date <= asOf;
+  });
+  if (!active.length) return false;
+  return active.some(c => documentDateIso(c.statute!.effective_date)! > day)
+    || !active.some(c => matchesStatuteVersion(e, c.statute!));
 }
 
 function matchesStatuteVersion(e: ResearchEvidence, statute: Statute) {

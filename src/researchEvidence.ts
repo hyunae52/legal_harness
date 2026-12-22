@@ -107,7 +107,8 @@ export function adaptResearchEvidence(tool: string, args: RecordValue, response:
       && u.document_id !== 'unknown' && version !== 'unknown') {
       adapted.statute_anchor = { ...(mst ? { mst: u.document_id } : { law_id: u.document_id }),
         name, articles: [...articles], version };
-    } else if (name && name.length <= 200 && (current || addenda || unnumbered || ambiguous_articles)) {
+    } else if (name && name.length <= 200 && (current || addenda || unnumbered || ambiguous_articles || articles.size > 32)) {
+      // Even a response outside the article planning limit retains its MST for version checks.
       adapted.statute_lookup = { name, addenda: !!addenda, ...(mst ? { mst: u.document_id } : {}) };
     }
   };

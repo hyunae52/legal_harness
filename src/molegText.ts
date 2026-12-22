@@ -74,7 +74,8 @@ function articleLineKind(line: RegExpExecArray, separated = false) {
   // (제2조(정의)에서...) is a reference. With a space, even a parenthesized
   // prefix or a sentence-ending period can belong to the next article's title.
   if (/^\([^()]*\)[가-힣]/.test(suffix)) return 'reference';
-  if (!separated && (/^\([^()]*\)에서\s/.test(title) || /^제\s*\d+\s*[항호](?:$|.*[가-힣][.!?]$)/.test(title))) return 'reference';
+  if (!separated && (/^\([^()]*\)에서\s/.test(title) || /^제\s*\d+\s*[항호]$/.test(title)
+    || /^(?:제\s*\d+\s*[항호]|에(?:도|서)?\s).*[가-힣][.!?]$/.test(title))) return 'reference';
   return /[.!?]$/.test(title) || /^(?:\([^()]*\)[가-힣]|제\s*\d+\s*[항호]|각\s*호(?:의|\s|$)|이하에서)/.test(title) ? 'ambiguous' : 'heading';
 }
 
