@@ -7,7 +7,7 @@ import { researchMap } from './research-map.mjs';
 const groups = [
   ['요청과 실행', 'index app auth publicAccess landing setup statelessHttp resourceBudgets workAdmission errorDiagnostics inputDiagnostics'],
   ['조사 세션과 질문', 'research researchInterview researchProfiles researchRequirements researchContracts researchRecovery researchPresentation stageGuides'],
-  ['원문 조회와 저장', 'koreanLawClient taxLawClient sourceVerifier taxAttachment documentParser documentParserWorker researchEvidence molegText providerText taxDocumentBody researchIdentity statuteRead researchStorage researchBodyPolicy'],
+  ['원문 조회와 저장', 'koreanLawClient taxLawClient sourceVerifier taxAttachment documentParser documentParserWorker researchEvidence molegText providerText taxDocumentBody taxMaintenance researchIdentity statuteRead researchStorage researchBodyPolicy'],
   ['검색과 조사 범위', 'researchCoverage researchSearch researchSearchScope researchCandidates researchProgress retrievalOutcome'],
   ['답변 검수', 'researchReview researchCitations legalApplicability scopeCompletion reasoningApplication reasoningConflicts reasoningReviewState reasoningReviewPacket reasoningContracts'],
   ['사용량과 운영', 'sourceAccounting usage usageFailures usageMail usageReport outcomeStore outcomeWorker'],

@@ -8,12 +8,14 @@ import { fileURLToPath } from 'node:url';
 const repositories = {
   law: 'chrisryugj/korean-law-mcp',
   taxlaw: 'zisu17/korean-taxlaw-mcp',
-  taxlaw_fork: 'hyunae52/korean-taxlaw-mcp',
 };
-const trustedTaxlawRepositories = new Set([repositories.taxlaw, repositories.taxlaw_fork]);
+export const taxlawRepository = repositories.taxlaw;
+export const taxlawApi = `https://api.github.com/repos/${taxlawRepository}`;
+const trustedInstalledTaxlawRepositories = new Set([taxlawRepository, 'hyunae52/korean-taxlaw-mcp']);
 const sha = /^[a-f0-9]{40}$/;
 const npmVersion = /^\d+\.\d+\.\d+$/;
 const taxlawVersion = /^\d+\.\d+\.\d+(?:\.post\d+)?$/;
+export const taxlawReleaseTag = /^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 const json = async path => JSON.parse(await readFile(path, 'utf8'));
 
 export async function readInstalled(appDirectory, lawReleaseFile, taxlawReleaseFile) {
@@ -23,7 +25,7 @@ export async function readInstalled(appDirectory, lawReleaseFile, taxlawReleaseF
   if (!npmVersion.test(law.version) || !isAbsolute(law.entrypoint)
       || !taxlawVersion.test(taxlaw.version) || !sha.test(taxlaw.commit)
       || !isAbsolute(taxlaw.python) || !isAbsolute(taxlaw.cwd)
-      || !trustedTaxlawRepositories.has(pin.repository)
+      || !trustedInstalledTaxlawRepositories.has(pin.repository)
       || pin.commit !== taxlaw.commit || pin.version !== taxlaw.version) {
     throw new Error('INSTALLED_MANIFEST_INVALID');
   }
@@ -77,37 +79,31 @@ const commitValue = data => {
   if (!Array.isArray(data) || !sha.test(data[0]?.sha)) throw new Error('INVALID_METADATA');
   return { commit: data[0].sha };
 };
-async function releaseTagValue(version, request) {
-  const base = `https://api.github.com/repos/${repositories.law}`;
-  const ref = await request(`${base}/git/ref/tags/v${version}`);
-  if (ref?.ref !== `refs/tags/v${version}` || !sha.test(ref.object?.sha)) throw new Error('INVALID_METADATA');
+async function tagCommit(base, name, request) {
+  const ref = await request(`${base}/git/ref/tags/${name}`);
+  if (ref?.ref !== `refs/tags/${name}` || !sha.test(ref.object?.sha)) throw new Error('INVALID_METADATA');
   let object = ref.object;
   if (object.type === 'tag') {
     // Construct the URL locally; never follow a URL supplied in metadata.
     const tag = await request(`${base}/git/tags/${object.sha}`);
-    if (tag?.sha !== object.sha || tag.tag !== `v${version}`) throw new Error('INVALID_METADATA');
+    if (tag?.sha !== object.sha || tag.tag !== name) throw new Error('INVALID_METADATA');
     object = tag.object;
   }
   if (object?.type !== 'commit' || !sha.test(object.sha)) throw new Error('INVALID_METADATA');
-  // A repository comparison baseline, not an npm build attestation.
-  return { version, commit: object.sha, basis: 'release_tag' };
+  return object.sha;
 }
-const comparisonValue = data => {
-  if (!['ahead', 'behind', 'identical', 'diverged'].includes(data?.status)
-      || !Number.isInteger(data.ahead_by) || !Number.isInteger(data.behind_by)) throw new Error('INVALID_METADATA');
-  const names = Array.isArray(data.files) && data.files.length < 300
-    && data.files.every(file => typeof file?.filename === 'string' && file.filename.length <= 500)
-    ? data.files.map(file => file.filename) : null;
-  return { status: data.status, ahead_by: data.ahead_by, behind_by: data.behind_by, changed_files: names };
-};
-const taxlawRuntimeChanged = comparison => comparison.changed_files === null
-  || comparison.changed_files.some(path => !path.startsWith('.github/') && !path.startsWith('docs/')
-    && !path.startsWith('tests/') && !['README.md', 'LICENSE', 'NOTICE', '.gitignore', '.dockerignore'].includes(path));
+export async function taxlawReleaseValue(release, request) {
+  const name = release?.tag_name;
+  if (typeof name !== 'string' || !taxlawReleaseTag.test(name)
+    || release.draft !== false || release.prerelease !== false) throw new Error('INVALID_METADATA');
+  return { version: name.slice(1), commit: await tagCommit(taxlawApi, name, request) };
+}
 const errorCode = error => /^(HTTP_\d{3}|RESPONSE_TOO_LARGE|INVALID_METADATA|RELEASE_TAG_CHANGED)$/.test(error?.message)
   ? error.message : error?.name === 'TimeoutError' ? 'TIMEOUT' : 'FETCH_FAILED';
 const compareVersions = (a, b) => {
-  const left = a.split('.').map(Number), right = b.split('.').map(Number);
-  for (let i = 0; i < 3; i++) if (left[i] !== right[i]) return left[i] > right[i] ? 1 : -1;
+  const parts = value => value.replace('.post', '.').split('.').map(Number);
+  const left = parts(a), right = parts(b);
+  for (let i = 0; i < 4; i++) if ((left[i] ?? 0) !== (right[i] ?? 0)) return (left[i] ?? 0) > (right[i] ?? 0) ? 1 : -1;
   return 0;
 };
 
@@ -117,20 +113,24 @@ export async function checkUpstreams(installed, previous = {}, { request = fetch
     law_package: [`https://registry.npmjs.org/korean-law-mcp/latest`, packageValue],
     law_installed: [`https://registry.npmjs.org/korean-law-mcp/${installed.law.version}`, packageValue],
     law_repository: [`https://api.github.com/repos/${repositories.law}/commits?per_page=1`, commitValue],
-    taxlaw_repository: [`https://api.github.com/repos/${repositories.taxlaw}/commits?per_page=1`, commitValue],
-    taxlaw_relation: [`https://api.github.com/repos/${repositories.taxlaw}/compare/${installed.taxlaw.commit}...HEAD`, comparisonValue],
-    taxlaw_fork_repository: [`https://api.github.com/repos/${repositories.taxlaw_fork}/commits?per_page=1`, commitValue],
-    taxlaw_fork_relation: [`https://api.github.com/repos/${repositories.taxlaw_fork}/compare/${installed.taxlaw.commit}...HEAD`, comparisonValue],
+    taxlaw_release: [`${taxlawApi}/releases/latest`, release => taxlawReleaseValue(release, request)],
   };
   const sources = Object.fromEntries(await Promise.all(Object.entries(definitions).map(async ([name, [url, parse]]) => {
     const prior = previous.sources?.[name]?.url === url ? previous.sources[name] : undefined;
-    // An immutable published version's commit is cached; latest and both repository heads are checked every run.
+    // The installed npm version's immutable commit is cached; release tags are checked every run.
     if (name === 'law_installed' && prior?.value?.version === installed.law.version && sha.test(prior?.value?.commit)) {
       return [name, { ...prior, status: 'cached', error: undefined }];
     }
     try {
-      const value = parse(await request(url));
+      const value = await parse(await request(url));
       if (name === 'law_installed' && value.version !== installed.law.version) throw new Error('INVALID_METADATA');
+      if (name === 'taxlaw_release') {
+        const pinned = installed.taxlaw.repository === taxlawRepository && value.version === installed.taxlaw.version;
+        if ((pinned && value.commit !== installed.taxlaw.commit)
+          || (prior?.value?.version === value.version && prior.value.commit !== value.commit)) {
+          throw new Error('RELEASE_TAG_CHANGED');
+        }
+      }
       return [name, { url, status: 'ok', checked_at: checkedAt, last_success_at: checkedAt, value }];
     } catch (error) {
       return [name, { url, status: 'unavailable', checked_at: checkedAt, last_success_at: prior?.last_success_at ?? null,
@@ -143,7 +143,8 @@ export async function checkUpstreams(installed, previous = {}, { request = fetch
     const prior = cached?.url === url && cached.value?.version === installed.law.version
       && cached.value.basis === 'release_tag' && sha.test(cached.value.commit) ? cached : undefined;
     try {
-      const value = await releaseTagValue(installed.law.version, request);
+      const commit = await tagCommit(`https://api.github.com/repos/${repositories.law}`, `v${installed.law.version}`, request);
+      const value = { version: installed.law.version, commit, basis: 'release_tag' };
       if (prior && prior.value.commit !== value.commit) throw new Error('RELEASE_TAG_CHANGED');
       sources.law_release_tag = { url, status: 'ok', checked_at: checkedAt, last_success_at: checkedAt, value };
     } catch (error) {
@@ -151,23 +152,6 @@ export async function checkUpstreams(installed, previous = {}, { request = fetch
         last_success_at: prior?.last_success_at ?? null, value: prior?.value ?? null, error: errorCode(error) };
     }
   }
-  const upstreamHead = sources.taxlaw_repository, forkHead = sources.taxlaw_fork_repository;
-  const syncUrl = upstreamHead.status === 'ok' && forkHead.status === 'ok'
-    ? `https://api.github.com/repos/${repositories.taxlaw_fork}/compare/${upstreamHead.value.commit}...${forkHead.value.commit}` : null;
-  const priorSync = previous.sources?.taxlaw_fork_sync;
-  if (syncUrl) {
-    try {
-      sources.taxlaw_fork_sync = { url: syncUrl, status: 'ok', checked_at: checkedAt, last_success_at: checkedAt,
-        value: comparisonValue(await request(syncUrl)) };
-    } catch (error) {
-      sources.taxlaw_fork_sync = { url: syncUrl, status: 'unavailable', checked_at: checkedAt,
-        last_success_at: priorSync?.last_success_at ?? null, value: priorSync?.value ?? null, error: errorCode(error) };
-    }
-  } else {
-    sources.taxlaw_fork_sync = { url: syncUrl, status: 'unavailable', checked_at: checkedAt,
-      last_success_at: priorSync?.last_success_at ?? null, value: priorSync?.value ?? null, error: 'DEPENDENCY_UNAVAILABLE' };
-  }
-
   const candidates = [];
   const add = (provider, kind, source, value) => candidates.push({
     provider, kind, ...value, validation: 'pending', activation: 'human_review_required',
@@ -181,24 +165,9 @@ export async function checkUpstreams(installed, previous = {}, { request = fetch
   if (head.value && head.value.commit !== baseline) {
     add('korean-law-mcp', baseline ? 'repository_change' : 'repository_baseline_unknown', head, head.value);
   }
-  const forkRelation = sources.taxlaw_fork_relation;
-  const forkStatus = forkHead.status === 'unavailable' || forkRelation.status === 'unavailable' ? 'unavailable' : 'ok';
-  const forkConfirmed = [forkHead.last_success_at, forkRelation.last_success_at].filter(Boolean).sort()[0] ?? null;
-  const forkSource = { status: forkStatus, last_success_at: forkConfirmed };
-  if (forkHead.value && forkRelation.value?.status === 'ahead' && taxlawRuntimeChanged(forkRelation.value)) {
-    add('korean-taxlaw-mcp', 'repository_change', forkSource,
-      { ...forkHead.value, repository: repositories.taxlaw_fork });
-  } else if (forkHead.value && forkRelation.value?.status === 'diverged' && taxlawRuntimeChanged(forkRelation.value)) {
-    add('korean-taxlaw-mcp', 'repository_diverged', forkSource,
-      { ...forkHead.value, repository: repositories.taxlaw_fork });
-  }
-
-  const sync = sources.taxlaw_fork_sync;
-  if (upstreamHead.value && ['behind', 'diverged'].includes(sync.value?.status)) {
-    candidates.push({ provider: 'korean-taxlaw-mcp', kind: 'upstream_sync_required',
-      commit: upstreamHead.value.commit, repository: repositories.taxlaw,
-      validation: 'pending', activation: 'fork_review_required', source_status: sync.status,
-      last_confirmed_at: sync.last_success_at });
+  const taxlawRelease = sources.taxlaw_release;
+  if (taxlawRelease.value && compareVersions(taxlawRelease.value.version, installed.taxlaw.version) > 0) {
+    add('korean-taxlaw-mcp', 'github_release', taxlawRelease, { ...taxlawRelease.value, repository: taxlawRepository });
   }
   const failures = Object.values(sources).filter(source => source.status === 'unavailable').length;
   return { schema_version: 1, checked_at: checkedAt, status: failures ? 'partial' : candidates.length ? 'updates_available' : 'current',

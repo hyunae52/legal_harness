@@ -184,7 +184,7 @@ export function createApp(options: Options) {
     const evidence = { ...retrievalEnvelope(name, args, result.result, result.server?.version ?? version, dates),
       upstream_name: result.server?.name ?? 'unidentified' };
     const reference = rawStatuteNavigation(name, args, result.result);
-    const readingGuide = sourceReadingGuide(name, result.result, '/data/result');
+    const readingGuide = sourceReadingGuide(name, args, result.result, '/data/result');
     return { ...result, evidence, ...(reference ? { retrieval_reference: reference } : {}),
       ...(readingGuide ? { source_reading_guide: readingGuide } : {}) };
   };
@@ -346,7 +346,7 @@ export function createApp(options: Options) {
             return { content: [{ type: 'text' as const, text: JSON.stringify(data) }], structuredContent: data };
           }
           const data = await retrieve(actor, name, args, {}, responseDeadline);
-          const readingGuide = sourceReadingGuide(name, data.result, '', (data.retrieval_reference ? 1 : 0) + 1);
+          const readingGuide = sourceReadingGuide(name, args, data.result, '', (data.retrieval_reference ? 1 : 0) + 1);
           return { ...data.result, content: [...(data.retrieval_reference ? [{ type: 'text' as const, text: JSON.stringify({ retrieval_reference: data.retrieval_reference }) }] : []),
             ...(readingGuide ? [{ type: 'text' as const, text: JSON.stringify({ source_reading_guide: readingGuide }) }] : []),
             ...data.result.content],

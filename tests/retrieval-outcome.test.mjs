@@ -1,13 +1,15 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFile } from 'node:fs/promises';
-import { classifyRetrieval, OUTCOME_META, preserveOutcomeMetadata } from '../dist/retrievalOutcome.js';
+import { classifyRetrieval, OUTCOME_META, preserveOutcomeMetadata, TAXLAW_SEARCH_VERIFIER_TOOL } from '../dist/retrievalOutcome.js';
 import { LawMcpError } from '../dist/koreanLawClient.js';
 import { TaxLawClient, LegalRetrievalClient } from '../dist/taxLawClient.js';
 import { observeSearch } from '../dist/researchSearch.js';
 
 const pin = JSON.parse(await readFile(new URL('../upstreams/korean-taxlaw-mcp.json', import.meta.url), 'utf8'));
-const provider = { name: 'nts', version: pin.version, commit: pin.commit };
+const contracts = JSON.parse(await readFile(new URL('../upstreams/search-outcome-contracts.json', import.meta.url), 'utf8'));
+const provider = { name: 'nts', version: contracts.nts.version, commit: contracts.nts.commit };
+const official = { name: 'nts', version: pin.version, commit: pin.commit, officialTaxlaw: true };
 const args = { query: '공개 합성 검색', type: 'written', page: 1, limit: 20 };
 const proof = (changes = {}) => ({ contract: 'nts-document-list-v1', schema: 'ASIPDI002PR01/sparse-facets-v1',
   operation: 'list_search', page: 1, limit: 20, total: 0, returned: 0, scope_verified: true, status: 'empty_confirmed', ...changes });
@@ -121,18 +123,55 @@ test('O13/O14: research rejects bare NOT_FOUND only in the opt-in mode', () => {
   assert.equal(observeSearch('search_tax_interpretations', args, { result: empty.result }).hits.length, 0);
 });
 
-test('O10/O14/O15: one provider call, disabled compatibility, throwing transport, collector failure', async () => {
-  let calls = 0;
-  const data = failure(proof()).structuredContent;
+const verified = (changes = {}) => ({ status: 'checked', page: 1, limit: 20, total: 0, ids: [],
+  counts: [{ kind: '02', count: 0 }], ...changes });
+
+test('Official NTS proof must come from the harness adapter and match the checked result', () => {
+  const tool = 'search_tax_interpretations';
+  const negative = failure(proof());
+  const receive = (input, result, evidence, identity = official) => classifyRetrieval(tool, input, identity, result, undefined, evidence);
+  assert.equal(receive(args, negative).recovered, false);
+  const empty = receive(args, negative, verified());
+  assert.equal(empty.event.outcome, 'empty_confirmed');
+  assert.equal(observeSearch(tool, args, { result: empty.result }).status, 'complete');
+  for (const candidate of [verified({ counts: [] }), verified({ page: 2 }), verified({ counts: [{ kind: '01', count: 0 }] }),
+    verified({ total: 1 }), verified({ ids: ['200000000000000001'] }), { status: 'unverified' }]) {
+    assert.equal(receive(args, negative, candidate).recovered, false);
+  }
+  const future = receive(args, negative, verified(), { ...official, commit: 'future' });
+  assert.equal(observeSearch(tool, args, { result: future.result }).status, 'failed');
+
+  const id = '200000000000000001';
+  const structuredContent = { total: 1, page: 1, limit: 20, countsByDocClass: [{ code: '02', count: 1 }], items: [{ ntstDcmId: id }] };
+  const result = { content: [], structuredContent };
+  const evidence = verified({ total: 1, ids: [id], counts: [{ kind: '02', count: 1 }] });
+  assert.equal(receive(args, result, evidence).event.outcome, 'found');
+  const unverified = receive(args, result, { status: 'unverified' });
+  assert.equal(observeSearch(tool, args, { result: unverified.result }).status, 'partial');
+  assert.equal(observeSearch(tool, args, { result: unverified.result }).hits.length, 1);
+  const conflict = receive(args, result, { ...evidence, ids: ['200000000000000002'] });
+  assert.equal(conflict.event.code, 'PARSE_ERROR');
+  assert.equal(conflict.result.isError, true);
+});
+
+test('Official NTS transport runs one list call and one verifier call with or without collection', async () => {
+  const calls = [];
+  const data = failure().structuredContent;
   const raw = { isError: true, content: [{ type: 'text', text: '[NOT_FOUND]\n' + JSON.stringify(data) }],
     structuredContent: { result: '[NOT_FOUND]\n' + JSON.stringify(data) } };
   const managed = { releaseVersion: pin.version, listTools: async () => ({ tools: [] }), close: async () => {},
-    callTool: async () => { calls++; throw new LawMcpError(502, 'MCP_TOOL_ERROR', 'transport failure', raw); } };
+    callTool: async (name, input) => {
+      calls.push([name, input]);
+      if (name === TAXLAW_SEARCH_VERIFIER_TOOL) return { result: { structuredContent: verified(), content: [] } };
+      throw new LawMcpError(404, 'MCP_TOOL_ERROR', 'transport failure', raw);
+    } };
   const tax = new TaxLawClient(managed, true);
   const enabled = new LegalRetrievalClient(managed, tax, undefined, { enabled: true, record() { throw Error('collector unavailable'); } });
   const answer = await enabled.callTool('search_tax_interpretations', args);
-  assert.equal(answer.result._meta[OUTCOME_META].status, 'empty_confirmed'); assert.equal(calls, 1);
-  const disabled = new LegalRetrievalClient(managed, new TaxLawClient(managed));
-  await assert.rejects(disabled.callTool('search_tax_interpretations', args), error => error.result === raw);
-  assert.equal(calls, 2);
+  assert.equal(answer.result._meta[OUTCOME_META].status, 'empty_confirmed');
+  const disabled = new LegalRetrievalClient(managed, tax);
+  const answerWithoutCollection = await disabled.callTool('search_tax_interpretations', args);
+  assert.equal(answerWithoutCollection.result._meta[OUTCOME_META].status, 'empty_confirmed');
+  const expected = [['search_tax_interpretations', args], [TAXLAW_SEARCH_VERIFIER_TOOL, { source_tool: 'search_tax_interpretations', arguments: args }]];
+  assert.deepEqual(calls, [...expected, ...expected]);
 });

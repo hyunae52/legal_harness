@@ -7,10 +7,13 @@ import { assertNoOutputPath, KoreanLawClient, LawMcpError, type LawMcpOptions } 
 import { documentParserFromEnv, parserPin } from './documentParser.js';
 import { attachmentTool, TaxAttachmentClient } from './taxAttachment.js';
 import { taxDocumentBody } from './taxDocumentBody.js';
-import { classifyRetrieval, outcomeEnabled, retrievalOperation, isNtsDocumentRead, supportsNtsProof, OLTA_LIST_DEFAULT_LIMIT, OUTCOME_VERSION,
+import { classifyRetrieval, outcomeEnabled, retrievalOperation, isNtsDocumentRead, supportsNtsProof, supportsOfficialSearchVerification,
+  shouldVerifyOfficialSearch, TAXLAW_SEARCH_VERIFIER_TOOL, OLTA_LIST_DEFAULT_LIMIT, OUTCOME_VERSION,
   type OutcomeEvent, type ProviderIdentity } from './retrievalOutcome.js';
 
-const pin = JSON.parse(readFileSync(new URL('../upstreams/korean-taxlaw-mcp.json', import.meta.url), 'utf8')) as { commit: string; version: string };
+const pin = JSON.parse(readFileSync(new URL('../upstreams/korean-taxlaw-mcp.json', import.meta.url), 'utf8')) as {
+  repository: string; commit: string; version: string;
+};
 // Input schemas and descriptions come from the pinned server's real tools/list.
 // Omit its {result: string} output schema: normalizeTaxLawResult decodes that wrapper.
 // Discovery stays available when an optional provider is temporarily down.
@@ -32,12 +35,11 @@ export function taxLawOptionsFromEnv(env: NodeJS.ProcessEnv = process.env): LawM
   const timeout = z.coerce.number().int().min(100).max(60_000);
   return {
     server: {
-      command: release.python, args: ['-I', '-X', 'utf8', '-m', 'korean_taxlaw_mcp'], cwd: release.cwd,
+      command: release.python, args: ['-I', '-X', 'utf8', fileURLToPath(new URL('../scripts/taxlaw-search-adapter.py', import.meta.url))], cwd: release.cwd,
       // Never forward Express credentials, proxy configuration, or Python path injection.
       env: { PYTHONUTF8: '1', PYTHONIOENCODING: 'utf-8', FASTMCP_LOG_LEVEL: 'WARNING', DO_NOT_TRACK: '1',
         TAXLAW_TIMEOUT_MS: '12000', TAXLAW_RETRIES: '1', TAXLAW_RATE_PER_MIN: '60', TAXLAW_RATE_BURST: '5',
-        TAXLAW_BODY_LIMIT: '30000', TAXLAW_CACHE_MAX: '64',
-        ...(outcomeEnabled(env) && supportsNtsProof(pin) ? { TAXLAW_SEARCH_PROOF_V1: '1' } : {}) },
+        TAXLAW_BODY_LIMIT: '30000', TAXLAW_CACHE_MAX: '64' },
     },
     connectTimeoutMs: timeout.parse(env.TAXLAW_MCP_CONNECT_TIMEOUT_MS || 60_000),
     requestTimeoutMs: timeout.parse(env.TAXLAW_MCP_TIMEOUT_MS || 60_000),
@@ -54,11 +56,15 @@ function malformed(): never {
   throw new LawMcpError(502, 'TAXLAW_INVALID_RESPONSE', 'Tax-law MCP returned an unrecognized response.');
 }
 
+function taxLawResponseText(result: CallToolResult) {
+  const structured = result.structuredContent;
+  return typeof structured?.result === 'string' ? structured.result
+    : result.content.filter(c => c.type === 'text').map(c => c.text).join('\n');
+}
+
 /** Upstream returns [ERROR_CODE] as a successful MCP string: promote it to a real failure. */
 export function normalizeTaxLawResult(result: CallToolResult): CallToolResult {
-  const structured = result.structuredContent;
-  const raw = typeof structured?.result === 'string' ? structured.result
-    : result.content.filter(c => c.type === 'text').map(c => c.text).join('\n');
+  const raw = taxLawResponseText(result);
   if (raw.length > 2_000_000) return malformed();
   const match = /^\[([A-Z_]+)\]\r?\n([\s\S]+)$/.exec(raw);
   if (!match) return malformed();
@@ -79,21 +85,36 @@ export function normalizeTaxLawResult(result: CallToolResult): CallToolResult {
 
 type ManagedClient = Pick<KoreanLawClient, 'listTools' | 'callTool' | 'close' | 'releaseVersion'>
   & Partial<Pick<KoreanLawClient, 'requestTimeoutMs'>>;
+
+function taxLawProviderArgs(name: string, args: Record<string, unknown>) {
+  const localList = (name === 'search_local_tax_interpretations' || name === 'search_local_tax_decisions')
+    && retrievalOperation(name, args) === 'list_search';
+  return localList && args.limit === undefined ? { ...args, limit: OLTA_LIST_DEFAULT_LIMIT } : args;
+}
+
 export class TaxLawClient {
   readonly commit = pin.commit;
   constructor(private readonly client: ManagedClient, private readonly normalizeThrown = false) {}
   get releaseVersion() { return this.client.releaseVersion; }
+  get requestTimeoutMs() { return this.client.requestTimeoutMs; }
   async listTools() { return { server: { name: 'korean-taxlaw', version: pin.version }, tools: taxLawTools }; }
-  async callTool(name: string, args: Record<string, unknown>): Promise<Awaited<ReturnType<ManagedClient['callTool']>>> {
+  async verifySearch(name: string, args: Record<string, unknown>, timeoutMs: number) {
+    if (!(timeoutMs > 0)) return undefined;
+    try {
+      const response = await this.client.callTool(TAXLAW_SEARCH_VERIFIER_TOOL, {
+        source_tool: name, arguments: taxLawProviderArgs(name, args),
+      }, timeoutMs);
+      return response.result.structuredContent;
+    } catch { return undefined; }
+  }
+  async callTool(name: string, args: Record<string, unknown>, timeoutMs?: number): Promise<Awaited<ReturnType<ManagedClient['callTool']>>> {
     if (!taxLawToolNames.has(name)) throw new LawMcpError(400, 'MCP_UNKNOWN_TOOL', 'Unknown tax-law tool.');
-    const localList = (name === 'search_local_tax_interpretations' || name === 'search_local_tax_decisions')
-      && retrievalOperation(name, args) === 'list_search';
-    const providerArgs = localList && args.limit === undefined ? { ...args, limit: OLTA_LIST_DEFAULT_LIMIT } : args;
     let response;
-    try { response = await this.client.callTool(name, providerArgs); }
+    try { response = await this.client.callTool(name, taxLawProviderArgs(name, args), timeoutMs); }
     catch (error) {
       // Some transports throw isError before the tax string envelope is decoded.
-      if (this.normalizeThrown && error instanceof LawMcpError && error.result) normalizeTaxLawResult(error.result);
+      if (this.normalizeThrown && error instanceof LawMcpError && error.result
+        && /^\[[A-Z_]+\]\r?\n/.test(taxLawResponseText(error.result))) normalizeTaxLawResult(error.result);
       throw error;
     }
     const result = normalizeTaxLawResult(response.result);
@@ -114,6 +135,7 @@ export class TaxLawClient {
       .map(([key]) => key) : [];
     return { ...response, result: { ...result, _meta: { ...result._meta, 'legal-harness/taxlaw': {
       commit: this.commit, truncated_fields: truncated,
+      ...(this.releaseVersion === pin.version ? { repository: pin.repository } : {}),
       body_scope: document.success
         ? taxDocumentBody(document.data, args, name.includes('local_tax'), truncated.length ? 'partial' : undefined).scope
         : 'not_assessed',
@@ -154,11 +176,11 @@ const PUBLISHED_DESCRIPTIONS: Record<string, string> = {
   get_law_text: 'mst 또는 lawId로 법령 조문 전문 조회. jo는 "제148조의2"·"부칙" 자연어 표기 지원, 과거 시점은 efYd(YYYYMMDD) 지정.',
   search_decisions: '판례·해석례·헌재·행심·조세심판·부처해석 등 23개 도메인 통합 검색(domain 선택). 판례 법리·사실관계 탐색은 options.search="both", 본문 포함은 options.includeText=true.',
   lookup_tax_document: '국세청 문서번호로 해석례·판례·결정례 원문 정확 일치 조회(표기 편차 자동 정규화). 중복 번호는 context_query로 구분, 문서번호를 알면 검색보다 우선 사용.',
-  search_tax_interpretations: '국세청 세법해석례(예규·질의회신·사전답변 등) 목록 검색(본문은 get_tax_document). 공백=AND, match="any"=OR. 문서번호를 알면 lookup_tax_document 사용.',
+  search_tax_interpretations: '국세청 세법해석례 목록 검색(본문 get_tax_document). 공백=AND, match="any"=OR. 정비 이력은 type="maintenance"와 query=문서번호, 문서 본문 정확 조회는 lookup_tax_document.',
   search_tax_decisions: '국세청·조세심판원·법원·헌재·감사원(audit_appeal)·납보위(taxpayer_protection) 판례·결정례 목록 검색(본문은 get_tax_document). 사건번호는 case_number 정확 조회.',
   get_tax_document: 'ntst_dcm_id(검색 결과 ID) 또는 document_number로 국세청 문서 1건 본문 조회.',
-  search_local_tax_interpretations: '지방세(취득세·재산세 등) 행정안전부·법제처 유권해석 목록 검색(본문은 lookup_local_tax_document). 국세는 search_tax_interpretations 사용.',
-  search_local_tax_decisions: '지방세 불복 결정례·판례(조세심판원·감사원·법원·헌재) 목록 검색(본문은 lookup_local_tax_document). 국세는 search_tax_decisions 사용.',
+  search_local_tax_interpretations: '지방세(취득세·재산세 등) 행정안전부·법제처 해석례 목록 검색. 지자체는 type="local_gov", 본문은 lookup_local_tax_document.',
+  search_local_tax_decisions: '지방세 불복 결정례·판례(조세심판원·감사원·법원·헌재) 목록 검색. 본문은 lookup_local_tax_document.',
   lookup_local_tax_document: '지방세 문서를 document_number 또는 document_id+kind로 정확 일치 본문 조회(표기 편차 자동 정규화).',
 };
 
@@ -241,8 +263,15 @@ export class LegalRetrievalClient {
     private readonly outcomes: { enabled?: boolean; record?: (event: OutcomeEvent) => void } = {}) {}
   get releaseVersion() { return this.law.releaseVersion; }
   get taxlawRelease() { return this.taxlaw ? { version: this.taxlaw.releaseVersion, commit: this.taxlaw.commit } : null; }
-  get retrievalOutcomeMode() { return { enabled: this.outcomes.enabled === true, contract: OUTCOME_VERSION,
-    nts_supported: !!this.taxlaw && supportsNtsProof({ version: this.taxlaw.releaseVersion, commit: this.taxlaw.commit }) }; }
+  get retrievalOutcomeMode() {
+    const identity = { version: this.taxlaw?.releaseVersion, commit: this.taxlaw?.commit };
+    const official = supportsOfficialSearchVerification(identity);
+    return { enabled: this.outcomes.enabled === true || this.usesOfficialTaxlaw, contract: OUTCOME_VERSION,
+      nts_supported: official || (!!this.taxlaw && supportsNtsProof(identity)) };
+  }
+  private get usesOfficialTaxlaw() {
+    return this.taxlaw?.releaseVersion === pin.version && pin.repository === 'zisu17/korean-taxlaw-mcp';
+  }
   get documentParserRelease() { return this.attachments ? { name: parserPin.package, version: parserPin.version, commit: parserPin.commit } : null; }
   private async listLawTools(waitMs?: number) {
     const base = await waitForCatalog(this.law, waitMs);
@@ -278,15 +307,22 @@ export class LegalRetrievalClient {
   private providerFor(name: string, args: Record<string, unknown>): ProviderIdentity {
     const native = taxLawToolNames.has(name) || (name === 'get_decision_text' && args.domain === 'nts' && !!this.taxlaw);
     return name === attachmentTool.name ? { name: 'attachment' }
-      : native ? { name: 'nts', version: this.taxlaw?.releaseVersion, commit: this.taxlaw?.commit }
+      : native ? { name: 'nts', version: this.taxlaw?.releaseVersion, commit: this.taxlaw?.commit, officialTaxlaw: this.usesOfficialTaxlaw }
         : { name: 'law', version: this.law.releaseVersion };
   }
   private record(event?: OutcomeEvent) {
     if (event) try { this.outcomes.record?.(event); } catch { /* Observation cannot change retrieval. */ }
   }
+  private async searchEvidence(name: string, args: Record<string, unknown>, identity: ProviderIdentity, deadline: number,
+    result?: CallToolResult, error?: unknown) {
+    if (this.taxlaw && shouldVerifyOfficialSearch(name, args, identity, result, error)) {
+      return this.taxlaw.verifySearch(name, args, Math.floor(deadline - performance.now()));
+    }
+  }
   async callTool(name: string, args: Record<string, unknown>, timeoutMs?: number): Promise<Awaited<ReturnType<ManagedClient['callTool']>>> {
     // One observation covers validation and dispatch. Folded tools use their
     // native operation and provider without recursively recording the wrapper.
+    const deadline = performance.now() + Math.min(timeoutMs ?? Infinity, this.taxlaw?.requestTimeoutMs ?? 60_000);
     let response;
     try {
       assertNoOutputPath(args);
@@ -303,19 +339,31 @@ export class LegalRetrievalClient {
       }
       response = await this.dispatch(name, args, timeoutMs);
     } catch (error) {
-      if (!this.outcomes.enabled) throw error;
       const identity = this.providerFor(name, args);
-      const decision = classifyRetrieval(name, args, identity, error instanceof LawMcpError ? error.result : undefined, error);
+      if (!this.outcomes.enabled && !identity.officialTaxlaw) throw error;
+      const result = error instanceof LawMcpError ? error.result : undefined;
+      const evidence = await this.searchEvidence(name, args, identity, deadline, result, error);
+      const decision = classifyRetrieval(name, args, identity, result, error, evidence);
       this.record(decision.event);
       if (decision.recovered && decision.result) return { kind: 'retrieval' as const, tool: name,
         server: { name: identity.name === 'law' ? 'korean-law' : 'korean-taxlaw', version: identity.version ?? '' }, retrieved_at: new Date().toISOString(), result: decision.result };
-      if (error instanceof LawMcpError && decision.result) throw new LawMcpError(error.status, error.code, error.message, decision.result);
+      if (error instanceof LawMcpError && decision.result) {
+        if (decision.event?.code === 'PARSE_ERROR' && error.status === 404) {
+          throw new LawMcpError(502, 'MCP_TOOL_ERROR', 'Tax-law search verification found inconsistent results.', decision.result);
+        }
+        throw new LawMcpError(error.status, error.code, error.message, decision.result);
+      }
       throw error;
     }
-    if (!this.outcomes.enabled) return response;
     // A cold stdio connection learns its version during dispatch.
-    const decision = classifyRetrieval(name, args, this.providerFor(name, args), response.result);
+    const identity = this.providerFor(name, args);
+    if (!this.outcomes.enabled && !identity.officialTaxlaw) return response;
+    const evidence = await this.searchEvidence(name, args, identity, deadline, response.result);
+    const decision = classifyRetrieval(name, args, identity, response.result, undefined, evidence);
     this.record(decision.event);
+    if (decision.result?.isError) {
+      throw new LawMcpError(502, 'MCP_TOOL_ERROR', 'Tax-law search verification found inconsistent results.', decision.result);
+    }
     return { ...response, result: decision.result ?? response.result };
   }
   private async dispatch(name: string, args: Record<string, unknown>, timeoutMs?: number) {
@@ -403,7 +451,7 @@ export class LegalRetrievalClient {
     }
     if (taxLawToolNames.has(name)) {
       if (!this.taxlaw) throw new LawMcpError(503, 'TAXLAW_NOT_CONFIGURED', 'Install the pinned tax-law provider first.');
-      return this.taxlaw.callTool(name, args);
+      return this.taxlaw.callTool(name, args, timeoutMs);
     }
     if (name === 'get_decision_text' && args.domain === 'nts' && this.taxlaw) {
       if (typeof args.id !== 'string' || !/^\d{18}$/.test(args.id)) {
@@ -412,7 +460,7 @@ export class LegalRetrievalClient {
             message: '법제처 일련번호는 국세청 문서 ID와 다릅니다. 문서번호로 lookup_tax_document를 호출하거나 search_tax_interpretations 결과의 ntstDcmId로 get_tax_document를 호출하세요.' }) }],
         });
       }
-      return this.taxlaw.callTool('get_tax_document', { ntst_dcm_id: args.id, include_full_text: true, detail: 'full' });
+      return this.taxlaw.callTool('get_tax_document', { ntst_dcm_id: args.id, include_full_text: true, detail: 'full' }, timeoutMs);
     }
     return this.law.callTool(name, args);
   }
@@ -421,7 +469,7 @@ export class LegalRetrievalClient {
 
 export function createLegalRetrievalClient(law: ManagedClient, env: NodeJS.ProcessEnv = process.env, record?: (event: OutcomeEvent) => void) {
   const options = taxLawOptionsFromEnv(env);
-  const taxlaw = options ? new TaxLawClient(new KoreanLawClient(options), outcomeEnabled(env) && supportsNtsProof(pin)) : undefined;
+  const taxlaw = options ? new TaxLawClient(new KoreanLawClient(options), true) : undefined;
   const parser = documentParserFromEnv(env);
   return new LegalRetrievalClient(law, taxlaw, taxlaw && parser ? new TaxAttachmentClient(taxlaw, parser) : undefined,
     { enabled: outcomeEnabled(env), record });

@@ -2,11 +2,12 @@ import { digest } from './contracts.js';
 import type { Obligation } from './researchCoverage.js';
 import type { ResearchAttempt } from './researchEvidence.js';
 import { isNonTaxDecisionDomain } from './researchIdentity.js';
+import { isMaintenanceSearch } from './taxMaintenance.js';
 import { ordinaryNtsList, retrievalOperation, isNtsDocumentRead, NTS_LIST_DEFAULT_LIMIT, OLTA_LIST_DEFAULT_LIMIT } from './retrievalOutcome.js';
 
 export type SearchFamily = 'court' | 'administrative' | 'adjudication' | 'statute';
 export function searchFamily(tool: string, args: Record<string, unknown>): SearchFamily | 'mixed' | 'unknown' {
-  if (isNtsDocumentRead(tool, args)) return 'unknown';
+  if (isNtsDocumentRead(tool, args) || isMaintenanceSearch(tool, args)) return 'unknown';
   if (tool === 'search_law') return 'statute';
   if (tool === 'search_decisions') {
     const domain = args.domain;
@@ -31,7 +32,7 @@ export const normalizeQuery = (v: unknown) => typeof v === 'string' ? v.normaliz
 export function normalizedSearch(tool: string, args: Record<string, unknown>, verifiedMode = false) {
   const defaultPageSize = tool.startsWith('search_local_tax_') ? OLTA_LIST_DEFAULT_LIMIT
     : verifiedMode && ordinaryNtsList(tool, args) ? NTS_LIST_DEFAULT_LIMIT : 20;
-  const keys = ['domain', 'type', 'law', 'article', 'match', 'exclude', 'tax_type', 'date_from', 'date_to', 'sort', 'options'];
+  const keys = ['domain', 'type', 'law', 'article', 'match', 'exclude', 'tax_type', 'date_from', 'date_to', 'date_basis', 'sort', 'options'];
   const filters = Object.fromEntries(keys.filter(k => args[k] !== undefined && args[k] !== null).map(k => [k, args[k]]));
   const query = normalizeQuery(args.query), page = Number(args.page ?? 1), pageSize = Number(args.limit ?? args.display ?? defaultPageSize);
   return { query, filters, page, page_size: pageSize, signature: digest({ tool, query, filters, page, pageSize }) };

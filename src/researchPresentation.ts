@@ -18,7 +18,7 @@ function collections(state: RecordValue): Record<string, any[]> {
   return { attempts: state.attempts ?? [], obligations: state.coverage?.obligations ?? [], candidates: state.coverage?.candidates ?? [],
     worklist: state.review_worklist ?? [], manifests: state.manifests ?? [], jobs: state.jobs ?? [], requirements: state.requirements ?? [], requirement_history: state.requirement_history ?? [],
     evidence_index: (state.evidence_index ?? state.evidence ?? []).map((e: ResearchEvidence) => pick(e,
-      ['evidence_id', 'manifest_id', 'document_id', 'document_version', 'revision', 'source_revision', 'issue_ids', 'body_scope', 'ambiguous_articles', 'identity', 'observed_at'])) };
+      ['evidence_id', 'manifest_id', 'document_id', 'document_version', 'revision', 'source_revision', 'issue_ids', 'body_scope', 'ambiguous_articles', 'identity', 'observed_at', 'maintenance'])) };
 }
 
 function requirementSourceGuide(state: RecordValue, requirements: (Requirement & { missing?: boolean })[],

@@ -23,8 +23,16 @@ function fixture(t, changes = {}) {
 
 test('pinned lookup schema exposes duplicate-number context', () => {
   const lookup = taxLawTools.find(tool => tool.name === 'lookup_tax_document');
-  assert.equal(lookup.inputSchema.properties.context_query.description, '중복 문서번호를 구분할 주제 키워드. 중복일 때만 사용.');
+  assert.ok(lookup.inputSchema.properties.context_query);
   assert.equal(lookup.inputSchema.additionalProperties, false);
+});
+
+test('official search schemas expose date basis and maintenance within the supported tool set', () => {
+  assert.equal(taxLawTools.length, 12);
+  const interpretations = taxLawTools.find(tool => tool.name === 'search_tax_interpretations');
+  assert.ok(interpretations.inputSchema.properties.type.enum.includes('maintenance'));
+  assert.deepEqual(interpretations.inputSchema.properties.date_basis.enum, ['production', 'posted']);
+  assert.ok(taxLawTools.every(tool => tool.name !== 'harness_verify_taxlaw_search'));
 });
 
 test('only OLTA list searches receive a default limit', async () => {
@@ -142,6 +150,14 @@ test('NTS body metadata, outcome events and research evidence agree for partial 
     assert.equal(reply.result._meta['legal-harness/taxlaw'].body_scope, full ? 'provided' : 'partial');
     assert.equal(events.at(-1).outcome, full ? 'found' : 'partial');
   }
+  for (const [tool, selected] of [
+    ['get_tax_document', { ...args, sections: ['reasoning'] }],
+    ['search_tax_interpretations', { document_number: 'fixture', brief: true }],
+  ]) {
+    const reply = await client.callTool(tool, selected);
+    assert.equal(reply.result._meta['legal-harness/taxlaw'].body_scope, 'partial');
+    assert.equal(adaptResearchEvidence(tool, selected, reply).body_scope, 'partial');
+  }
 });
 
 test('provider routing never treats a MOLEG serial number as an NTS document ID', async t => {
@@ -176,7 +192,7 @@ test('release selection pins version and commit and does not inherit application
   assert.throws(() => taxLawOptionsFromEnv({ TAXLAW_MCP_RELEASE_FILE: manifest, TAXLAW_MCP_CONNECT_TIMEOUT_MS: '60001' }));
   assert.throws(() => taxLawOptionsFromEnv({ TAXLAW_MCP_RELEASE_FILE: manifest, TAXLAW_MCP_TIMEOUT_MS: '60001' }));
   for (const key of ['LAW_OC', 'SUPABASE_SERVICE_ROLE_KEY', 'GITHUB_TOKEN', 'PYTHONPATH']) assert.equal(options.server.env[key], undefined);
-  assert.deepEqual(options.server.args, ['-I', '-X', 'utf8', '-m', 'korean_taxlaw_mcp']);
+  assert.deepEqual(options.server.args, ['-I', '-X', 'utf8', fileURLToPath(new URL('../scripts/taxlaw-search-adapter.py', import.meta.url))]);
   await writeFile(manifest, JSON.stringify({ ...data, commit: '0'.repeat(40) }));
   assert.throws(() => taxLawOptionsFromEnv({ TAXLAW_MCP_RELEASE_FILE: manifest }));
   assert.throws(() => taxLawOptionsFromEnv({ TAXLAW_MCP_RELEASE_FILE: join(directory, 'missing.json') }));

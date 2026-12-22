@@ -16,6 +16,7 @@
     "rules",
     "upstreams",
     "scripts/install-taxlaw-mcp.py",
+    "scripts/taxlaw-search-adapter.py",
     "scripts/hermes-mcp-bridge.mjs",
     "npm-shrinkwrap.json",
     "LICENSE",

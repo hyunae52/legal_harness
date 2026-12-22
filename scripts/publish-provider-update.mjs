@@ -4,7 +4,8 @@ import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import semver from 'semver';
-import { updateFiles, stableVersion, taxVersion, compareVersion, json, parserPin, resolveParserCommit } from './prepare-provider-update.mjs';
+import { updateFiles, stableVersion, compareVersion, json, parserPin, resolveParserCommit, verifyOfficialTaxPin } from './prepare-provider-update.mjs';
+import { taxlawRepository } from './check-upstreams.mjs';
 const repository = 'hyunae52/legal_harness';
 export async function dispatchReviewedDeployment(api, head, {sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms)), now=Date.now, budgetMs=19*60*1000}={}) {
   assert.match(head,/^[a-f0-9]{40}$/);
@@ -65,8 +66,8 @@ export function validateBundle(bundle, original) {
     assert.ok(!item.link, 'LINK_DEPENDENCY_FORBIDDEN');
   }
   const pin = get('upstreams/korean-taxlaw-mcp.json'), oldPin = JSON.parse(original['upstreams/korean-taxlaw-mcp.json']);
-  assert.deepEqual(pin, bundle.tax); assert.equal(pin.repository, 'hyunae52/korean-taxlaw-mcp');
-  assert.equal(pin.license, 'MIT'); assert.ok(taxVersion.test(pin.version));
+  assert.deepEqual(pin, bundle.tax); assert.equal(pin.repository, taxlawRepository);
+  assert.equal(pin.license, 'MIT'); assert.ok(stableVersion.test(pin.version));
   assert.match(pin.commit, /^[a-f0-9]{40}$/); assert.match(pin.archive_sha256, /^[a-f0-9]{64}$/);
   assert.equal(pin.archive_url, `https://codeload.github.com/${pin.repository}/zip/${pin.commit}`);
   assert.ok(compareVersion(pin.version, oldPin.version) >= 0);
@@ -105,6 +106,9 @@ async function main() {
     const original = Object.fromEntries(await Promise.all(updateFiles.map(async name => [name, await readFile(name, 'utf8')])));
     const entries = validateBundle(bundle, original);
     await verifyRegistryPins(bundle, original);
+    if (bundle.tax.version !== JSON.parse(original['upstreams/korean-taxlaw-mcp.json']).version) {
+      await verifyOfficialTaxPin(bundle.tax);
+    }
     const tree = [];
     for (const [path, content] of entries) tree.push({ path, mode: '100644', type: 'blob', sha: (await api('git/blobs', 'POST', { content, encoding: 'utf-8' })).sha });
     const parent = await api('git/commits/' + base);

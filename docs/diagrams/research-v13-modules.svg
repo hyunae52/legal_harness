@@ -4,7 +4,7 @@
 <rect width="100%" height="100%" fill="#f6f9fb"/><rect width="100%" height="7" fill="#158172"/>
 <text x="55" y="54" style="font:bold 18px monospace;fill:#137568">LEGAL HARNESS    /    RESEARCH V13</text>
 <text x="54" y="106" style="font-size:38px;font-weight:bold">공유 모듈 8개와 직접 사용하는 코드</text>
-<text x="55" y="148">서버 모듈 65개에서 찾은 직접 연결 190개 중 아래 공유 모듈로 향하는 34개를 표시했다.</text>
+<text x="55" y="148">서버 모듈 66개에서 찾은 직접 연결 197개 중 아래 공유 모듈로 향하는 34개를 표시했다.</text>
 <text x="55" y="188">호출하는 모듈</text><text x="865" y="188">판정 기준을 관리하는 모듈</text>
 <rect x="55" y="233" width="330" height="42" rx="7" fill="#fff" stroke="#cbdce6"/>
 <text class="code" x="71" y="261">molegText</text>

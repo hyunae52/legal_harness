@@ -1,18 +1,20 @@
 """Pinned OLTA parser and transport; all HTTP is intercepted before parsing."""
 import gzip
+from html import escape
 from pathlib import Path
 import re
+import runpy
 import sys
 
 source = Path(sys.argv[1])
-sys.path.insert(0, str(source / "src"))
 import httpx
 import respx
 from korean_taxlaw_mcp.config import OLTA_ORIGIN
 from korean_taxlaw_mcp.olta_client import SOURCES
 from korean_taxlaw_mcp.server import mcp
+runpy.run_path(str(Path(__file__).resolve().parents[2] / "scripts/taxlaw-search-adapter.py"))
 
-ZERO = '<html>검색총건수 <strong>0</strong> 건</html>'
+ZERO = '<p class="count">검색총건수 <span>0</span>건</p>'
 
 def handler(request):
     form = dict(httpx.QueryParams(request.content.decode()))
@@ -29,6 +31,18 @@ def handler(request):
             html = ZERO + html
     else:
         html = ZERO
+    echo = {key: form[key] for key in ("collection", "searchType", "startCount", "query",
+                                       "taxTitleStr", "startDate", "endDate", "sort")}
+    if "__ignored_filter__" in query:
+        echo["taxTitleStr"] = ""
+    if "__wrong_collection__" in query:
+        echo["collection"] = "wrong"
+    if html.startswith(ZERO):
+        form_html = "".join(f'<input type="hidden" name="{key}" value="{escape(value, quote=True)}">'
+                            for key, value in echo.items())
+        html = html.replace(ZERO, ZERO + form_html, 1)
+    if "__attribute_count__" in query:
+        html = html.replace(ZERO, '<input name="hidden" value="검색총건수 0건">', 1)
     return httpx.Response(200, text=html)
 
 def court_detail(request):

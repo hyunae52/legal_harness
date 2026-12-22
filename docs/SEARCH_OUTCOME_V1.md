@@ -7,11 +7,30 @@ deployment results must be recorded separately; this document is not approval.
 
 ## Scope and behavior
 
-Set `TAXLAB_SEARCH_OUTCOME_V1=true` to enable the common retrieval boundary.
-The default is false. The exact NTS version, commit and contract must match
-`upstreams/search-outcome-contracts.json`. The provider receives its proof flag
-only when that match holds. A subsequent automatic provider update does not
-silently inherit permission to normalize empty results.
+The official Taxlaw MCP release uses Legal Harness search verification even
+when `TAXLAB_SEARCH_OUTCOME_V1` is false. Set the flag to true to enable the
+optional outcome collector, the law-provider normalization and the legacy fork
+proof paths. Trusted versions and commits are recorded in the
+[search outcome contracts](../upstreams/search-outcome-contracts.json).
+
+For official `zisu17/korean-taxlaw-mcp` v2.1.5, the private search adapter runs
+with the installed package and uses its source clients, cache, timeouts, retries
+and rate limits to verify the requested list.
+[Search adapter](../scripts/taxlaw-search-adapter.py)
+
+- OLTA first-page list results qualify as empty only when every requested
+  collection reports an explicit zero, returns no rows and confirms the requested
+  query and filters in the result form. Unresolved filters, incomplete source
+  responses and unsupported scope remain unverified. A contradiction between
+  reported totals and result rows is an error.
+- Ordinary NTS lists check the requested classifications, sparse counts, page,
+  limit and returned document IDs. An unverified list cannot complete a required
+  research search. Exact lookups, maintenance lists and other special search
+  routes are outside this list verification.
+- v2.1.5 uses independent OLTA verification. A future release that provides
+  `emptyConfirmed` may use that signal after its exact version, commit and
+  response contract have been reviewed. Provider updates run the installed
+  search-contract fixtures before publication.
 
 Ordinary NTS `search_tax_interpretations` and `search_tax_decisions` lists, and
 the reviewed Law and OLTA list scopes below, may normalize a verified legacy NOT_FOUND
@@ -43,12 +62,11 @@ precedent search to be confirmed empty. A bare NOT_FOUND remains unclassified.
 Research retains its existing supported families and scope checks; the new
 signal does not add research families, skip another source or certify absence.
 
-**OLTA-provider support added on 2026-12-20.** The reviewed TaxLab
+**Legacy OLTA-provider support, for rollback.** The reviewed TaxLab
 `2.1.0.post3` fork backports upstream PR #27's compact
 `error.detail.emptyConfirmed: true` signal and the prerequisite explicit total
-checks. It retains the prior NTS proof implementation and locked dependencies;
-it is not an upgrade of all upstream 2.1.5 features. Both the NTS and OLTA
-contracts pin the exact reviewed commit separately.
+checks. It retains the prior NTS proof implementation and locked dependencies.
+The legacy NTS and OLTA contracts pin the exact reviewed commit separately.
 
 Only `search_local_tax_interpretations` (all/mois/moleg) and
 `search_local_tax_decisions` (all/tribunal/audit/court/constitutional), page 1,
@@ -65,7 +83,7 @@ NTS raw responses use a sparse facet array, not a total field. Two public empty
 fixtures verify the explicit empty-array form. This is the plan's documented
 schema-omission exception, not a default-zero fallback. Missing fields, bad
 counts, non-success envelopes, HTML and contradictions remain errors. The
-provider's new parser is opt-in and limited to ordinary lists. Unknown tax
+legacy fork's proof parser is opt-in and limited to ordinary lists. Unknown tax
 filters, partial rows, duplicate IDs and a zero-total page other than page 1
 cannot certify an empty first page.
 
@@ -133,9 +151,7 @@ configuration for rollback. Live
 smoke uses public synthetic queries, not replayed user traffic. No live source
 call is added to the classifier or collector.
 
-Rollback: set `TAXLAB_SEARCH_OUTCOME_V1=false` and restart through the existing
-release procedure. This disables provider proof validation as well as response
-normalization and new collection, without a DB migration. Preserve the prior
-package and NTS pin for full package rollback. Auto-updates remain unchanged;
-an unreviewed pin defaults to unclassified behavior. Existing evidence/legal
-gates, concurrency, queue policy, cache sizes and retry settings are unchanged.
+For telemetry rollback, set `TAXLAB_SEARCH_OUTCOME_V1=false` and restart through
+the existing release procedure. The official Taxlaw verification still runs.
+For a provider rollback, restore the previous app and its matching provider
+manifest together. [Provider rollback](TAXLAW_PROVIDER_VERSIONING.md)

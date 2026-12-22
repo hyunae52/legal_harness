@@ -60,8 +60,8 @@ export function observeSearch(tool: string, args: Record<string, unknown>, respo
   const wrapper = object(response), result = object(wrapper.result), data = object(result.structuredContent);
   const outcome = object(object(result._meta)[OUTCOME_META]);
   const verifiedMode = outcome.version === OUTCOME_VERSION;
-  const requiresNtsProof = verifiedMode && ordinaryNtsList(tool, args);
   const tax = tool.startsWith('search_tax_'), local = tool.startsWith('search_local_tax_');
+  const requiresNtsProof = verifiedMode && tax && (outcome.source === 'official-taxlaw' || ordinaryNtsList(tool, args));
   const obs: SearchObservation = { ...normalizedSearch(tool, args, verifiedMode), family: searchFamily(tool, args), namespace: tax ? 'nts' : local ? 'olta' : 'moleg',
     status: 'partial', error_code: 'SEARCH_SCOPE_UNOBSERVED', total: null, has_more: null, hits: [],
     indexed_scope: tax ? '국세법령정보시스템 수록 자료; 전체 법원 판결 수록 보증 아님' : local ? '지방세법령정보시스템 수록 자료' : '국가법령정보센터 수록 자료', provider_internal_calls: 'unobserved' };
@@ -160,6 +160,7 @@ export function observeSearch(tool: string, args: Record<string, unknown>, respo
   // Retain candidates from partial responses, but never discharge page/scope obligations.
   // A v1 marker is written at the retrieval boundary, never read from request arguments.
   if (requiresNtsProof && outcome.status !== 'found' && outcome.status !== 'empty_confirmed') return obs;
+  if (local && outcome.source === 'official-taxlaw' && obs.total === 0 && outcome.status !== 'empty_confirmed') return obs;
   const listedTotal = obs.total! - extraHits;
   const expected = Math.min(obs.page_size, Math.max(0, listedTotal - (obs.page - 1) * obs.page_size)) + extraHits;
   if (obs.hits.length !== expected || new Set(obs.hits.map(h => h.key)).size !== obs.hits.length) return obs;

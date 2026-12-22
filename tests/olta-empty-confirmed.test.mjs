@@ -8,11 +8,40 @@ import { validOutcomeEvent } from '../dist/outcomeStore.js';
 import { LawMcpError } from '../dist/koreanLawClient.js';
 
 const pin = JSON.parse(readFileSync(new URL('../upstreams/korean-taxlaw-mcp.json', import.meta.url), 'utf8'));
-const provider = { name: 'nts', version: pin.version, commit: pin.commit };
+const contracts = JSON.parse(readFileSync(new URL('../upstreams/search-outcome-contracts.json', import.meta.url), 'utf8'));
+const provider = { name: 'nts', version: contracts.olta.version, commit: contracts.olta.commit };
+const official = { name: 'nts', version: pin.version, commit: pin.commit };
 const input = { query: 'public synthetic local query' };
 const empty = (marker = true, code = 'NOT_FOUND') => ({ isError: true, content: [],
   structuredContent: { ok: false, error: { code, message: 'offline fixture', detail: { emptyConfirmed: marker } } } });
 const tools = ['search_local_tax_interpretations', 'search_local_tax_decisions'];
+
+test('Official OLTA zero requires a separate checked first page from every requested source', () => {
+  const kinds = [['interpretation', 'moleg'], ['tribunal', 'audit', 'court', 'constitutional']];
+  for (const [i, name] of tools.entries()) {
+    const counts = kinds[i].map(kind => ({ kind, count: 0 }));
+    const evidence = { status: 'checked', page: 1, limit: 10, total: 0, counts, ids: [] };
+    const classify = (proof, args = input, result = empty(undefined)) => classifyRetrieval(name, args, official, result, undefined, proof);
+    assert.equal(classify(undefined).recovered, false);
+    const confirmed = classify(evidence);
+    assert.equal(confirmed.event.outcome, 'empty_confirmed');
+    assert.equal(validOutcomeEvent(confirmed.event), true);
+    assert.equal(observeSearch(name, input, { result: confirmed.result }).status, 'complete');
+    for (const proof of [{ status: 'unverified' }, { ...evidence, counts: counts.slice(1) },
+      { ...evidence, counts: [{ kind: 'wrong', count: 0 }, ...counts.slice(1)] }]) {
+      assert.equal(classify(proof).recovered, false);
+    }
+    assert.equal(classify(evidence, { ...input, page: 2 }).recovered, false);
+    assert.equal(classify(evidence, { ...input, document_number: 'fixture-1' }).recovered, false);
+    const conflict = classify({ status: 'mismatch' });
+    assert.equal(conflict.result.isError, true); assert.equal(conflict.event.code, 'PARSE_ERROR');
+    const falseSuccess = classify(undefined, input, { content: [], structuredContent: {
+      total: 0, page: 1, limit: 10, items: [{ kind: kinds[i][0], documentId: '12345' }],
+    } });
+    assert.equal(falseSuccess.result.isError, true);
+    assert.equal(falseSuccess.event.code, 'PARSE_ERROR');
+  }
+});
 
 test('OLTA: only the reviewed first-page marker normalizes a local list', () => {
   for (const name of tools) {

@@ -1,6 +1,6 @@
 # 두 MCP의 원본 보존과 매일 변경 확인
 
-운영 서버는 `chrisryugj/korean-law-mcp`의 설치된 Node 패키지와 `hyunae52/korean-taxlaw-mcp`의 검토된 Python 가상환경을 stdio로 실행한다. `zisu17/korean-taxlaw-mcp`는 변경 확인 대상이며 운영 실행 대상이 아니다. 요청 처리나 재시작에 GitHub 다운로드를 하지 않는다. 원본 저장소가 비공개로 바뀌어도 현재 설치본은 유지된다. 법제처·국세청 원문 조회에는 해당 기관에 대한 네트워크 연결이 필요하다.
+운영 서버는 `chrisryugj/korean-law-mcp`의 Node 패키지와 `zisu17/korean-taxlaw-mcp`의 검증한 고정 릴리스를 stdio로 실행한다. 요청 처리와 재시작은 설치된 패키지를 사용한다. 법제처·국세청 원문 조회에는 해당 기관에 대한 네트워크 연결이 필요하다.
 
 서버 디스크 유실 후의 새 설치는 별도 문제다. zisu17의 원본 ZIP과 hash는 서버에 보관하지만, 전체 VM·모든 의존성을 독립적으로 복원할 백업을 검증한 것은 아니다. 기존 릴리스 디렉터리는 현재 release manifest에서 참조할 수 있으므로 경로를 확인하지 않고 지우면 안 된다.
 
@@ -15,18 +15,18 @@
 
 실행마다 systemd의 현재 WorkingDirectory와 프로세스의 release manifest 위치를 읽어 **실제 실행 중인 버전**과 비교한다. 앱을 새 릴리스로 전환하면 다음 확인부터 새 설치본을 기준으로 한다. 프로세스가 읽는 도중 교체되거나 설치 pin이 맞지 않으면 실패로 기록하고 설치본을 건드리지 않는다.
 
-확인 대상은 npm의 `korean-law-mcp@latest`, 법령 MCP 저장소, 국세법령정보 MCP의 원본 `zisu17/main`과 검토 포크 `hyunae52/main`이다. 설치된 npm 버전의 원본 커밋은 npm metadata의 `gitHead`로 대조한다. 포크의 새 커밋 중 실행 코드·패키지 설정에 영향을 주는 변경만 운영 검증 후보가 되며, `.github`, 문서, 시험만 바뀐 커밋은 후보에서 제외한다. 비교 파일 목록이 없거나 300개 이상으로 잘리면 안전하게 실행 변경으로 취급한다. 원본에만 있는 변경은 `upstream_sync_required`로 기록하고 직접 운영 후보로 승격하지 않는다. 이 확인은 법령 내용의 최신성 검증과는 별개다.
+확인 대상은 npm의 `korean-law-mcp@latest`, 법령 MCP 저장소, `zisu17/korean-taxlaw-mcp`의 최신 공식 안정 릴리스다. 설치된 npm 버전의 원본 커밋은 npm metadata의 `gitHead`로 대조한다. 세법은 공식 `vMAJOR.MINOR.PATCH` 태그가 가리키는 커밋을 확인하고, 설치본보다 새 버전만 `github_release` 후보로 기록한다. 기존 포크가 설치된 환경에서도 해당 설치본을 읽어 공식 릴리스와 버전을 비교한다. 태그 이동이나 조회 실패는 `partial`로 기록한다.
 
 `4.15.5`처럼 npm이 `gitHead`를 제공하지 않으면 공식 저장소의 설치 버전 태그(`v4.15.5`)를 저장소 비교의 보조 기준으로 사용한다. 결과에는 별도 `law_release_tag` 출처와 `basis: release_tag`를 남기며, npm 원본 커밋을 추정해서 채우거나 빌드의 출처를 인증한 것으로 취급하지 않는다. 일반 태그와 한 단계 annotated tag만 허용하고 매번 다시 조회한다. 태그가 사라지거나 형식이 잘못되면 `partial`, 이미 확인한 태그가 다른 커밋으로 이동하면 기존 기준을 보존한 채 `RELEASE_TAG_CHANGED`를 기록한다. 설치 버전이 바뀌면 이전 태그 기준을 재사용하지 않는다.
 
 ## 결과와 업데이트 범위
 
 - `current`: 확인한 최신 배포 버전·커밋이 설치본과 같다. npm latest가 더 오래된 버전이면 설치본을 유지하고 원본 조회값을 결과에 남긴다.
-- `updates_available`: 새 버전이나 변경 커밋이 있다. `candidates`에 버전·커밋과 `validation: pending`을 기록한다. `activation: fork_review_required`는 포크 동기화 PR이 먼저 필요하고, `activation: human_review_required`는 검토 포크의 커밋을 Legal Harness 후보로 검증할 수 있다는 뜻이다.
+- `updates_available`: 새 버전이나 법령 저장소 변경이 있다. `candidates`에 버전·커밋과 `validation: pending`을 기록한다. `activation: human_review_required`는 감시가 후보를 보고하는 상태이며, 실제 반영은 Legal Harness의 별도 검증 절차에서 처리한다.
 - `partial`: 비공개 전환, 삭제, API 한도, 응답 형식 오류, 통신 실패 등으로 일부 출처를 확인하지 못했다. 마지막 정상 확인값과 시각을 보존하되 `unavailable`로 표시한다. 다른 출처의 확인은 계속한다.
 - `check_failed`: 실행 중인 설치본이나 상태 파일을 읽지 못했다. 직전 결과 파일은 유지하고 로그에 실패 시각을 남긴다.
 
-이 GCE 예약 작업은 **변경 감지와 메일 발송만** 한다. 후보 설치·검증·PR 반영·운영 전환은 별도의 [GitHub 자동 갱신 절차](AUTOMATIC_MCP_UPDATES.md)가 담당한다. 특히 Hyunae 검토 포크 제공자는 앱에 기록한 commit/version pin과 실제 설치본이 같아야 한다.
+이 GCE 예약 작업은 변경 감지와 메일 발송을 담당한다. 앱에 기록한 고정 커밋과 버전은 실제 설치본과 일치해야 한다. 후보 설치·검증·PR 반영·운영 전환은 별도의 GitHub Actions에서 처리한다. [GitHub 자동 갱신 절차](AUTOMATIC_MCP_UPDATES.md)
 
 `flock`으로 겹친 실행을 건너뛰고 전체 실행을 120초, 각 HTTP 조회를 15초·512 KiB로 제한한다. redirect와 raw 원격 오류 본문을 받지 않으며 상태 파일은 atomic rename으로 저장한다. 저장소 접근 실패가 운영 프로세스를 중단하거나 설치본을 제거하는 경로는 없다.
 

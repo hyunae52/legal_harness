@@ -2,7 +2,8 @@ import { Worker } from 'node:worker_threads';
 import { createRequire } from 'node:module';
 import { isAbsolute } from 'node:path';
 import { existsSync } from 'node:fs';
-import { outcomeTools, outcomes, OUTCOME_VERSION, LAW_EMPTY_CONFIRMED_VERSION, TAXLAW_EMPTY_CONFIRMED_VERSION, type OutcomeEvent } from './retrievalOutcome.js';
+import { outcomeTools, outcomes, OUTCOME_VERSION, LAW_EMPTY_CONFIRMED_VERSION, TAXLAW_EMPTY_CONFIRMED_VERSION,
+  TAXLAW_OFFICIAL_VERSION, type OutcomeEvent } from './retrievalOutcome.js';
 import { normalizeFailureCode } from './usageFailures.js';
 import { usageDay, type readMorningUsage } from './usage.js';
 
@@ -10,7 +11,7 @@ export function validOutcomeEvent(event: OutcomeEvent) {
   return event && Object.keys(event).length === 6 && outcomeTools.has(event.tool) && outcomes.includes(event.outcome)
     && ['list_search', 'exact_lookup', 'body_read', 'compound'].includes(event.operation)
     && ['nts', 'law', 'attachment'].includes(event.provider)
-    && ['2.1.0.post2', TAXLAW_EMPTY_CONFIRMED_VERSION, LAW_EMPTY_CONFIRMED_VERSION, 'unsupported'].includes(event.provider_version)
+    && ['2.1.0.post2', TAXLAW_EMPTY_CONFIRMED_VERSION, TAXLAW_OFFICIAL_VERSION, LAW_EMPTY_CONFIRMED_VERSION, 'unsupported'].includes(event.provider_version)
     && (event.code === 'NONE' || normalizeFailureCode(event.code) === event.code);
 }
 

@@ -22,7 +22,6 @@ function resultLine(output) {
 
 export async function readAutomation(request = fetchMetadata, now = Date.now()) {
   return Promise.all([
-    ['세법 포크 동기화','hyunae52/korean-taxlaw-mcp','upstream-sync.yml'],
     ['MCP 자동 갱신','hyunae52/legal_harness','provider-update.yml'],
     ['운영 배포','hyunae52/legal_harness','deploy.yml'],
   ].map(async ([name, repository, workflow]) => {

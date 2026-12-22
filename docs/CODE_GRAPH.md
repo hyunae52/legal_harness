@@ -2,7 +2,7 @@
 
 [기능 흐름과 변경 기준](RESEARCH_ARCHITECTURE.md) · `node scripts/code-graph.mjs`로 갱신
 
-서버 모듈 65개에서 직접 연결 190개를 찾았다. 화살표는 가져오는 쪽에서 사용하는 모듈을 향한다. 숫자는 영역 사이의 연결 수다. 점선은 별도 프로세스나 워커로 실행하는 파일이다. 타입 전용 참조와 외부 패키지, 런타임 의존성 주입은 제외한다.
+서버 모듈 66개에서 직접 연결 197개를 찾았다. 화살표는 가져오는 쪽에서 사용하는 모듈을 향한다. 숫자는 영역 사이의 연결 수다. 점선은 별도 프로세스나 워커로 실행하는 파일이다. 타입 전용 참조와 외부 패키지, 런타임 의존성 주입은 제외한다.
 
 ```mermaid
 flowchart TD
@@ -19,20 +19,22 @@ flowchart TD
   g0 -->|7| g1
   g0 -->|2| g3
   g0 -->|4| g5
+  g6 -->|1| g3
+  g6 -->|1| g2
   g2 -->|2| g5
-  g4 -->|7| g2
+  g4 -->|8| g2
   g4 -->|3| g3
   g5 -->|2| g3
   g2 -->|5| g6
   g4 -->|3| g6
   g1 -->|8| g6
-  g1 -->|10| g2
+  g1 -->|11| g2
   g1 -->|3| g0
   g1 -->|4| g4
   g1 -->|6| g3
   g3 -->|4| g6
   g3 -->|1| g1
-  g3 -->|8| g2
+  g3 -->|9| g2
   g2 -->|3| g3
   g4 -->|1| g1
   g3 -->|2| g5
@@ -112,7 +114,7 @@ flowchart LR
 
 | 소스 | 다른 영역에서 사용하는 모듈 |
 |---|---|
-| [research](../src/research.ts) | [contracts](../src/contracts.ts), [koreanLawClient](../src/koreanLawClient.ts), [publicAccess](../src/publicAccess.ts), [reasoningReviewPacket](../src/reasoningReviewPacket.ts), [reasoningReviewState](../src/reasoningReviewState.ts), [researchBodyPolicy](../src/researchBodyPolicy.ts), [researchCandidates](../src/researchCandidates.ts), [researchCoverage](../src/researchCoverage.ts), [researchEvidence](../src/researchEvidence.ts), [researchIdentity](../src/researchIdentity.ts), [researchProgress](../src/researchProgress.ts), [researchReview](../src/researchReview.ts), [researchSearch](../src/researchSearch.ts), [researchSearchScope](../src/researchSearchScope.ts), [researchStorage](../src/researchStorage.ts), [retrievalOutcome](../src/retrievalOutcome.ts), [sourceVerifier](../src/sourceVerifier.ts), [statuteRead](../src/statuteRead.ts) |
+| [research](../src/research.ts) | [contracts](../src/contracts.ts), [koreanLawClient](../src/koreanLawClient.ts), [publicAccess](../src/publicAccess.ts), [reasoningReviewPacket](../src/reasoningReviewPacket.ts), [reasoningReviewState](../src/reasoningReviewState.ts), [researchBodyPolicy](../src/researchBodyPolicy.ts), [researchCandidates](../src/researchCandidates.ts), [researchCoverage](../src/researchCoverage.ts), [researchEvidence](../src/researchEvidence.ts), [researchIdentity](../src/researchIdentity.ts), [researchProgress](../src/researchProgress.ts), [researchReview](../src/researchReview.ts), [researchSearch](../src/researchSearch.ts), [researchSearchScope](../src/researchSearchScope.ts), [researchStorage](../src/researchStorage.ts), [retrievalOutcome](../src/retrievalOutcome.ts), [sourceVerifier](../src/sourceVerifier.ts), [statuteRead](../src/statuteRead.ts), [taxMaintenance](../src/taxMaintenance.ts) |
 | [researchInterview](../src/researchInterview.ts) | [contracts](../src/contracts.ts) |
 | [researchProfiles](../src/researchProfiles.ts) | — |
 | [researchRequirements](../src/researchRequirements.ts) | [contracts](../src/contracts.ts), [researchBodyPolicy](../src/researchBodyPolicy.ts) |
@@ -135,6 +137,7 @@ flowchart LR
   m_molegText["molegText"]
   m_providerText["providerText"]
   m_taxDocumentBody["taxDocumentBody"]
+  m_taxMaintenance["taxMaintenance"]
   m_researchIdentity["researchIdentity"]
   m_statuteRead["statuteRead"]
   m_researchStorage["researchStorage"]
@@ -148,6 +151,7 @@ flowchart LR
   m_researchEvidence --> m_providerText
   m_researchEvidence --> m_researchIdentity
   m_researchEvidence --> m_taxDocumentBody
+  m_researchEvidence --> m_taxMaintenance
   m_researchIdentity --> m_molegText
   m_researchIdentity --> m_providerText
   m_researchStorage --> m_researchBodyPolicy
@@ -162,6 +166,7 @@ flowchart LR
   m_taxLawClient --> m_koreanLawClient
   m_taxLawClient --> m_taxAttachment
   m_taxLawClient --> m_taxDocumentBody
+  m_taxMaintenance --> m_researchIdentity
 ```
 
 | 소스 | 다른 영역에서 사용하는 모듈 |
@@ -176,6 +181,7 @@ flowchart LR
 | [molegText](../src/molegText.ts) | — |
 | [providerText](../src/providerText.ts) | [dates](../src/dates.ts) |
 | [taxDocumentBody](../src/taxDocumentBody.ts) | — |
+| [taxMaintenance](../src/taxMaintenance.ts) | — |
 | [researchIdentity](../src/researchIdentity.ts) | — |
 | [statuteRead](../src/statuteRead.ts) | — |
 | [researchStorage](../src/researchStorage.ts) | [contracts](../src/contracts.ts) |
@@ -205,7 +211,7 @@ flowchart LR
 |---|---|
 | [researchCoverage](../src/researchCoverage.ts) | [contracts](../src/contracts.ts), [researchBodyPolicy](../src/researchBodyPolicy.ts), [researchIdentity](../src/researchIdentity.ts), [statuteRead](../src/statuteRead.ts) |
 | [researchSearch](../src/researchSearch.ts) | [contracts](../src/contracts.ts), [providerText](../src/providerText.ts), [researchIdentity](../src/researchIdentity.ts) |
-| [researchSearchScope](../src/researchSearchScope.ts) | [contracts](../src/contracts.ts), [researchIdentity](../src/researchIdentity.ts) |
+| [researchSearchScope](../src/researchSearchScope.ts) | [contracts](../src/contracts.ts), [researchIdentity](../src/researchIdentity.ts), [taxMaintenance](../src/taxMaintenance.ts) |
 | [researchCandidates](../src/researchCandidates.ts) | [contracts](../src/contracts.ts), [researchContracts](../src/researchContracts.ts), [researchIdentity](../src/researchIdentity.ts) |
 | [researchProgress](../src/researchProgress.ts) | [researchBodyPolicy](../src/researchBodyPolicy.ts) |
 | [retrievalOutcome](../src/retrievalOutcome.ts) | [sourceAccounting](../src/sourceAccounting.ts), [usageFailures](../src/usageFailures.ts) |
@@ -237,7 +243,7 @@ flowchart LR
 
 | 소스 | 다른 영역에서 사용하는 모듈 |
 |---|---|
-| [researchReview](../src/researchReview.ts) | [contracts](../src/contracts.ts), [researchBodyPolicy](../src/researchBodyPolicy.ts), [researchCoverage](../src/researchCoverage.ts), [researchRequirements](../src/researchRequirements.ts) |
+| [researchReview](../src/researchReview.ts) | [contracts](../src/contracts.ts), [researchBodyPolicy](../src/researchBodyPolicy.ts), [researchCoverage](../src/researchCoverage.ts), [researchRequirements](../src/researchRequirements.ts), [taxMaintenance](../src/taxMaintenance.ts) |
 | [researchCitations](../src/researchCitations.ts) | — |
 | [legalApplicability](../src/legalApplicability.ts) | [researchBodyPolicy](../src/researchBodyPolicy.ts), [researchCoverage](../src/researchCoverage.ts), [researchIdentity](../src/researchIdentity.ts) |
 | [scopeCompletion](../src/scopeCompletion.ts) | [researchBodyPolicy](../src/researchBodyPolicy.ts), [researchCoverage](../src/researchCoverage.ts) |
@@ -314,7 +320,7 @@ flowchart LR
 | [contracts](../src/contracts.ts) | — |
 | [dates](../src/dates.ts) | — |
 | [schemaCompact](../src/schemaCompact.ts) | — |
-| [evidence](../src/evidence.ts) | — |
+| [evidence](../src/evidence.ts) | [retrievalOutcome](../src/retrievalOutcome.ts), [taxMaintenance](../src/taxMaintenance.ts) |
 | [gates](../src/gates.ts) | — |
 | [failures](../src/failures.ts) | — |
 | [gitOps](../src/gitOps.ts) | — |
