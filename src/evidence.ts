@@ -17,7 +17,7 @@ const documentFields = ['summary', 'preamble', 'issue', 'question', 'facts', 'an
 const record = (value: unknown): Record<string, unknown> => value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
 
 /** Paths address the final response, not the undecorated provider indices. Never copy source strings into guidance. */
-export function sourceReadingGuide(tool: string, args: Record<string, unknown>, result: CallToolResult, root = '', contentOffset = 0) {
+export function sourceReadingGuide(tool: string, result: CallToolResult, root = '', contentOffset = 0, args: Record<string, unknown> = {}) {
   const doc = record(result.structuredContent?.document);
   const exactSearch = isNtsDocumentRead(tool, args) && Object.keys(doc).length > 0;
   if ((!bodyTools.has(tool) && !exactSearch) || result.isError) return undefined;
