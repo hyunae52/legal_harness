@@ -69,6 +69,21 @@ test('a different date, a pre-confirmation read or a context read cannot retire 
   assert.equal(incompleteSourceUnits(researchCoverage(s.plan, s.revision, s.evidence, s.attempts).effective_evidence).length, 1);
 });
 
+test('the automatic context read of a corrected date retires a support partial', async t => {
+  const f = setup(t);
+  let s = await f.read(await f.law(await f.start()), 'compact', ['case'], 'support');
+  const old = s.evidence.at(-1);
+  assert.equal(old.body_scope, 'partial');
+  f.doc.productionDate = '2025-06-02';
+  s = await f.confirm(s);
+  assert.deepEqual(pending(s, old), ['case']);
+  s = await f.finish(s);
+  assert.equal(s.attempts.findLast(a => a.tool === 'get_tax_document').purpose, 'context');
+  assert.deepEqual(s.evidence.find(e => e.evidence_id === old.evidence_id), old);
+  assert.deepEqual(pending(s, old), []);
+  assert.equal(s.retrieval_progress.state, 'ready_for_analysis');
+});
+
 test('both the corrected listing and the later body must cover each affected issue separately', async t => {
   const f = setup(t);
   const plan = coveragePlan();

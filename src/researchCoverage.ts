@@ -34,7 +34,8 @@ const transientFailures = new Set(['MCP_TIMEOUT', 'MCP_UNAVAILABLE', 'MCP_CONNEC
 // search response (including provider rate limiting) always counts as work.
 export function admissionRefused(a: ResearchAttempt) {
   return a.status === 'failed' && !a.response_hash && !a.search
-    && (a.error_code === 'LOOKUP_RATE_LIMIT' || a.error_code === 'MEMORY_PRESSURE' || a.error_code === 'MCP_AT_CAPACITY');
+    && (a.error_code === 'LOOKUP_RATE_LIMIT' || a.error_code === 'MEMORY_PRESSURE' || a.error_code === 'MCP_AT_CAPACITY'
+      || a.error_code === 'RATE_ACTOR_CAPACITY');
 }
 const countsForRetry = (a: ResearchAttempt) => a.status !== 'pending' && !a.capacity_reason && !admissionRefused(a);
 function retryState(attempts: ResearchAttempt[], now: number) {
@@ -375,7 +376,7 @@ export function researchCoverage(plan: Plan, revision: number, evidence: Researc
   }
   // Issuer enrichment does not reset failed attempts. Only a completed read
   // of a demonstrably different authority belongs to another lookup target.
-  const completeReads = new Map(currentEvidence.filter(hasCompleteBody).map(e => [e.evidence_id, e]));
+  const reads = new Map(currentEvidence.map(e => [e.evidence_id, e]));
   for (const candidate of out.candidates) {
     if (candidate.discovery_role === 'exploratory' || candidate.state === 'out_of_current_scope') continue;
     // One deleted or throttled article must not hide other readable articles.
@@ -389,12 +390,12 @@ export function researchCoverage(plan: Plan, revision: number, evidence: Researc
       const hash = digest(request.arguments);
       const retry = retryState(current.filter((a, i) => {
         if (i <= since || a.tool !== request.tool || a.arguments_hash !== hash) return false;
-        const read = a.status === 'completed' && a.evidence_id ? completeReads.get(a.evidence_id) : undefined;
+        const read = a.status === 'completed' && a.evidence_id ? reads.get(a.evidence_id) : undefined;
         // A pre-listing read of another version is not an attempt at the newly
         // confirmed one. Its receipt remains inspectable for review diagnostics.
         if (candidate.statute) return ids.every(id => a.issue_ids.includes(id)) && !(read && conflictsWithCandidate(out.candidates, read));
         if (!ids.some(id => a.issue_ids.includes(id))) return false;
-        return !read?.identity || compatibleIssuer(candidate.identity, read.identity);
+        return !read?.identity || !hasCompleteBody(read) || compatibleIssuer(candidate.identity, read.identity);
       }), now);
       if (retry.exhausted) continue;
       if (retry.retry_after_ms) {

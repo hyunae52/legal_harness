@@ -32,12 +32,13 @@ const tryReadTrimmed = (path: string): string | null => {
 
 type MemoryReader = (path: string) => string | null;
 function memoryGroups(readText: MemoryReader) {
-  const groups: { limit: number | null; usagePath: string }[] = [];
+  const groups: { limit: number | null; usagePath: string; present: boolean }[] = [];
   if (process.platform !== 'linux' && readText === tryReadTrimmed) return groups;
   const add = (limitPath: string, usagePath: string) => {
-    const value = Number(readText(limitPath));
+    const raw = readText(limitPath);
+    const value = Number(raw);
     const limit = Number.isSafeInteger(value) && value > 0 && value < cgroupUnbounded ? value : null;
-    groups.push({ limit, usagePath });
+    groups.push({ limit, usagePath, present: raw !== null });
   };
   const v2 = (dir: string) => add(dir + '/memory.max', dir + '/memory.current');
   const proc = readText('/proc/self/cgroup');
@@ -61,24 +62,37 @@ export function detectMemoryLimitBytes(readText: (path: string) => string | null
 
 // Sibling services count towards the parent but not the unit. Compare usage
 // with the limit at the same level, then report the most pressured pair.
-function memorySample(readText: MemoryReader, fallbackLimit: number, rss: () => number) {
+function memorySample(readText: MemoryReader, hostLimit: number, rss: () => number, explicitLimit?: number) {
   let peak: { limit: number; usage: number } | undefined;
   let unboundedUsage: number | undefined;
   const groups = memoryGroups(readText);
-  for (const { limit, usagePath } of groups) {
+  let localScopeSeen = false;
+  const consider = (limit: number, usage: number) => {
+    if (!peak || usage / limit > peak.usage / peak.limit) peak = { limit, usage };
+  };
+  for (const { limit, usagePath, present } of groups) {
     const raw = readText(usagePath)?.trim();
     const usage = Number(raw);
-    if (!raw || !Number.isSafeInteger(usage) || usage < 0) continue;
+    const readable = !!raw && Number.isSafeInteger(usage) && usage >= 0;
+    // Apply the requested cap only to the closest detected scope.
+    if (!localScopeSeen && (present || readable)) {
+      localScopeSeen = true;
+      if (explicitLimit !== undefined) consider(Math.min(hostLimit, explicitLimit), readable ? usage : rss());
+    }
+    if (!readable) continue;
     if (limit === null) unboundedUsage ??= usage;
-    else if (!peak || usage / limit > peak.usage / peak.limit) peak = { limit, usage };
+    else consider(Math.min(limit, hostLimit), usage);
   }
   // Never substitute another group's usage for a missing bounded sample.
-  return peak ?? { limit: fallbackLimit, usage: groups.some(g => g.limit !== null) ? rss() : unboundedUsage ?? rss() };
+  if (peak) return peak;
+  const fallbackLimit = groups.reduce((min, g) => Math.min(min, g.limit ?? hostLimit),
+    Math.min(hostLimit, explicitLimit ?? hostLimit));
+  return { limit: fallbackLimit, usage: groups.some(g => g.limit !== null) ? rss() : unboundedUsage ?? rss() };
 }
 
 /** Usage of the most pressured cgroup, or the nearest readable usage when unbounded. */
 export function readMemoryUsageBytes(readText: MemoryReader = tryReadTrimmed, rss: () => number = () => process.memoryUsage.rss()): number {
-  return memorySample(readText, totalmem(), rss).usage;
+  return memorySample(readText, Math.max(64 * MiB, totalmem()), rss).usage;
 }
 
 export type CapacityTier = 'small' | 'medium' | 'large';
@@ -131,6 +145,7 @@ export interface MemoryPressureOptions {
   now?: () => number;
   readUsage?: () => number;
   readText?: MemoryReader;
+  hostTotal?: () => number;
 }
 export interface MemoryPressureSnapshot {
   limit_bytes: number;
@@ -149,14 +164,15 @@ export class MemoryPressureGuard {
   private readonly readSample: () => { limit: number; usage: number };
   private cached: { at: number; snapshot: MemoryPressureSnapshot } | null = null;
   constructor(options: MemoryPressureOptions = {}) {
-    const { readText = tryReadTrimmed, readUsage } = options;
-    this.limitBytes = options.limitBytes ?? detectMemoryLimitBytes(readText);
+    const { readText = tryReadTrimmed, readUsage, hostTotal = totalmem } = options;
+    const hostLimit = Math.max(64 * MiB, hostTotal());
+    this.limitBytes = options.limitBytes ?? detectMemoryLimitBytes(readText, () => hostLimit);
     this.threshold = pressureRatioLimit(options.threshold ?? options.env?.TAXLAB_MEMORY_PRESSURE_RATIO, 0.85);
     this.sampleIntervalMs = Math.max(0, options.sampleIntervalMs ?? 1000);
     this.now = options.now ?? (() => performance.now());
     this.readSample = readUsage
       ? () => ({ limit: this.limitBytes, usage: Math.max(0, readUsage()) })
-      : () => memorySample(readText, this.limitBytes, () => process.memoryUsage.rss());
+      : () => memorySample(readText, hostLimit, () => process.memoryUsage.rss(), options.limitBytes);
   }
   snapshot(): MemoryPressureSnapshot {
     const now = this.now();

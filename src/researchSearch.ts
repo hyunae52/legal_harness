@@ -56,15 +56,17 @@ function decisionList(domain: NonTaxDecisionDomain, text: string, page: number) 
   return { total, hits };
 }
 
+const lawNameKey = (name: string) => normalizeQuery(name).replace(/[\s·ㆍᆞ•]/gu, '');
+
 /** The pinned renderer names a successor even when the old title has no row.
  * Trust the link only if both identifiers and the new name agree with a listed row. */
 function lawNotices(text: string, query: string, current: SearchHit[]): SearchHit[] | undefined {
   const lines = text.split(/\r?\n/).map(line => line.trimStart());
   for (const line of lines.filter(l => l.startsWith('📛'))) {
     const link = /^📛 「([^」]+)」은\(는\) 옛 법령명입니다 — 제명이 바뀌어 현행은 「([^」]+)」\(법령ID (\d+), MST (\d+)\)입니다\./.exec(line);
-    if (!link || ![link[1], link[2]].some(name => normalizeQuery(name) === query)) return;
+    if (!link || ![link[1], link[2]].some(name => lawNameKey(name) === lawNameKey(query))) return;
     const successor = current.find(h => h.statute?.law_id === link[3] && h.statute.mst === link[4])?.statute;
-    if (!successor || successor.name !== link[2].trim()) return;
+    if (!successor || lawNameKey(successor.name) !== lawNameKey(link[2])) return;
     successor.linked_names = [link[1].trim()];
   }
 
@@ -79,12 +81,13 @@ function lawNotices(text: string, query: string, current: SearchHit[]): SearchHi
     const [, schedule, mst, first] = notice;
     const dates = schedule.split(/\s*·\s*/).map(d => documentDateIso(d)?.replaceAll('-', ''));
     if (dates[0] !== first || new Set(dates).size !== dates.length) return;
-    const prior = current.filter(h => h.statute?.name === (rename?.[1].trim() ?? name));
+    const priorName = lawNameKey(rename?.[1] ?? name);
+    const prior = current.filter(h => h.statute && lawNameKey(h.statute.name) === priorName);
     const ids = new Set(prior.map(h => h.statute!.law_id));
-    if (ids.size > 1 || (rename && !ids.size)) return;
-    const lawId = prior[0]?.statute?.law_id ?? '';
-    const linked = new Set(prior.flatMap(h => [h.statute!.name, ...(h.statute!.linked_names ?? [])]));
-    linked.delete(name);
+    if (rename && ids.size !== 1) return;
+    const lawId = ids.size === 1 ? prior[0].statute!.law_id : '';
+    const linked = new Set(lawId ? prior.flatMap(h => [h.statute!.name, ...(h.statute!.linked_names ?? [])])
+      .filter(title => lawNameKey(title) !== lawNameKey(name)) : []);
     for (const day of dates) {
       if (!day) return;
       const identity = identityFromDocument({ id: (lawId || 'upcoming') + '/' + mst + '/' + day }, 'moleg', 'statute');

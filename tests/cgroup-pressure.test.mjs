@@ -40,3 +40,23 @@ test('an unreadable group never borrows the usage of a different group', () => {
   files.set(parent + '/memory.max', 'max');
   assert.equal(readMemoryUsageBytes(readText, () => 20 * MiB), 20 * MiB);
 });
+
+test('physical memory bounds each group and an explicit cap applies at the service scope', () => {
+  const files = new Map([['/proc/self/cgroup', '0::/example.slice/app.service'],
+    [unit + '/memory.max', String(640 * MiB)], [unit + '/memory.current', String(450 * MiB)]]);
+  const readText = path => files.get(path) ?? null;
+  const guard = new MemoryPressureGuard({ readText, hostTotal: () => 512 * MiB, sampleIntervalMs: 0 });
+  assert.deepEqual(guard.snapshot(), { limit_bytes: 512 * MiB, usage_bytes: 450 * MiB,
+    ratio: 0.8789, threshold: 0.85, pressured: true });
+
+  files.set(unit + '/memory.max', String(1024 * MiB));
+  files.set(unit + '/memory.current', String(224 * MiB));
+  files.set(parent + '/memory.max', String(1024 * MiB));
+  files.set(parent + '/memory.current', String(600 * MiB));
+  const explicit = new MemoryPressureGuard({ readText, hostTotal: () => 2048 * MiB, limitBytes: 256 * MiB, sampleIntervalMs: 0 });
+  assert.deepEqual(explicit.snapshot(), { limit_bytes: 256 * MiB, usage_bytes: 224 * MiB,
+    ratio: 0.875, threshold: 0.85, pressured: true });
+  files.set(unit + '/memory.current', String(80 * MiB));
+  assert.equal(explicit.snapshot().ratio, 0.5859);
+  explicit.assertHealthy();
+});

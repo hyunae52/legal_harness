@@ -34,7 +34,8 @@ function observedEnactment(e: ResearchEvidence, key: string, name: string, versi
 /** Compare the enactment actually returned (including resolved history). Law IDs
  * are not MSTs. One MST may explicitly list several separate effective dates. */
 export function conflictsWithStatute(candidates: Candidate[], e: ResearchEvidence) {
-  const mst = (e.statute_anchor ?? e.statute_lookup)?.mst;
+  const lookup = e.statute_anchor ?? e.statute_lookup;
+  const mst = lookup?.mst;
   if (!mst) return false;
   const listed = candidates.filter(c => c.statute?.mst === mst && c.discovery_role !== 'exploratory' && c.state !== 'out_of_current_scope');
   if (!listed.length) return false;
@@ -43,14 +44,18 @@ export function conflictsWithStatute(candidates: Candidate[], e: ResearchEvidenc
 
   // A day before every listed enactment may legitimately resolve to an
   // earlier version. Once a listed day applies, the read cannot precede it.
-  const versions = listed.filter(c => c.identity.status !== 'conflict' && c.statute!.name === (e.statute_anchor ?? e.statute_lookup)?.name);
+  const versions = listed.filter(c => c.identity.status !== 'conflict');
   const day = documentDateIso(e.document_version);
   if (!versions.length || !day || day > asOf) return true;
+  if (listed.some(c => {
+    const date = documentDateIso(c.statute!.effective_date);
+    return c.identity.status === 'conflict' && (!date || date <= asOf);
+  })) return true;
   const active = versions.filter(c => {
     const date = documentDateIso(c.statute!.effective_date);
     return date && date <= asOf;
   });
-  if (!active.length) return false;
+  if (!active.length) return !versions.some(c => c.statute!.name === lookup.name);
   return active.some(c => documentDateIso(c.statute!.effective_date)! > day)
     || !active.some(c => matchesStatuteVersion(e, c.statute!));
 }

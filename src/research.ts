@@ -28,6 +28,7 @@ export const researchPolicyVersion = coveragePolicy;
 const defaults = { ttlMs: 1_800_000, maxSessions: 50, maxSessionsPerActor: 5, maxReceipts: 32, maxAttempts: 40,
   maxSessionBytes: 1_048_576, maxRetainedBytes: 12_582_912, maxTotalBytes: 25_165_824, receiptBytes: 131_072, metadataReserve: 8192,
   bodyBytes: 655_360, ledgerBytes: 262_144, transientBytes: 4_194_304, yieldMs: 40_000 };
+const refusedJobHistoryLimit = 32;
 export interface ResearchOptions { now?: () => number; limits?: Partial<typeof defaults>; policyVersion?: string;
   reasoningV2Enabled?: boolean;
   beforeSourceCall?: (actor: Actor) => void;
@@ -114,7 +115,7 @@ export class ResearchService {
   private ledgerBytes(s: Session) { return bytes({ attempts: s.attempts, ledger: s.ledger, manifests: s.manifests, jobs: s.jobs,
     requirements: s.requirements, requirement_history: s.requirement_history }); }
   private lookupBudget(s: Session) {
-    // Refused calls keep their request IDs and receipts within the byte limits.
+    // Recent refused calls keep their request IDs and receipts.
     // A mixed batch still costs one job and every dispatched step.
     const refusals = new Set(s.attempts.filter(admissionRefused).map(a => a.attempt_id));
     const jobs = s.jobs.filter(j => j.attempt_ids.length !== 1 || !refusals.has(j.attempt_ids[0])).length;
@@ -125,8 +126,8 @@ export class ResearchService {
       streak++;
     }
     const delay = Math.min(60_000, 1_000 * 2 ** (streak - 1));
-    const retryAfter = streak ? Math.max(0, Date.parse(s.attempts.at(-1)!.observed_at!) + delay - this.now()) : 0;
-    return { remaining: this.limits.maxAttempts - (s.attempts.length - refusals.size), jobs, retryAfter };
+    const retryAfter = streak ? Math.min(delay, Math.max(0, Date.parse(s.attempts.at(-1)!.observed_at!) + delay - this.now())) : 0;
+    return { remaining: Math.max(0, this.limits.maxAttempts - (s.attempts.length - refusals.size)), jobs, retryAfter };
   }
   private recovery(s?: Session, reason?: CapacityReason) {
     const pending = Boolean(s?.busy);
@@ -185,9 +186,11 @@ export class ResearchService {
       reasoning: _reasoning, research_id, revision, state_version, ...state } = s;
     const fullCoverage = this.coverage(s), evidence = this.evidence(s);
     const progress = researchProgress(fullCoverage), recovery = this.recovery(s, job?.capacity_reason);
-    if (recovery.retry_after_ms) {
-      progress.retrieval_progress.state = 'waiting_for_retry';
-      progress.retrieval_progress.retry_after_ms = Math.max(progress.retrieval_progress.retry_after_ms ?? 0, recovery.retry_after_ms);
+    const retrieval = progress.retrieval_progress;
+    if (recovery.retry_after_ms && (retrieval.state === 'retrieving' || retrieval.state === 'waiting_for_retry')) {
+      retrieval.state = 'waiting_for_retry';
+      retrieval.next_step = null;
+      retrieval.retry_after_ms = Math.max(retrieval.retry_after_ms ?? 0, recovery.retry_after_ms);
     }
     const { effective_evidence: _evidence, ...coverage } = fullCoverage;
     return structuredClone({ status: 'research_session', research_id, revision, state_version,
@@ -380,8 +383,14 @@ export class ResearchService {
     const current = this.owned(actor, initial.research_id, initial.revision, job.job_id);
     const result: Job = { ...current.jobs.find(j => j.job_id === job.job_id)!, status: errorCode ? 'failed' : 'completed',
       ...(errorCode ? { error_code: errorCode } : {}), ...(capacityReason ? { capacity_reason: capacityReason } : {}), completed_state_version: current.state_version + 1 };
+    const jobs = current.jobs.map(j => j.job_id === job.job_id ? result : j);
+    // Bound local refusal history while preserving every job that performed a lookup.
+    const refusals = new Set(current.attempts.filter(admissionRefused).map(a => a.attempt_id));
+    const discarded = new Set(jobs.filter(j => j.attempt_ids.length === 1 && refusals.has(j.attempt_ids[0]))
+      .slice(0, -refusedJobHistoryLimit).map(j => j.attempt_ids[0]));
     const finished: Session = { ...current, state_version: current.state_version + 1, reservation: 0, transient_reservation: 0, busy: null,
-      jobs: current.jobs.map(j => j.job_id === job.job_id ? result : j) };
+      jobs: jobs.filter(j => !j.attempt_ids.some(id => discarded.has(id))),
+      attempts: current.attempts.filter(a => !discarded.has(a.attempt_id)) };
     this.save(finished); return this.view(finished, result);
   }
   async run(name: ResearchTool, actor: Actor, raw: unknown, beforeMaterialCommit?: (response: Record<string, unknown>) => void,

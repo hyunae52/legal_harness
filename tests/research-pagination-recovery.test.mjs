@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import test from 'node:test';
 import { candidateGaps, nextCandidateStep, researchCoverage } from '../dist/researchCoverage.js';
 import { coverageActor, coverageFixture, providerResponse } from './fixtures/authority-provider.mjs';
 import { LawMcpError } from '../dist/koreanLawClient.js';
+import { ServiceError } from '../dist/contracts.js';
 
 const ruling = n => ({
   ntstDcmId: String(n).padStart(18, '0'), documentNumber: '합성-' + n, documentType: '질의회신',
@@ -156,4 +158,51 @@ test('inconsistent counter pages expose no accepted attempt IDs to reasoning rev
   assert.deepEqual(counter.attempt_ids, []);
   assert.deepEqual(counter.candidate_ids, []);
   assertNoRequiredBodies(rejected);
+});
+
+test('local actor-capacity refusals wait only when required retrieval remains and retain recent replay receipts', async t => {
+  let denied = false, now = Date.parse('2026-12-23T00:00:00Z');
+  const f = coverageFixture(undefined, { now: () => now, beforeSourceCall: () => {
+    if (denied) throw new ServiceError(429, 'RATE_ACTOR_CAPACITY');
+  } });
+  t.after(() => f.service.close());
+  let s = await f.law(await f.start());
+  const before = s.recovery.remaining_attempts;
+  denied = true;
+  s = await f.run(s);
+  assert.equal(s.recovery.retry_after_ms, 1000);
+  assert.equal(s.recovery.remaining_attempts, before);
+  assert.equal(s.retrieval_progress.state, 'waiting_for_retry');
+  assert.equal(s.retrieval_progress.next_step, null);
+  now -= 5000;
+  const polled = await f.service.run('get_legal_research', coverageActor, { research_id: s.research_id });
+  assert.equal(polled.recovery.retry_after_ms, 1000);
+  now += 6000;
+  denied = false;
+  s = await f.finish(s);
+  assert.equal(s.retrieval_progress.state, 'ready_for_analysis');
+
+  denied = true;
+  const optional = { tool: 'search_decisions', purpose: 'context', issue_ids: ['case'],
+    arguments: { domain: 'precedent', query: '합성 선택 조회' } };
+  const completed = s.attempts.filter(a => a.status === 'completed').map(a => a.attempt_id);
+  const dispatched = f.calls.length;
+  let request_id;
+  for (let i = 0; i < 48; i++) {
+    request_id = randomUUID();
+    s = await f.api('research_legal_sources', s, { ...optional, request_id });
+    assert.equal(s.retrieval_progress.state, 'ready_for_analysis');
+    assert.equal(s.retrieval_progress.next_step, null);
+  }
+  assert.equal(s.recovery.retry_after_ms, 60_000);
+  assert.equal(f.calls.length, dispatched);
+  assert.equal(s.attempts.filter(a => a.error_code === 'RATE_ACTOR_CAPACITY').length, 32);
+  assert.deepEqual(s.attempts.filter(a => a.status === 'completed').map(a => a.attempt_id), completed);
+  const replay = await f.api('research_legal_sources', s, { ...optional, request_id });
+  assert.equal(replay.replayed, true);
+  assert.equal(replay.job.job_id, s.job.job_id);
+  denied = false;
+  s = await f.api('research_legal_sources', s, optional);
+  assert.equal(s.job.status, 'completed');
+  assert.equal(s.retrieval_progress.state, 'ready_for_analysis');
 });

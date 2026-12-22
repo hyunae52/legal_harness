@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { ServiceError } from '../dist/contracts.js';
 import { LawMcpError } from '../dist/koreanLawClient.js';
 import { presentResearch } from '../dist/researchPresentation.js';
-import { coverageFixture, providerResponse } from './fixtures/authority-provider.mjs';
+import { coverageActor, coverageFixture, providerResponse } from './fixtures/authority-provider.mjs';
 
 test('local MCP contention twice leaves the exact search available to the automatic runner after backoff', async t => {
   let now = 0, calls = 0;
@@ -19,8 +19,10 @@ test('local MCP contention twice leaves the exact search available to the automa
     s = await f.run(s);
     if (s.job.error_code === 'MCP_AT_CAPACITY') {
       assert.equal(s.retrieval_progress.state, 'waiting_for_retry');
+      assert.equal(s.retrieval_progress.next_step, null);
       assert.ok(!s.coverage.obligations.some(o => o.retry_exhausted));
       now += s.retrieval_progress.retry_after_ms;
+      s = await f.service.run('get_legal_research', coverageActor, { research_id: s.research_id });
     }
   }
   assert.ok(calls > 2);

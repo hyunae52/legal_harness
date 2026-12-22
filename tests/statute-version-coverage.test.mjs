@@ -6,6 +6,7 @@ import { coverageFixture, coverageActor, coverageReview, providerResponse } from
 import { reasoningInput } from './fixtures/reasoning-v2.mjs';
 import { observeSearch } from '../dist/researchSearch.js';
 import { researchCoverage } from '../dist/researchCoverage.js';
+import { conflictsWithStatute } from '../dist/statuteRead.js';
 
 const args = { query: '소득세법', display: 50 };
 const read = (f, s, mst, candidate_id) => f.api('research_legal_sources', s,
@@ -95,6 +96,23 @@ test('a verified old-name notice promotes the current statute and carries the or
   assert.equal((await review(f, coverageReview(s))).status, 'structurally_complete');
 });
 
+test('law notices compare middle-dot spellings and retain ambiguous non-rename schedules', async () => {
+  const list = await listing({current:['200','신소득세법','20260101','현행'], past:[['199',args.query,'20200101','연혁']]});
+  const renamed = list.replace('「소득세법」은', '「소득·세법」은').replace('현행은 「신소득세법」', '현행은 「신소득•세법」');
+  const obs = observeSearch('search_law', { ...args, query: '소득ㆍ세법' }, text(renamed));
+  assert.equal(obs.status, 'complete');
+  assert.deepEqual(obs.hits.find(h => h.statute.mst === '200').statute.linked_names, ['소득·세법']);
+
+  const ordinary = providerResponse('search_law', {}).result.content[0].text.replace('총 1건', '총 2건')
+    + '2. 소득세법 [현행]\n   - 법령ID: 123\n   - MST: 203\n   - 공포일: 20200101 / 시행일: 20200101\n   - 구분: 법률\n'
+    + '🔜 「소득세법」 개정 시행예정 (일부개정, 2026-12-01 공포 제20001호, 시행 2027-01-01) — 시행예정본 조문: get_law_text(mst="205", efYd="20270101")\n';
+  const upcoming = observeSearch('search_law', args, text(ordinary));
+  assert.equal(upcoming.status, 'complete');
+  const version = upcoming.hits.find(h => h.statute.upcoming).statute;
+  assert.equal(version.law_id, '');
+  assert.equal(version.linked_names, undefined);
+});
+
 test('manual MST reads cannot opt out of the listed day by omitting candidate_id', async t => {
   let changed = false;
   const f = coverageFixture((name,a) => name === 'get_law_text' && changed ? body(args.query, '20150101') : providerResponse(name,a));
@@ -122,6 +140,41 @@ test('a whole law beyond the article planning limit still checks its listed vers
     tool:'get_law_text', arguments:{mst:'200'}});
   assert.equal(r.job.error_code, 'CANDIDATE_DOCUMENT_MISMATCH');
   assert.equal(r.evidence.length, s.evidence.length);
+});
+
+test('a truncated older receipt still checks the listed version and leaves the correct read available', async t => {
+  let older = true;
+  const f = coverageFixture((name, a) => name === 'get_law_text' && a.mst === '200' && older
+    ? text('법령명: 소득세법\n시행일: 20150101\n제1조(목적)\n합성 원문\n[응답 크기 제한]')
+    : providerResponse(name, a));
+  t.after(() => f.service.close());
+  let s = await read(f, await f.law(await f.start()), '200');
+  const stale = s.evidence.at(-1);
+  assert.equal(stale.body_scope, 'partial');
+  assert.equal(stale.statute_lookup.mst, '200');
+  older = false;
+  for (let i = 0; i < 10 && s.retrieval_progress.next_step; i++) s = await f.run(s);
+  assert.ok(s.evidence.some(e => e.statute_anchor?.mst === '200' && e.document_version === '20200101'));
+  await assert.rejects(f.api('reuse_legal_evidence', s, { evidence_ids: [stale.evidence_id], issue_ids: ['case'] }),
+    { code: 'CANDIDATE_DOCUMENT_MISMATCH' });
+  older = true;
+  const rejected = await read(f, s, '200');
+  assert.equal(rejected.job.error_code, 'CANDIDATE_DOCUMENT_MISMATCH');
+  assert.equal(rejected.evidence.length, s.evidence.length);
+});
+
+test('historical reads consider the applicable versions across a title change on the same MST', async t => {
+  const f = coverageFixture();
+  t.after(() => f.service.close());
+  const s = await f.finish(await f.law(await f.start()));
+  const older = s.coverage.candidates.find(c => c.statute?.mst === '200');
+  const newer = { ...older, statute: { ...older.statute, effective_date: '20270101', name: '신소득세법' } };
+  const read = s.evidence.find(e => e.statute_anchor?.mst === '200');
+  const on = day => ({ ...read, identity: { ...read.identity, statute_as_of: day } });
+  assert.equal(conflictsWithStatute([older, newer], on('2025-01-01')), false);
+  assert.equal(conflictsWithStatute([older, newer], on('2027-07-01')), true);
+  const disputed = { ...older, identity: { ...older.identity, status: 'conflict' } };
+  assert.equal(conflictsWithStatute([disputed, newer], on('2025-01-01')), true);
 });
 
 test('a manual receipt saved before discovery cannot block a fresh read or validate a stale citation in v1 or v2', async t => {

@@ -139,7 +139,7 @@ export function retireCorrectedPartials(evidence: ResearchEvidence[], attempts: 
     const sameIssuer = evidence.filter(full => full.identity?.agency && compatibleIssuer(old, full.identity));
     const missing = e.issue_ids.filter(issue => {
       const confirmed = correctionIndex(c, issue, index);
-      return confirmed <= index || !bodyReplacement(attempts, sameIssuer, request, confirmed, [issue]);
+      return confirmed <= index || !bodyReplacement(attempts, sameIssuer, request, confirmed, [issue], 'counter_only');
     });
     if (missing.length === e.issue_ids.length) return [e];
     return missing.length ? [{ ...e, issue_ids: missing }] : [];
@@ -156,10 +156,11 @@ function satisfies(e: ResearchEvidence, request: NonNullable<ResearchAttempt['re
 /** For a failed call with no body, accept a matching retry or the exact observed candidate it required.
  * Regrouped retries across issues require identical request arguments or a non-statute candidate requirement. */
 export function bodyReplacement(attempts: ResearchAttempt[], evidence: ResearchEvidence[], failed: ResearchAttempt,
-  index: number, issues = failed.issue_ids) {
+  index: number, issues = failed.issue_ids, purposeMatch: 'exact' | 'counter_only' = 'exact') {
   const covers = (ids: string[]) => issues.every(issue => ids.includes(issue));
   return attempts.find((retry, i) => {
-    if (i <= index || retry.search || retry.attempt_id === failed.attempt_id || retry.purpose !== failed.purpose
+    if (i <= index || retry.search || retry.attempt_id === failed.attempt_id
+      || ((purposeMatch === 'exact' || failed.purpose === 'counter') && retry.purpose !== failed.purpose)
       || !['completed', 'empty'].includes(retry.status)) return false;
     const sameRequest = retry.tool === failed.tool && retry.arguments_hash === failed.arguments_hash;
     const sameScope = sameIssues(failed.issue_ids, retry.issue_ids);

@@ -59,7 +59,7 @@ export function createApp(options: Options) {
   const law = meterSourceClient(options.law, options.usage);
   const publicAccess = new PublicAccess(env);
   const profile = computeCapacityProfile(env, options.capacityOptions);
-  const memoryGuard = options.memoryGuard ?? new MemoryPressureGuard({ env, limitBytes: profile.memoryLimitBytes });
+  const memoryGuard = options.memoryGuard ?? new MemoryPressureGuard({ env, limitBytes: options.capacityOptions?.memoryLimitBytes });
   const budgets = new ResourceBudgets(env, options.resourceOptions);
   const maxActive = positiveLimit(options.maxActive ?? env.TAXLAB_MAX_ACTIVE, profile.maxActive);
   const admission = new WorkAdmission(maxActive, options.workQueue);
