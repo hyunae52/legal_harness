@@ -83,13 +83,25 @@ test('a separate article disambiguates an earlier reference with the same headin
 });
 
 test('a paragraph break before an explicit reference does not make it a title', async () => {
-  for (const reference of ['제11조(정의)에서 정한 기준을 준용한다.', '제9조 이하에서 정하는 사항',
-    '제11조 각 호의 어느 하나에 해당하는 경우', '제11조 제2항에 따른 사항', '제9조 (정의)']) {
+  for (const reference of ['제11조(정의)에서 정한 기준을 준용한다.', '제9조 이하에서 정하는 사항', '제9조 (정의)']) {
     const body = '첫 문단.\n\n' + reference + '\n2. 추가 규정';
     for (const jo of [undefined, '제10조']) {
       const { e } = await read([unit(10, '(준용)', '제10조(준용) ' + body)], jo);
       assert.deepEqual(e.passages.map(p => [p.article, p.text]), [['제10조', body]]);
     }
+  }
+});
+
+test('a forward reference after a blank line can have exactly the bytes of a second article', async () => {
+  for (const title of ['각 호의 어느 하나에 해당하는 경우', '제2항에 따른 사항', '제1항의 규정에 따라']) {
+    const body = '첫 문단.\n\n제11조 ' + title + '\n2. 추가 규정';
+    const one = [unit(10, '(준용)', '제10조(준용) ' + body)];
+    const two = [unit(10, '(준용)', '제10조(준용) 첫 문단.'), unit(11, title, '2. 추가 규정')];
+    const broad = await read(one);
+    assert.equal(broad.text, (await read(two)).text);
+    assertUncertain(broad, ['제10조', '제11조']);
+    assert.equal((await read(one, '제10조')).e.passages[0].text, body);
+    assert.equal((await read(two, '제10조')).e.passages[0].text, '첫 문단.');
   }
 });
 
@@ -112,12 +124,33 @@ for (const reference of ['제2조 제1항에 따른 기준을 적용한다', '�
   }
 }
 
-test('a genuine first heading can start its title with a paragraph number', async () => {
-  const units = [unit(2, '제1항의 적용 특례', '제2조(제1항의 적용 특례) 해당 규정을 적용한다.')];
-  for (const jo of [undefined, '제2조']) {
-    const { e } = await read(units, jo);
-    assert.equal(e.body_scope, 'body_returned');
+for (const title of ['제1항의 적용 특례', '제1항에 따른 특례', '각 호의 적용 범위', '제1항 및 제2항의 적용 특례']) {
+  test('an opening title indistinguishable from an unnumbered decree requires JO: ' + title, async () => {
+    const units = [unit(2, title, '제2조(' + title + ') 해당 규정을 적용한다.')];
+    const decree = [{ 조문번호: '0', 조문여부: '전문', 조문내용: '제2조 ' + title + '\n해당 규정을 적용한다.' }];
+    const broad = await read(units);
+    assert.equal(broad.text, (await read(decree)).text);
+    assertUncertain(broad, ['제2조']);
+    const { e } = await read(units, '제2조');
     assert.deepEqual(e.statute_anchor.articles, ['제2조']);
     assert.deepEqual(e.passages.map(p => [p.article, p.text]), [['제2조', '해당 규정을 적용한다.']]);
+  });
+  test('a later title cannot donate its body to the first article: ' + title, async () => {
+    const first = unit(1, '목적', '제1조(목적) 첫 규정.');
+    const second = unit(2, title, '제2조(' + title + ') 별도 규정.');
+    assertUncertain(await read([first, second]), ['제1조', '제2조']);
+    assertUncertain(await read([unit(1, '목적'), second]), ['제1조', '제2조']);
+    const { e } = await read([first, second], '제2조');
+    assert.deepEqual(e.passages.map(p => [p.article, p.text]), [['제2조', '별도 규정.']]);
+  });
+}
+
+test('a reference opening an unnumbered decree cannot turn its next line into an article', async () => {
+  for (const line of ['제2조 제1항에 따른 금액은 다음과 같다.', '제2조(정의)에서 정한 용어를 사용한다']) {
+    const body = line + '\n1. 합성 금액이다.';
+    const { e } = await read([{ 조문번호: '0', 조문여부: '전문', 조문내용: body }]);
+    assert.equal(e.body_scope, 'body_returned');
+    assert.equal(e.statute_anchor, undefined);
+    assert.deepEqual(e.passages.map(p => [p.article, p.text]), [[undefined, body]]);
   }
 });

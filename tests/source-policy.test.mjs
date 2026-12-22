@@ -84,6 +84,29 @@ test('numbered paragraphs stay in the exact opinion text, missing case numbers n
   assert.equal((await f.service.run('review_legal_reasoning', coverageActor, coverageReview(state))).status, 'blocked');
 });
 
+test('only the outer opinion field establishes which nested reasons belong to the precedent', async () => {
+  let id = 97820;
+  const read = async fields => {
+    const args = { domain: 'precedent', id: String(++id), full: true };
+    const result = await getPrecedentText({ fetchApi: async () => JSON.stringify({ PrecService: {
+      법원명: '대법원', 사건명: '합성 판결', 사건번호: '2025두1', 선고일자: '20250301', ...fields,
+    } }) }, args);
+    const e = adaptResearchEvidence('get_decision_text', args, { result });
+    for (const p of e.passages) assert.equal(result.content[0].text.slice(p.start, p.end), p.text);
+    return e;
+  };
+  for (const heading of ['【판결전문】', '[전문]', '전문:', '\n전문:']) {
+    const e = await read({ 판결요지: '요지에 인용한 다른 판결\n' + heading + '\n인용문\n【이유】\n다른 사건의 이유.' });
+    assert.equal(e.body_scope, 'partial', heading);
+  }
+  const nested = '【판시사항】\n합성 쟁점\n【판결요지】\n요약\n【참조판례】\n다른 판결\n【주문】\n기각한다.';
+  assert.equal((await read({ 판례내용: nested })).body_scope, 'partial');
+  const e = await read({ 판결요지: '별도 요약', 판례내용: nested + '\n【이유】\n본건 판결 이유.' });
+  assert.equal(e.body_scope, 'body_returned');
+  assert.equal(e.passages.at(-1).text.trim(), '본건 판결 이유.');
+  assert.ok(!e.passages.some(p => p.text.includes('다른 판결')));
+});
+
 test('an invalid NTS production date cannot justify dropping a requirement', async t => {
   const doc = { ntstDcmId: '123456789012345678', documentType: '심판청구', productionDate: '0000-00-00', reasoning: '합성 원문' };
   const f = coverageFixture(() => ({ result: { structuredContent: { document: doc } } }));
