@@ -1,7 +1,31 @@
-import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { isIP } from 'node:net';
 import type { Request } from 'express';
 import { ServiceError, type Actor } from './contracts.js';
+
+/** Normalize IPv4-mapped IPv6 to IPv4 and aggregate IPv6 peers to their /64 network prefix. */
+export function normalizePeerAddress(raw: string): string {
+  const peer = raw.toLowerCase();
+  if (peer.startsWith('::ffff:') && isIP(peer.slice(7)) === 4) return peer.slice(7);
+  if (isIP(peer) !== 6) return peer;
+  // Handle IPv4-embedded IPv6 suffix (e.g. ::192.0.2.1) by converting trailing IPv4 into two 16-bit groups.
+  let expanded = peer;
+  const lastColon = expanded.lastIndexOf(':');
+  const tail = expanded.slice(lastColon + 1);
+  if (tail.includes('.') && isIP(tail) === 4) {
+    const octets = tail.split('.').map(Number);
+    const hi = ((octets[0] << 8) | octets[1]).toString(16);
+    const lo = ((octets[2] << 8) | octets[3]).toString(16);
+    expanded = expanded.slice(0, lastColon + 1) + hi + ':' + lo;
+  }
+  const [leftRaw, rightRaw] = expanded.split('::');
+  const left = leftRaw ? leftRaw.split(':').filter(Boolean) : [];
+  const right = rightRaw ? rightRaw.split(':').filter(Boolean) : [];
+  const fill = rightRaw !== undefined ? Math.max(0, 8 - left.length - right.length) : 0;
+  const groups = [...left, ...Array<string>(fill).fill('0'), ...right].slice(0, 8)
+    .map(g => g.padStart(4, '0'));
+  return groups.slice(0, 4).join(':') + '/64';
+}
 
 export const publicSessionSchema = { type: 'string', maxLength: 200,
   description: 'Session from start_legal_research.' };
@@ -32,8 +56,7 @@ export class PublicAccess {
     const value = 'v1.' + (this.now() + 48 * 3600_000) + '.' + nonce;
     return value + '.' + this.mac('session:' + value);
   }
-  anonymous(req: Request): Actor {
-    if (!this.enabled) throw new ServiceError(401, 'UNAUTHORIZED');
+  private extractPeer(req: Request): string {
     let peer = req.socket.remoteAddress ?? '';
     const loopback = ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(peer);
     const forwarded = req.get('cf-connecting-ip');
@@ -42,8 +65,19 @@ export class PublicAccess {
       peer = forwarded;
     }
     if (!isIP(peer)) throw new ServiceError(503, 'CLIENT_ADDRESS_UNAVAILABLE');
-    if (peer.startsWith('::ffff:') && isIP(peer.slice(7)) === 4) peer = peer.slice(7);
-    const rateLimitId = 'peer:' + this.mac('rate:' + peer);
+    return normalizePeerAddress(peer);
+  }
+  private peerDigest(peer: string) {
+    return this.secret ? this.mac('rate:' + peer) : createHash('sha256').update('rate:' + peer).digest('hex');
+  }
+  /** Peer rate-limit identity usable before credentialed authentication or error accounting. */
+  peerActor(req: Request): Actor {
+    const rateLimitId = 'peer:' + this.peerDigest(this.extractPeer(req));
+    return { kind: 'anonymous', id: rateLimitId, rateLimitId };
+  }
+  anonymous(req: Request): Actor {
+    if (!this.enabled) throw new ServiceError(401, 'UNAUTHORIZED');
+    const rateLimitId = 'peer:' + this.mac('rate:' + this.extractPeer(req));
     return { kind: 'anonymous', id: rateLimitId, rateLimitId };
   }
   scope(actor: Actor, raw: unknown, allowCreate = false) {

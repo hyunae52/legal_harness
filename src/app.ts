@@ -19,7 +19,8 @@ import { landingHeaders, landingHtml } from './landing.js';
 import { actionsSchema, antigravityConfig, desktopConfig, geminiConfig, gptInstructions, setupMarkdown } from './setup.js';
 import { ResearchService, researchPolicyVersion, type ResearchOptions } from './research.js';
 import { publishedResearchTools, researchRoutes, researchSchemas, type ResearchTool } from './researchContracts.js';
-import { ResourceBudgets, positiveLimit, type ResourceOptions } from './resourceBudgets.js';
+import { computeCapacityProfile, MemoryPressureGuard, positiveLimit, ResourceBudgets,
+  type CapacityProfileOptions, type ResourceOptions } from './resourceBudgets.js';
 import { serveStateless, type ObserveDelivery, type RequestGuard } from './statelessHttp.js';
 import { PublicAccess, actorBudgetKey, assertNoPublicSession } from './publicAccess.js';
 import { inputDiagnostics, ToolInputError } from './inputDiagnostics.js';
@@ -44,20 +45,29 @@ interface Options {
   maxActive?: number;
   workQueue?: WorkQueueOptions;
   maxSessions?: number;
+  maxSseSessions?: number;
   sessionIdleMs?: number;
   researchOptions?: ResearchOptions;
   resourceOptions?: ResourceOptions;
+  capacityOptions?: CapacityProfileOptions;
+  memoryGuard?: MemoryPressureGuard;
   usage?: UsageRecorder;
 }
 export function createApp(options: Options) {
   const env = options.env ?? process.env;
   const law = meterSourceClient(options.law, options.usage);
   const publicAccess = new PublicAccess(env);
+  const profile = computeCapacityProfile(env, options.capacityOptions);
+  const memoryGuard = options.memoryGuard ?? new MemoryPressureGuard({ env, limitBytes: profile.memoryLimitBytes });
   const budgets = new ResourceBudgets(env, options.resourceOptions);
-  const maxActive = positiveLimit(options.maxActive ?? env.TAXLAB_MAX_ACTIVE, 3);
+  const maxActive = positiveLimit(options.maxActive ?? env.TAXLAB_MAX_ACTIVE, profile.maxActive);
   const admission = new WorkAdmission(maxActive, options.workQueue);
-  const maxTransports = positiveLimit(options.maxSessions ?? env.TAXLAB_MAX_TRANSPORTS, 20);
-  const maxTransportsPerActor = positiveLimit(env.TAXLAB_MAX_TRANSPORTS_PER_ACTOR, 5);
+  const maxTransports = positiveLimit(options.maxSessions ?? env.TAXLAB_MAX_TRANSPORTS, profile.maxTransports);
+  // Keep legacy shared pool when a caller explicitly passes options.maxSessions without maxSseSessions.
+  const maxSseSessions = options.maxSseSessions !== undefined || env.TAXLAB_MAX_SSE_SESSIONS !== undefined
+    ? positiveLimit(options.maxSseSessions ?? env.TAXLAB_MAX_SSE_SESSIONS, profile.maxSseSessions)
+    : options.maxSessions !== undefined ? undefined : profile.maxSseSessions;
+  const maxTransportsPerActor = positiveLimit(env.TAXLAB_MAX_TRANSPORTS_PER_ACTOR, profile.maxTransportsPerActor);
   const auth = options.authenticate ?? createAuthenticator(env, fetch, publicAccess);
   const gates = options.gates ?? new GateEngine();
   const reasoningV2Enabled = options.researchOptions?.reasoningV2Enabled ?? env.REASONING_REVIEW_V2_ENABLED === 'true';
@@ -65,24 +75,40 @@ export function createApp(options: Options) {
   const authResearchTools = publishedResearchTools(reasoningV2Enabled, false);
   const researchToolsFor = (actor: Actor) => (publicAccess.enabled && actor.kind === 'anonymous' ? publicResearchTools : authResearchTools);
   const research = new ResearchService(law, options.sources ? input => options.sources!.check(input) : undefined, {
-    ...options.researchOptions, reasoningV2Enabled, limits: { ...options.researchOptions?.limits, yieldMs: Math.max(1, Math.min(40_000, budgets.limits.responseMs - 1000)) },
-    beforeSourceCall: actor => { budgets.consume(actor, 'lookup'); options.researchOptions?.beforeSourceCall?.(actor); },
+    ...options.researchOptions, reasoningV2Enabled,
+    limits: {
+      maxSessions: profile.researchMaxSessions,
+      maxRetainedBytes: profile.researchMaxRetainedBytes,
+      maxTotalBytes: profile.researchMaxTotalBytes,
+      ...options.researchOptions?.limits,
+      yieldMs: Math.max(1, Math.min(options.researchOptions?.limits?.yieldMs ?? 40_000, budgets.limits.responseMs - 1000)),
+    },
+    beforeSourceCall: actor => {
+      memoryGuard.assertHealthy();
+      budgets.consume(actor, 'lookup');
+      options.researchOptions?.beforeSourceCall?.(actor);
+    },
   });
   const app = express();
   app.disable('x-powered-by');
   app.use(express.json({ limit: '256kb' }));
-  const sessions = new Map<string, { actor: Actor; server: Server; transport: SSEServerTransport; touched: number }>();
+  const sessions = new Map<string, { actor: Actor; server: Server; transport: SSEServerTransport; touched: number; release: () => void }>();
   let authActive = 0, dispatchActive = 0, stopping = false;
-  let transportActive = 0;
+  let mcpActive = 0, sseActive = 0;
   const transportActors = new Map<string, number>();
-  const admitTransport = (actor: Actor) => {
+  const admitTransport = (actor: Actor, kind: 'mcp' | 'sse') => {
     const key = actorBudgetKey(actor), current = transportActors.get(key) ?? 0;
-    if (transportActive >= maxTransports || current >= maxTransportsPerActor) throw new ServiceError(429, 'SESSION_CAPACITY');
-    transportActive++; transportActors.set(key, current + 1);
+    const poolFull = maxSseSessions === undefined
+      ? (mcpActive + sseActive) >= maxTransports
+      : kind === 'sse' ? sseActive >= maxSseSessions : mcpActive >= maxTransports;
+    if (poolFull || current >= maxTransportsPerActor) throw new ServiceError(429, 'SESSION_CAPACITY');
+    if (kind === 'sse') sseActive++; else mcpActive++;
+    transportActors.set(key, current + 1);
     let released = false;
     return () => {
       if (released) return;
-      released = true; transportActive--;
+      released = true;
+      if (kind === 'sse') sseActive--; else mcpActive--;
       const remaining = (transportActors.get(key) ?? 1) - 1;
       if (remaining) transportActors.set(key, remaining); else transportActors.delete(key);
     };
@@ -90,7 +116,7 @@ export function createApp(options: Options) {
   const version = law.releaseVersion ?? 'unidentified';
   const work = <T>(operation: WorkOperation<T>, mode: WorkMode = false, signal?: AbortSignal) => admission.run(operation, mode, signal);
   const errorBody = (error: unknown) => {
-    if (error instanceof ServiceError && error.code === 'AT_CAPACITY') return { status: 429,
+    if (error instanceof ServiceError && (error.code === 'AT_CAPACITY' || error.code === 'MEMORY_PRESSURE')) return { status: 429,
       body: { code: error.code, retryable: true, retry_after_ms: 5000 } };
     if (error instanceof ResearchCapacityError) return { status: error.status, body: error.publicBody() };
     if (error instanceof ServiceError && error.code === 'PUBLIC_SESSION_REQUIRED') return { status: error.status, body: {
@@ -121,10 +147,18 @@ export function createApp(options: Options) {
     }
     void (async () => {
       if (stopping) throw new ServiceError(503, 'SHUTTING_DOWN');
-      if (authActive >= 20) throw new ServiceError(429, 'AT_CAPACITY');
-      authActive++;
+      const hasCredentials = req.get('authorization') !== undefined || req.get('x-api-key') !== undefined;
       let actor: Actor;
-      try { actor = await auth(req); } finally { authActive--; }
+      if (!hasCredentials && !options.authenticate && req.query.apiKey === undefined) {
+        actor = publicAccess.anonymous(req);
+      } else {
+        // Screen credentialed requests by peer IP before occupying authActive or calling external auth; refund on success.
+        const refundPreAuth = hasCredentials ? budgets.admitPreAuth(actorBudgetKey(publicAccess.peerActor(req))) : undefined;
+        if (authActive >= 20) throw new ServiceError(429, 'AT_CAPACITY');
+        authActive++;
+        try { actor = await auth(req); } finally { authActive--; }
+        refundPreAuth?.();
+      }
       // Authentication can settle after drain begins. Never dispatch that request.
       if (stopping) throw new ServiceError(503, 'SHUTTING_DOWN');
       const origin = req.get('origin');
@@ -140,6 +174,7 @@ export function createApp(options: Options) {
   const validate = (input: unknown) => gates.validate(DraftSchema.parse(input), version);
   const retrieve = async (actor: Actor, name: string, args: Record<string, unknown>, dates: Record<string, string> = {}, responseDeadline?: number) => {
     assertNoPublicSession(args);
+    memoryGuard.assertHealthy();
     budgets.consume(actor, 'lookup');
     // Pass durations to both the retrieval adapter and standalone source clients.
     const timeoutMs = name === 'discover_tools' && responseDeadline !== undefined
@@ -157,8 +192,10 @@ export function createApp(options: Options) {
     if (!options.failures) throw new ServiceError(503, 'MAINTENANCE_UNAVAILABLE');
     return options.failures.submit(actor, input);
   };
+  const heavyResearchTools = new Set<ResearchTool>(['start_legal_research', 'research_legal_sources', 'run_required_legal_research']);
   const runResearch = async (name: ResearchTool, actor: Actor, input: unknown, retain: WorkRetention,
     checkMaterial?: (data: Record<string, unknown>) => void) => {
+    if (heavyResearchTools.has(name)) memoryGuard.assertHealthy();
     const scoped = publicAccess.scope(actor, input, name === 'start_legal_research');
     assertNoPublicSession(scoped.input);
     // Bind request errors to this tool's public contract, before any provider or service execution.
@@ -176,6 +213,7 @@ export function createApp(options: Options) {
   const checkSources = (actor: Actor, input: unknown) => {
     assertNoPublicSession(input);
     if (!options.sources) throw new ServiceError(503, 'SOURCE_VERIFIER_UNAVAILABLE');
+    memoryGuard.assertHealthy();
     budgets.consume(actor, 'lookup');
     return options.sources.check(input);
   };
@@ -203,20 +241,28 @@ export function createApp(options: Options) {
       } else if (error) res.destroy();
     });
   });
-  app.get('/health', (_req, res) => res.json({ status: stopping ? 'stopping' : 'ok', version: '2.5.0', active_requests: admission.activeWork,
-    queued_requests: admission.queued,
-    usage_accounting: options.usage?.status() ?? { enabled: false, healthy: false, failed_writes: 0 },
-    retrieval_outcomes: law.retrievalOutcomeMode ?? { enabled: false },
-    access_mode: publicAccess.enabled ? 'public' : 'authenticated',
-    active_authentications: authActive, active_dispatches: dispatchActive, release_commit: env.TAXLAB_RELEASE_COMMIT ?? null,
-    research_harness: { policy: researchPolicyVersion, tools: authResearchTools.length, storage: 'ephemeral',
-      reasoning_review: { enabled: reasoningV2Enabled, contract: 2, policy: reasoningPolicy } },
-    mcp_transport: { endpoint: '/mcp', mode: 'stateless', protocol: '2025-11-25', legacy_endpoint: '/sse',
-      active: transportActive, max_transports: maxTransports, max_per_actor: maxTransportsPerActor, max_work: maxActive,
-      max_queued_reads: admission.maxQueued, read_queue_wait_ms: admission.waitMs, budgets: budgets.limits },
-    mcp_release: law.releaseVersion ?? null, taxlaw_release: law.taxlawRelease ?? null, document_parser: law.documentParserRelease ?? null, rules_version: gates.version, maintenance: options.failures ? 'intake_only' : 'unavailable' }));
+  app.get('/health', (_req, res) => {
+    const mem = memoryGuard.snapshot();
+    res.json({ status: stopping ? 'stopping' : 'ok', version: '2.5.0', active_requests: admission.activeWork,
+      queued_requests: admission.queued,
+      usage_accounting: options.usage?.status() ?? { enabled: false, healthy: false, failed_writes: 0 },
+      retrieval_outcomes: law.retrievalOutcomeMode ?? { enabled: false },
+      access_mode: publicAccess.enabled ? 'public' : 'authenticated',
+      active_authentications: authActive, active_dispatches: dispatchActive, release_commit: env.TAXLAB_RELEASE_COMMIT ?? null,
+      capacity: { tier: profile.tier, memory_limit_bytes: mem.limit_bytes, memory_usage_bytes: mem.usage_bytes,
+        memory_ratio: mem.ratio, memory_pressure: mem.pressured, memory_pressure_threshold: mem.threshold },
+      research_harness: { policy: researchPolicyVersion, tools: authResearchTools.length, storage: 'ephemeral',
+        limits: research.limitsSummary,
+        reasoning_review: { enabled: reasoningV2Enabled, contract: 2, policy: reasoningPolicy } },
+      mcp_transport: { endpoint: '/mcp', mode: 'stateless', protocol: '2025-11-25', legacy_endpoint: '/sse',
+        active: mcpActive + sseActive, active_mcp: mcpActive, active_sse: sseActive,
+        max_transports: maxTransports, max_sse_sessions: maxSseSessions ?? maxTransports,
+        max_per_actor: maxTransportsPerActor, max_work: maxActive,
+        max_queued_reads: admission.maxQueued, read_queue_wait_ms: admission.waitMs, budgets: budgets.limits },
+      mcp_release: law.releaseVersion ?? null, taxlaw_release: law.taxlawRelease ?? null, document_parser: law.documentParserRelease ?? null, rules_version: gates.version, maintenance: options.failures ? 'intake_only' : 'unavailable' });
+  });
   app.get('/api/tools', protectedRoute(async (_req, res) => res.json({ status: 'success', data: await work(() => law.listTools()) })));
-  app.post('/api/validate', protectedRoute(async (req, res) => res.json(await work(async () => validate(req.body)))));
+  app.post('/api/validate', protectedRoute(async (req, res) => res.json(await work(async () => validate(req.body), 'status'))));
   app.post('/api/sources/check', protectedRoute(async (req,res,actor) => {
     res.json(await work(()=>checkSources(actor, req.body)));
   }));
@@ -261,7 +307,7 @@ export function createApp(options: Options) {
       const catalog = await law.listTools();
       return { tools: [...catalog.tools.filter(t => !customNames.has(t.name)), ...visible],
         ...(catalog._meta ? { _meta: catalog._meta } : {}) };
-    }));
+    }, 'status'));
     const measured = async <T>(name: string, operation: () => Promise<T>) => {
       if (!options.usage) return operation();
       if (!observe) return options.usage.measure('mcp', name, operation);
@@ -312,16 +358,16 @@ export function createApp(options: Options) {
     return server;
   }
   app.get('/sse', protectedRoute(async (_req, res, actor) => {
-    const release = admitTransport(actor);
+    const release = admitTransport(actor, 'sse');
     const transport = new SSEServerTransport('/messages', res);
     const server = mcpServer(actor);
-    sessions.set(transport.sessionId, { actor, server, transport, touched: Date.now() });
+    sessions.set(transport.sessionId, { actor, server, transport, touched: Date.now(), release });
     res.once('close', () => { release(); sessions.delete(transport.sessionId); void server.close(); });
     try { await server.connect(transport); } catch (error) { release(); sessions.delete(transport.sessionId); await server.close(); throw error; }
   }));
   app.post('/mcp', protectedRoute(async (req, res, actor) => {
     if (Array.isArray(req.body)) throw new ServiceError(400, 'BATCH_NOT_SUPPORTED');
-    const release = admitTransport(actor);
+    const release = admitTransport(actor, 'mcp');
     const deadline = performance.now() + budgets.limits.responseMs;
     await serveStateless(req, res, (guard, observe) => mcpServer(actor, guard, observe, deadline), { ...budgets.limits, release });
   }));
@@ -330,19 +376,23 @@ export function createApp(options: Options) {
     const id = z.guid().parse(req.query.sessionId);
     const session = sessions.get(id);
     if (!session || session.actor.id !== actor.id) throw new ServiceError(404, 'SESSION_NOT_FOUND');
-    if (Date.now() - session.touched > (options.sessionIdleMs ?? 900_000)) { await session.server.close(); sessions.delete(id); throw new ServiceError(404, 'SESSION_EXPIRED'); }
+    if (Date.now() - session.touched > (options.sessionIdleMs ?? 900_000)) { session.release(); sessions.delete(id); await session.server.close(); throw new ServiceError(404, 'SESSION_EXPIRED'); }
     session.touched = Date.now();
     await session.transport.handlePostMessage(req, res, req.body);
   }));
   const timer = setInterval(() => {
-    for (const [id, session] of sessions) if (Date.now() - session.touched > (options.sessionIdleMs ?? 900_000)) { sessions.delete(id); void session.server.close(); }
+    for (const [id, session] of sessions) if (Date.now() - session.touched > (options.sessionIdleMs ?? 900_000)) { session.release(); sessions.delete(id); void session.server.close(); }
   }, Math.min(options.sessionIdleMs ?? 900_000, 30_000));
   timer.unref();
   app.use((error: {type?: string}, req: Request, res: Response, _next: NextFunction) => {
     const mapped = error.type === 'entity.too.large' ? new ServiceError(413, 'BODY_TOO_LARGE') : error instanceof SyntaxError ? new ServiceError(400, 'INVALID_JSON') : error;
-    if (options.usage && req.path.startsWith('/api/')) {
-      options.usage.registerTools(['api_request']);
-      options.usage.start('rest', 'api_request')(false, usageFailureCode(mapped, true));
+    if (req.path.startsWith('/api/')) {
+      try { budgets.consume(publicAccess.peerActor(req), 'request'); }
+      catch (limitError) { fail(res, limitError); return; }
+      if (options.usage) {
+        options.usage.registerTools(['api_request']);
+        options.usage.start('rest', 'api_request')(false, usageFailureCode(mapped, true));
+      }
     }
     fail(res, mapped);
   });

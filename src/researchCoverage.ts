@@ -31,8 +31,9 @@ const maxTransientAttempts = 2;
 const transientFailures = new Set(['MCP_TIMEOUT', 'MCP_UNAVAILABLE', 'MCP_CONNECTION_ERROR', 'MCP_AT_CAPACITY',
   'SEARCH_RATE_LIMITED', 'REQUEST_TIMEOUT', 'EXTERNAL_API_ERROR']);
 function retryState(attempts: ResearchAttempt[], now: number) {
-  // Resource admission failures did not establish a provider failure and can recover.
-  const settled = attempts.filter(a => a.status !== 'pending' && !a.capacity_reason), last = settled.at(-1);
+  // Resource admission and rate-limit rejections did not establish a provider failure and can recover.
+  const settled = attempts.filter(a => a.status !== 'pending' && !a.capacity_reason
+    && a.error_code !== 'LOOKUP_RATE_LIMIT' && a.error_code !== 'MEMORY_PRESSURE'), last = settled.at(-1);
   if (!last) return { exhausted: false };
   const transient = transientFailures.has(last.error_code ?? last.search?.error_code ?? '');
   if (settled.length >= (transient ? maxTransientAttempts : 1)) return { exhausted: true };
