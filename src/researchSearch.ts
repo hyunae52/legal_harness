@@ -6,7 +6,7 @@ import { OUTCOME_META, OUTCOME_VERSION, ordinaryNtsList, ordinaryLawList } from 
 import { normalizedSearch, searchFamily, type SearchFamily } from './researchSearchScope.js';
 
 export interface SearchHit { key: string; identity: SourceIdentity; title: string; related_laws: string; source_url: string | null;
-  statute?: { law_id: string; mst: string; name: string; effective_date: string | null } }
+  statute?: { law_id: string; mst: string; name: string; effective_date: string | null; upcoming?: true } }
 export interface SearchObservation {
   family: SearchFamily | 'mixed' | 'unknown'; namespace: string; query: string; filters: Record<string, unknown>;
   signature: string; status: 'complete' | 'partial' | 'failed'; error_code?: string;
@@ -96,6 +96,7 @@ export function observeSearch(tool: string, args: Record<string, unknown>, respo
     if (providerCode === 'REQUEST_TIMEOUT' || providerCode === 'EXTERNAL_API_ERROR') return fail(providerCode);
     return fail('SEARCH_PROVIDER_ERROR');
   }
+  let extraHits = 0;
   if (tax || local) {
     if (!Number.isSafeInteger(data.total) || Number(data.total) < 0 || !Array.isArray(data.items)
       || data.page !== obs.page || data.limit !== obs.page_size) return obs;
@@ -108,9 +109,8 @@ export function observeSearch(tool: string, args: Record<string, unknown>, respo
     }
   } else if (tool === 'search_law') {
     const text = contents(result), header = /^검색 결과 \(총 (\d+)건(?:, display=(\d+) 적용)?\)/m.exec(text);
-    if (!header || /확장쿼리|응답 크기 제한|잘렸|시행예정.*실패/.test(text)) return obs;
+    if (!header || /확장쿼리|응답 크기 제한|잘렸|시행예정.*실패|…외 \d+건 더 있음/.test(text)) return obs;
     if (header[2] && (Number(header[2]) !== obs.page_size || obs.page !== 1)) return obs;
-    obs.total = Number(header[1]);
     for (const m of text.matchAll(/^\d+\. ([^\r\n]+)\r?\n\s*- 법령ID: ([^\r\n]+)\r?\n\s*- MST: ([^\r\n]+)(?:\r?\n\s*- 공포일: [^\r\n]*?시행일: (\d{8}))?/gm)) {
       const identity = identityFromDocument({ id: m[2] + '/' + m[3] }, 'moleg', 'statute');
       identity.kind = 'other'; identity.status = 'observed';
@@ -118,6 +118,23 @@ export function observeSearch(tool: string, args: Record<string, unknown>, respo
         // Keep the provider's full display label in title. Strip only its known status suffixes from the matching name.
         statute: { law_id: m[2].trim(), mst: m[3].trim(), name: m[1].trim().replace(/[ \t]+(?:\[현행\]|⚠\uFE0F?\[연혁-과거버전\])$/u, ''), effective_date: m[4] ?? null } });
     }
+    const currentHits = [...obs.hits];
+    for (const line of text.split(/\r?\n/).filter(l => l.trimStart().startsWith('🔜'))) {
+      const mst = /get_law_text\([^)]*mst="(\d+)"/.exec(line)?.[1];
+      const efYd = /get_law_text\([^)]*efYd="(\d{8})"/.exec(line)?.[1] ?? null;
+      const rename = /🔜\s*제명변경 예정:\s*「([^」]+)」\s*→\s*「([^」]+)」/.exec(line);
+      const oldName = rename?.[1]?.trim();
+      const name = (rename ? rename[2] : /「([^」]+)」/.exec(line)?.[1])?.trim();
+      if (!mst || !name) return obs;
+      const matchingIds = new Set(currentHits.filter(h => h.statute?.name === (oldName ?? name) && h.statute.law_id).map(h => h.statute!.law_id));
+      const lawId = matchingIds.size === 1 ? [...matchingIds][0] : '';
+      const identity = identityFromDocument({ id: (lawId || 'upcoming') + '/' + mst }, 'moleg', 'statute');
+      identity.kind = 'other'; identity.status = 'observed';
+      obs.hits.push({ key: documentKey(identity)!, identity, title: `${name} [시행예정]`.slice(0, 1000), related_laws: '', source_url: null,
+        statute: { law_id: lawId, mst, name, effective_date: efYd, upcoming: true } });
+      extraHits++;
+    }
+    obs.total = Number(header[1]) + extraHits;
   } else if (tool === 'search_decisions' && typeof args.domain === 'string' && isNonTaxDecisionDomain(args.domain)) {
     // Exact-number scans and provider-specific options have different search scopes.
     if (args.options !== undefined && (object(args.options) !== args.options || Object.keys(args.options).length)) return obs;
@@ -143,9 +160,10 @@ export function observeSearch(tool: string, args: Record<string, unknown>, respo
   // Retain candidates from partial responses, but never discharge page/scope obligations.
   // A v1 marker is written at the retrieval boundary, never read from request arguments.
   if (requiresNtsProof && outcome.status !== 'found' && outcome.status !== 'empty_confirmed') return obs;
-  const expected = Math.min(obs.page_size, Math.max(0, obs.total! - (obs.page - 1) * obs.page_size));
+  const listedTotal = obs.total! - extraHits;
+  const expected = Math.min(obs.page_size, Math.max(0, listedTotal - (obs.page - 1) * obs.page_size)) + extraHits;
   if (obs.hits.length !== expected || new Set(obs.hits.map(h => h.key)).size !== obs.hits.length) return obs;
-  obs.has_more = obs.page * obs.page_size < obs.total!;
+  obs.has_more = obs.page * obs.page_size < listedTotal;
   obs.status = 'complete'; delete obs.error_code;
   return obs;
 }

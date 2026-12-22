@@ -125,7 +125,7 @@ function satisfies(e: ResearchEvidence, request: NonNullable<ResearchAttempt['re
 }
 
 /** For a failed call with no body, accept a matching retry or the exact observed candidate it required.
- * Only an identical MST candidate read may be regrouped across issues. */
+ * Regrouped retries across issues require identical request arguments or a non-statute candidate requirement. */
 export function bodyReplacement(attempts: ResearchAttempt[], evidence: ResearchEvidence[], failed: ResearchAttempt,
   index: number, issues = failed.issue_ids) {
   const covers = (ids: string[]) => issues.every(issue => ids.includes(issue));
@@ -134,8 +134,8 @@ export function bodyReplacement(attempts: ResearchAttempt[], evidence: ResearchE
       || !['completed', 'empty'].includes(retry.status)) return false;
     const sameRequest = retry.tool === failed.tool && retry.arguments_hash === failed.arguments_hash;
     const sameScope = sameIssues(failed.issue_ids, retry.issue_ids);
-    const grouped = sameRequest && failed.tool === 'get_law_text'
-      && failed.requirement?.document_key.startsWith('moleg:statute:') && covers(retry.issue_ids);
+    const grouped = covers(retry.issue_ids) && (sameRequest
+      || (!!failed.requirement && !failed.requirement.document_key.startsWith('moleg:statute:')));
     if (!sameScope && !grouped) return false;
     const ids = retry.evidence_ids ?? [retry.evidence_id];
     return evidence.some(e => ids.includes(e.evidence_id) && covers(e.issue_ids) && hasCompleteBody(e)

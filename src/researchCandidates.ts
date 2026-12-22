@@ -20,6 +20,15 @@ export interface Candidate {
   retry_exhausted?: boolean; retry_after_ms?: number;
 }
 export interface CandidateLedger { candidates: Candidate[]; overflow: boolean }
+/** An amendment search returns both exact-name enactments and partial matches (e.g. 시행령/시행규칙).
+ * Promote only exact-name enactments and same-lawId enactments (such as upcoming renames). */
+export function matchesAmendmentHit(attempt: ResearchAttempt, hit: SearchHit, targetName = attempt.search?.query.trim()): boolean {
+  if (!hit.statute || !targetName) return true;
+  if (hit.statute.name === targetName) return true;
+  return !!hit.statute.law_id && (attempt.search?.hits ?? []).some(
+    other => other.statute?.name === targetName && other.statute.law_id === hit.statute!.law_id);
+}
+
 /** These discoveries open their own follow-up only when adopted as current grounds. */
 export const requiresCoreAdoption = (candidate: Candidate) => candidate.discovery_role === 'subsequent' || candidate.discovery_role === 'exploratory';
 export function promoteCandidate(candidate: Candidate, purpose: Obligation['purpose'], attempt: ResearchAttempt, issueId: string, confirmed = true) {
@@ -51,7 +60,15 @@ function reconcileIdentity(candidate: Candidate, hit: SearchHit, index: number) 
     previous.status = 'conflict';
     return;
   }
-  if (candidate.statute) return;
+  if (candidate.statute) {
+    const prevEff = candidate.statute.effective_date, nextEff = hit.statute?.effective_date ?? null;
+    if (!hit.statute || candidate.statute.name !== hit.statute.name || (prevEff && nextEff && prevEff !== nextEff)) {
+      previous.status = 'conflict';
+    } else if (!prevEff && nextEff && !candidate.discovered_in.slice(index + 1).some(other => candidate.accepted_in?.[other])) {
+      candidate.statute = { ...candidate.statute, effective_date: nextEff };
+    }
+    return;
+  }
   // The coverage walk replays recipes, not chronological observations. A
   // correction can move the day backwards, but replay cannot rewind it.
   const later = candidate.discovered_in.slice(index + 1).some(other => candidate.accepted_in?.[other]);
@@ -101,7 +118,7 @@ export function addCandidates(ledger: CandidateLedger, attempt: ResearchAttempt,
     }
     if (!current.discovered_in.includes(attempt.attempt_id)) current.discovered_in.push(attempt.attempt_id);
     current.last_revision = attempt.revision;
-    if (confirmed) {
+    if (confirmed && (attempt.obligation_purpose !== 'amendment' || matchesAmendmentHit(attempt, hit))) {
       for (const id of confirmed) promoteCandidate(current, attempt.obligation_purpose ?? 'neutral', attempt, id);
     } else if (current.discovery_role === 'exploratory') bindIssues(current, attempt.issue_ids);
   }
@@ -144,6 +161,7 @@ function acceptPages(ledger: CandidateLedger, pages: ConfirmedPages, byId: Map<s
     if (position < 0) continue;
     for (const hit of attempt.search.hits) {
       if (hit.key === pages.document_key) continue;
+      if (pages.purpose === 'amendment' && !matchesAmendmentHit(attempt, hit)) continue;
       const candidate = ledger.candidates.find(c => c.key === hit.key);
       if (!candidate || (candidate.accepted_in?.[id]?.includes(position)
         && (pages.purpose === 'subsequent' || candidate.discovery_role === 'primary'))) continue;

@@ -30,23 +30,38 @@ const tryReadTrimmed = (path: string): string | null => {
   try { return readFileSync(path, 'utf8').trim(); } catch { return null; }
 };
 
-/** Detect effective memory ceiling: Linux cgroup limit when bounded, else host total RAM. */
+function cgroupV2Paths(file: string, readText: (path: string) => string | null): string[] {
+  const paths: string[] = [];
+  const proc = readText('/proc/self/cgroup');
+  const rel = proc?.split(/\r?\n/).map(line => /^0::\/(.*)$/.exec(line.trim())?.[1]).find(p => p !== undefined);
+  if (rel) {
+    const parts = rel.split('/');
+    if (parts.every(seg => seg && seg !== '.' && seg !== '..')) {
+      for (let i = parts.length; i > 0; i--) paths.push(`/sys/fs/cgroup/${parts.slice(0, i).join('/')}/${file}`);
+    }
+  }
+  paths.push(`/sys/fs/cgroup/${file}`);
+  return paths;
+}
+
+/** Detect effective memory ceiling: tightest Linux cgroup limit when bounded, else host total RAM. */
 export function detectMemoryLimitBytes(readText: (path: string) => string | null = tryReadTrimmed, hostTotal: () => number = totalmem): number {
   const total = Math.max(64 * MiB, hostTotal());
   if (process.platform !== 'linux' && readText === tryReadTrimmed) return total;
-  for (const path of ['/sys/fs/cgroup/memory.max', '/sys/fs/cgroup/memory/memory.limit_in_bytes']) {
+  let limit = total;
+  for (const path of [...cgroupV2Paths('memory.max', readText), '/sys/fs/cgroup/memory/memory.limit_in_bytes']) {
     const raw = readText(path);
     if (!raw || raw === 'max') continue;
     const parsed = Number(raw);
-    if (Number.isFinite(parsed) && parsed > 0 && parsed < cgroupUnbounded) return Math.min(Math.floor(parsed), total);
+    if (Number.isFinite(parsed) && parsed > 0 && parsed < cgroupUnbounded) limit = Math.min(limit, Math.floor(parsed));
   }
-  return total;
+  return limit;
 }
 
 /** Read current memory usage: Linux cgroup memory.current when available, else process RSS. */
 export function readMemoryUsageBytes(readText: (path: string) => string | null = tryReadTrimmed, rss: () => number = () => process.memoryUsage.rss()): number {
   if (process.platform === 'linux' || readText !== tryReadTrimmed) {
-    for (const path of ['/sys/fs/cgroup/memory.current', '/sys/fs/cgroup/memory/memory.usage_in_bytes']) {
+    for (const path of [...cgroupV2Paths('memory.current', readText), '/sys/fs/cgroup/memory/memory.usage_in_bytes']) {
       const raw = readText(path);
       if (!raw) continue;
       const parsed = Number(raw);

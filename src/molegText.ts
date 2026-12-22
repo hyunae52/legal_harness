@@ -70,10 +70,11 @@ export function statuteHeader(text: string) {
 
 function articleLineKind(line: RegExpExecArray) {
   const title = line[0].slice(line[1].length).trim();
-  if (/^\([^()]*\)[가-힣]/.test(title) || /[.!?]$/.test(title) || /^제\s*\d+\s*[항호]$/.test(title)) return 'reference';
-  // The renderer drops title delimiters. A paragraph reference with more
-  // words can be either a title or the start of a sentence in the body.
-  return /^(?:제\s*\d+\s*[항호]|각\s*호(?:의|\s|$)|이하에서)/.test(title) ? 'ambiguous' : 'heading';
+  if (/^\([^()]*\)[가-힣]/.test(title) || /[가-힣][.!?]$/.test(title) || /^제\s*\d+\s*[항호]$/.test(title)) return 'reference';
+  // The renderer drops title delimiters. A paragraph reference with more words
+  // or a trailing non-Hangul period (e.g. a date in a heading) can be either a
+  // title or the start of a sentence in the body.
+  return /[.!?]$/.test(title) || /^(?:제\s*\d+\s*[항호]|각\s*호(?:의|\s|$)|이하에서)/.test(title) ? 'ambiguous' : 'heading';
 }
 
 const afterBlankLine = (text: string, at: number) => /\r?\n\r?\n$/.test(text.slice(Math.max(0, at - 4), at));
