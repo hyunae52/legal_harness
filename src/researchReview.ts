@@ -1,11 +1,11 @@
 import { digest } from './contracts.js';
 import type { ReviewInput, Plan, CitationInput } from './researchContracts.js';
 import type { ResearchAttempt, ResearchEvidence } from './researchEvidence.js';
-import { isInvestigated, hasCompleteBody, incompleteSourceUnits } from './researchBodyPolicy.js';
+import { conflictsWithCandidate, isInvestigated, hasCompleteBody, incompleteSourceUnits } from './researchBodyPolicy.js';
 import { inspectScopeCompletion } from './scopeCompletion.js';
 import { inspectLegalApplicability } from './legalApplicability.js';
 import { researchCoverage, candidateGaps, isCoverageComplete, type CandidateLedger } from './researchCoverage.js';
-import { makeRequirements, effectiveRequirements, requirementMissing, type Requirement } from './researchRequirements.js';
+import { disposalConflict, makeRequirements, effectiveRequirements, requirementMissing, type Requirement } from './researchRequirements.js';
 import { substantiveCitations, reasoningCitations } from './researchCitations.js';
 import { inspectApplication, inspectAnswer, newDateRoles } from './reasoningApplication.js';
 import { inspectConflicts } from './reasoningConflicts.js';
@@ -18,7 +18,8 @@ export function inspectResearch(input: ReviewInput, plan: Plan, evidence: Resear
   const core = coreEvidenceIds(input);
   const coverage = researchCoverage(plan, input.expected_revision, evidence, attempts, ledger, policy, core, now);
   evidence = evidence.filter(e => e.revision === input.expected_revision);
-  const requirements = effectiveRequirements(registeredRequirements ?? makeRequirements(plan, input.expected_revision), plan, input.expected_revision, evidence);
+  const requirements = effectiveRequirements(registeredRequirements ?? makeRequirements(plan, input.expected_revision), plan, input.expected_revision,
+    evidence.filter(e => !conflictsWithCandidate(coverage.candidates, e)));
   const findings: { code: string; severity: 'blocked' | 'needs_info'; issue_id?: string; scope_track_id?: string; detail: string; gap_id?: string; target?: CheckTargetInput }[] = [];
   const citationChecks: Record<string, unknown>[] = [];
   const gapId = (code: string, detail: string, issue_id?: string) => 'gap-' + digest({ revision: input.expected_revision, code, detail, issue_id }).slice(0, 24);
@@ -139,6 +140,10 @@ export function inspectResearch(input: ReviewInput, plan: Plan, evidence: Resear
       plan, byEvidence, assessed, checkCitation, block, gap, coverage, (input.answer_blocks ?? []).filter(b => b.issue_id === issue.id).flatMap(b => b.citations));
     const usedDateRoles = new Set([...effectiveIssue.required_date_roles, ...analysis.timing.date_roles,
       ...(analysis.legal_basis?.statutes.flatMap(s => s.date_roles) ?? []), ...newDateRoles(analysis)]);
+    const conflict = disposalConflict(plan, { issue_id: issue.id, date_roles: usedDateRoles });
+    if (conflict?.issue_ids.includes(issue.id)) block('HOUSING_DISPOSAL_CONFLICT',
+      '다른 주택 처분 이력 없음과 같은 쟁점의 처분일 ' + conflict.date.value + '이 함께 기록되어 있습니다. 거래 내역을 확인하고 정정하세요.',
+      { kind: 'fact', id: 'housing_timeline' });
     for (const role of usedDateRoles) {
       const date = plan.event_dates.find(d => d.role === role);
       if (!date) { block('DATE_ROLE_NOT_FOUND', role); continue; }

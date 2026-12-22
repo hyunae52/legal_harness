@@ -3,7 +3,7 @@ import { ResearchPlan, type Plan } from './researchContracts.js';
 export const otherHomesDisposalDate = 'other_homes_disposed';
 export type ProfileAddition = 'role' | 'role_and_date';
 
-function disposalHistory(plan: Plan) {
+export function disposalHistory(plan: Plan) {
   return plan.facts.find(f => f.id === 'housing_timeline' && f.status === 'provided')?.other_home_disposals;
 }
 
@@ -16,6 +16,20 @@ export function confirmedNoDisposal(plan: Plan) {
   return disposalHistory(plan) === 'none' && hasNoRecordedDisposalDate(plan);
 }
 
+function housingIssue(plan: Plan, issue: Plan['issues'][number]) {
+  return issue.profile === 'temporary_two_homes'
+    || /일시적\s*2주택|마지막\s*2주택/.test(issue.question + (plan.issues.length === 1 ? ' ' + plan.query : ''));
+}
+
+/** A date assigned to another transaction must not be added to the housing
+ * timeline by the profile. Explicit links on either issue remain intact. */
+export function separateDisposalDate(plan: Plan) {
+  return disposalHistory(plan) === 'none'
+    && plan.event_dates.some(d => d.role === otherHomesDisposalDate && d.basis === 'provided')
+    && plan.issues.some(i => i.required_date_roles.includes(otherHomesDisposalDate)
+      && !housingIssue(plan, i) && !i.required_fact_ids.includes('housing_timeline'));
+}
+
 /** Facts are requested, never invented from an anticipated legal answer. */
 export function applyResearchProfiles(input: Plan, additions: ReadonlyMap<string, ProfileAddition> = new Map()): Plan {
   const plan = structuredClone(input);
@@ -26,9 +40,10 @@ export function applyResearchProfiles(input: Plan, additions: ReadonlyMap<string
   ];
   const dates = ['old_home_acquired', 'new_home_acquired', 'old_home_transferred'];
   const noDisposal = confirmedNoDisposal(plan);
+  const separateDate = separateDisposalDate(plan);
   let removePlaceholder = false;
   for (const issue of plan.issues) {
-    if (issue.profile !== 'temporary_two_homes' && !/일시적\s*2주택|마지막\s*2주택/.test(issue.question + (plan.issues.length === 1 ? ' ' + plan.query : ''))) continue;
+    if (!housingIssue(plan, issue)) continue;
     issue.profile = 'temporary_two_homes';
     for (const [id, description] of facts) {
       if (!plan.facts.some(f => f.id === id)) plan.facts.push({ id, description, status: 'unknown', value: null, source: '' });
@@ -42,7 +57,7 @@ export function applyResearchProfiles(input: Plan, additions: ReadonlyMap<string
       if (added === 'role_and_date') removePlaceholder = true;
     }
     const possibleDisposal = disposalHistory(plan) === 'reported' || /다주택|[3-9]\s*주택|마지막\s*2주택/.test(plan.query + ' ' + issue.question);
-    const applicableDates = !noDisposal && possibleDisposal ? [...dates, otherHomesDisposalDate] : dates;
+    const applicableDates = !noDisposal && !separateDate && possibleDisposal ? [...dates, otherHomesDisposalDate] : dates;
     for (const role of applicableDates) {
       if (!plan.event_dates.some(d => d.role === role)) plan.event_dates.push({ role, value: null, precision: 'unknown', basis: 'unknown', source: '' });
       if (!issue.required_date_roles.includes(role)) issue.required_date_roles.push(role);

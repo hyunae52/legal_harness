@@ -3,7 +3,7 @@ import { digest, ServiceError } from './contracts.js';
 import type { Plan, RequirementAssessmentInput } from './researchContracts.js';
 import type { ResearchEvidence } from './researchEvidence.js';
 import { hasObservedBody, hasVersionedBody, isInvestigated } from './researchBodyPolicy.js';
-import { applyResearchProfiles, confirmedNoDisposal, hasNoRecordedDisposalDate, otherHomesDisposalDate, type ProfileAddition } from './researchProfiles.js';
+import { applyResearchProfiles, confirmedNoDisposal, disposalHistory, hasNoRecordedDisposalDate, otherHomesDisposalDate, separateDisposalDate, type ProfileAddition } from './researchProfiles.js';
 
 export interface Requirement {
   requirement_id: string; revision: number; issue_id: string; issue_question: string;
@@ -45,8 +45,7 @@ function alignDisposalIssues(input: Plan, previous: Requirement[]) {
 
 export function profileRequirements(input: Plan, revision: number, previous: Requirement[] = []) {
   const aligned = alignDisposalIssues(input, previous);
-  // A registered profile key identifies the rule, not who supplied the role.
-  // Remember additions across plan round trips only while the placeholder is untouched.
+  // Remember server additions across plan round trips only while the placeholder is untouched.
   const additions = new Map<string, ProfileAddition>();
   if (hasNoRecordedDisposalDate(input)) {
     const hasDate = input.event_dates.some(d => d.role === otherHomesDisposalDate);
@@ -64,9 +63,22 @@ export function profileRequirements(input: Plan, revision: number, previous: Req
   return { plan, requirements: makeRequirements(plan, revision, aligned, additions) };
 }
 
+/** An explicit negative history and a provided disposal date cannot both be
+ * accepted for the same transaction. Keep the original records for correction. */
+export function disposalConflict(plan: Plan, usage?: { issue_id: string; date_roles: ReadonlySet<string> }) {
+  if (disposalHistory(plan) !== 'none') return;
+  const date = plan.event_dates.find(d => d.role === otherHomesDisposalDate && d.basis === 'provided');
+  if (!date) return;
+  const unbound = !plan.issues.some(i => i.required_date_roles.includes(otherHomesDisposalDate));
+  const issue_ids = plan.issues.filter(i => i.required_fact_ids.includes('housing_timeline')
+    && (i.required_date_roles.includes(otherHomesDisposalDate) || (unbound && i.profile === 'temporary_two_homes')
+      || (usage?.issue_id === i.id && usage.date_roles.has(otherHomesDisposalDate)))).map(i => i.id);
+  if (issue_ids.length) return { date, issue_ids };
+}
+
 function withdrawnByProfile(r: Requirement, plan: Plan) {
-  return r.profile_addition && r.target.kind === 'date' && r.target.id === otherHomesDisposalDate
-    && r.basis?.kind === 'profile' && confirmedNoDisposal(plan)
+  return r.target.kind === 'date' && r.target.id === otherHomesDisposalDate && r.basis?.kind === 'profile'
+    && ((r.profile_addition && confirmedNoDisposal(plan)) || separateDisposalDate(plan))
     && plan.issues.some(i => i.id === r.issue_id && i.profile === 'temporary_two_homes'
       && !i.required_date_roles.includes(otherHomesDisposalDate));
 }
@@ -135,7 +147,8 @@ export function makeRequirements(plan: Plan, revision: number, previous: Require
   for (const old of previous.filter(r => !used.has(r.requirement_id))) {
     if (withdrawnByProfile(old, plan)) {
       out.push({ ...old, revision, scope_status: 'withdrawn', status: 'not_required_for_question',
-        reason: '세대 연혁에서 다른 주택 처분 이력이 없다고 명시해 프로필이 추가한 처분일 확인 항목을 철회했습니다.' });
+        reason: separateDisposalDate(plan) ? '처분일이 별도 거래 쟁점에 재배정되어 이 주택 쟁점의 날짜 연결을 철회했습니다.'
+          : '세대 연혁에서 다른 주택 처분 이력이 없다고 명시해 프로필이 추가한 처분일 확인 항목을 철회했습니다.' });
       continue;
     }
     // Renaming/deleting a declaration cannot silently discharge an unresolved condition.
