@@ -2,6 +2,8 @@
 
 [실행 코드 의존 관계](CODE_GRAPH.md) · [연구 API](RESEARCH_HARNESS_IMPLEMENTATION.md) · [조회 결과 계약](SEARCH_OUTCOME_V1.md)
 
+설계 제안은 [1단 처리와 3단 검토, 세 의견의 전원 일치 조건](HARNESS_REVIEW.md)에서 다룬다.
+
 서버는 입력받은 쟁점과 사실, 조회 결과, 인용문이 서로 맞는지 검사한다. `ready_for_analysis`는 조사 단계의 상태다. `structurally_complete`는 제출된 답변의 구조를 검사한 결과다. 법적 판단과 인용문의 의미는 별도 검토가 필요하다.
 
 ## v13 변경 한눈에 보기
