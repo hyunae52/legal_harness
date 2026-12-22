@@ -92,6 +92,22 @@ test('a paragraph break before an explicit reference does not make it a title', 
   }
 });
 
+for (const title of ['취득세 등의 감면.', '(구)소득세법 적용례']) {
+  test('a punctuation-bearing or prefixed title cannot leak the next article into a citation: ' + title, async () => {
+    const second = unit(2, title, '제2조 별도 규정.');
+    for (const body of ['제1조(목적) 첫 규정.', '']) {
+      const units = [unit(1, '목적', body), second];
+      assertUncertain(await read(units), ['제1조', '제2조']);
+      const { e } = await read(units, '제2조');
+      assert.deepEqual(e.passages.map(p => [p.article, p.text]), [['제2조', '별도 규정.']]);
+    }
+    const reference = '첫 문단.\n\n제2조 ' + title + '\n별도 규정.';
+    const one = [unit(1, '목적', '제1조(목적) ' + reference)];
+    assertUncertain(await read(one), ['제1조', '제2조']);
+    assert.equal((await read(one, '제1조')).e.passages[0].text, reference);
+  });
+}
+
 test('a forward reference after a blank line can have exactly the bytes of a second article', async () => {
   for (const title of ['각 호의 어느 하나에 해당하는 경우', '제2항에 따른 사항', '제1항의 규정에 따라']) {
     const body = '첫 문단.\n\n제11조 ' + title + '\n2. 추가 규정';
