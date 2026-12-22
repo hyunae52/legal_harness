@@ -38,7 +38,7 @@ export interface ResearchAttempt {
   obligation_id?: string;
   search_scope?: 'required' | 'exploratory'; obligation_purpose?: 'neutral' | 'counter' | 'subsequent' | 'amendment';
   requirement?: { document_key: string; document_number: string | null; document_version: string | null; role: string; date: string | null;
-    statute?: import('./statuteRead.js').StatuteTarget };
+    issuer?: Pick<SourceIdentity, 'kind' | 'agency'>; statute?: import('./statuteRead.js').StatuteTarget };
   search?: import('./researchSearch.js').SearchObservation;
   /** Requested scope, retained even when the provider throws without a response. */
   search_signature?: string;

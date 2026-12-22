@@ -1,6 +1,6 @@
 import { digest } from './contracts.js';
-import { bodyReplacement, effectiveEvidence, hasCompleteBody, hasStatuteAnchor, matchesCandidateDocument } from './researchBodyPolicy.js';
-import { matchesStatuteCandidate } from './statuteRead.js';
+import { bodyReplacement, conflictsWithCandidate, effectiveEvidence, hasCompleteBody, hasStatuteAnchor, matchesCandidateDocument } from './researchBodyPolicy.js';
+import { candidateRequirement, matchesStatuteCandidate } from './statuteRead.js';
 import type { Plan, IssueAnalysisInput } from './researchContracts.js';
 import type { ResearchAttempt, ResearchEvidence } from './researchEvidence.js';
 import { documentKey, isNonTaxDecisionDomain } from './researchIdentity.js';
@@ -9,7 +9,7 @@ import { promoteCandidate, carryCandidates, rebuildCandidates, requiresCoreAdopt
 export { addCandidates, promoteCandidate, carryCandidates, requiresCoreAdoption, type Candidate, type CandidateLedger } from './researchCandidates.js';
 import { OLTA_LIST_DEFAULT_LIMIT } from './retrievalOutcome.js';
 
-export const coveragePolicy = 'research-v13-coverage-20261221';
+export const coveragePolicy = 'research-v13-coverage-20261222';
 export interface ResearchStep { tool: string; arguments: Record<string, unknown>; purpose: ResearchEvidence['purpose']; issue_ids: string[]; obligation_id: string }
 export interface Obligation {
   obligation_id: string; issue_id: string; family: SearchFamily; purpose: 'neutral' | 'counter' | 'subsequent' | 'amendment';
@@ -51,7 +51,7 @@ export function candidateBody(candidate: Candidate, evidence: ResearchEvidence[]
   if (identity.status === 'conflict') return [];
   return evidence.filter(e => hasCompleteBody(e) && (statute
     ? e.identity?.status === 'observed' && matchesStatuteCandidate(e, statute)
-    : matchesCandidateDocument(e, key, identity.document_number, identity.date)));
+    : matchesCandidateDocument(e, key, identity.document_number, identity.date, identity)));
 }
 /** The provider accepts one JO code. Share that read only across issues missing the same article. */
 export function candidateRead(candidate: Candidate, evidence: ResearchEvidence[], issueIds = candidate.issue_ids) {
@@ -189,13 +189,13 @@ export function researchCoverage(plan: Plan, revision: number, evidence: Researc
           const selectedIds: string[] = [];
           // Publish only after checking all available pages of this query. A
           // consistent prefix may be cited in a draft while the next page is due.
-          const publish = () => {
+          const publish = (confirmed = false) => {
             obligation.attempt_ids.push(...selectedIds);
             for (const [hitKey, attempt] of keys) {
               if (hitKey === key) continue;
               const c = ledger.candidates.find(c => c.key === hitKey);
               if (!c) continue;
-              promoteCandidate(c, purpose, attempt, issue.id);
+              promoteCandidate(c, purpose, attempt, issue.id, confirmed);
               if (!obligation.candidate_ids.includes(c.candidate_id)) obligation.candidate_ids.push(c.candidate_id);
             }
           };
@@ -243,7 +243,7 @@ export function researchCoverage(plan: Plan, revision: number, evidence: Researc
             }
             selectedIds.push(last.attempt_id);
             if (!search.has_more) {
-              publish();
+              publish(true);
               if (total === 0 && !broadened && digest(parameters) !== digest(broad)) return pages(broad, true);
               return true;
             }
@@ -264,7 +264,7 @@ export function researchCoverage(plan: Plan, revision: number, evidence: Researc
       const seen = new Set<string>();
       for (const e of out.effective_evidence.filter(e => e.issue_ids.includes(issue.id) && e.identity && e.identity.family !== 'statute' && e.body_scope !== 'discovery_only')) {
         const key = documentKey(e.identity!) ?? e.evidence_id;
-        if (seen.has(key)) continue;
+        if (seen.has(key) || conflictsWithCandidate(ledger.candidates, e)) continue;
         const candidate = ledger.candidates.find(c => candidateBody(c, [e]).length);
         // Follow-up discoveries are inspected, but only promoted legal grounds open another search generation.
         if (candidate && requiresCoreAdoption(candidate)
@@ -287,6 +287,7 @@ export function researchCoverage(plan: Plan, revision: number, evidence: Researc
   // Earlier verified pages only prove a retry succeeded. They never count as
   // current search results or clear failures that happened after that success.
   const accepted = [...out.obligations, ...current.flatMap(a => a.confirmed_pages ?? [])];
+  const identityStart = (c: Candidate) => c.identity_since ? current.findIndex(a => a.attempt_id === c.identity_since) : -1;
   for (const [index, attempt] of current.entries()) {
     if (attempt.search_scope === 'exploratory') continue;
     if (attempt.status === 'pending') { out.incomplete_attempts.push(attempt); continue; }
@@ -298,13 +299,24 @@ export function researchCoverage(plan: Plan, revision: number, evidence: Researc
     const missing = (attempt.required_issue_ids ?? attempt.issue_ids).filter(issue => {
       // Accepted pages establish the obligation, including older retries
       // recorded as exploratory. Counter and non-counter reads remain separate.
-      const b = !signature ? bodyReplacement(current, currentEvidence, attempt, index, [issue])
+      let b = !signature ? bodyReplacement(current, currentEvidence, attempt, index, [issue])
         : current.find((candidate, i) => i > index && candidate.tool === attempt.tool
           && (candidate.purpose === attempt.purpose || (attempt.obligation_purpose
             && candidate.purpose !== 'counter' && attempt.purpose !== 'counter'))
           && candidate.search?.signature === signature && candidate.search.status === 'complete'
           && accepted.some(o => o.issue_id === issue && (!attempt.obligation_purpose || o.purpose === attempt.obligation_purpose)
             && o.attempt_ids.includes(candidate.attempt_id)));
+      // A corrected listing can make the original version impossible to fetch.
+      // Preserve the failed request. Require a new read after this issue's
+      // confirmed correction, with the original purpose and scope.
+      if (!b && !signature && attempt.requirement) {
+        const c = ledger.candidates.find(c => !c.statute && c.key === attempt.requirement!.document_key);
+        const since = c ? identityStart(c) : -1;
+        if (c && since > index && c.identity.status !== 'conflict'
+          && c.accepted_in?.[current[since].attempt_id]?.includes(current[since].issue_ids.indexOf(issue))) {
+          b = bodyReplacement(current, currentEvidence, { ...attempt, requirement: candidateRequirement(c, {}) }, since, [issue]);
+        }
+      }
       if (b) replacements.add(b.attempt_id);
       return !b;
     });
@@ -317,11 +329,12 @@ export function researchCoverage(plan: Plan, revision: number, evidence: Researc
     const { missing } = candidateRead(candidate, out.effective_evidence);
     if (!missing.size) continue;
     let delay: number | undefined, scheduled = false;
+    const since = identityStart(candidate);
     for (const [article, ids] of missing) {
       const request = bodyRequest(candidate, ids, article);
       if (!request) break;
       const hash = digest(request.arguments);
-      const retry = retryState(current.filter(a => a.tool === request.tool && a.arguments_hash === hash
+      const retry = retryState(current.filter((a, i) => i > since && a.tool === request.tool && a.arguments_hash === hash
         && (!candidate.statute || ids.every(id => a.issue_ids.includes(id)))), now);
       if (retry.exhausted) continue;
       if (retry.retry_after_ms) {

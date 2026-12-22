@@ -2,7 +2,7 @@ import type { CitationInput, IssueAnalysisInput, Plan } from './researchContract
 import type { ResearchEvidence } from './researchEvidence.js';
 import type { Requirement } from './researchRequirements.js';
 import { documentKey } from './researchIdentity.js';
-import { hasObservedBody } from './researchBodyPolicy.js';
+import { conflictsWithCandidate, hasObservedBody } from './researchBodyPolicy.js';
 import { candidateBody, isCoverageComplete, requiresCoreAdoption, type Coverage } from './researchCoverage.js';
 import { substantiveCitations } from './researchCitations.js';
 import type { CheckTargetInput } from './reasoningContracts.js';
@@ -101,6 +101,7 @@ export function inspectLegalApplicability(analysis: IssueAnalysisInput, issue: P
     }
     if (receipt && !isStatute(receipt)) {
       const observed = receipt.identity;
+      if (coverage && conflictsWithCandidate(coverage.candidates, receipt)) block('AUTHORITY_CANDIDATE_MISMATCH', id);
       if (observed?.status === 'conflict') gap('AUTHORITY_IDENTITY_CONFLICT', id);
       else if (!observed || observed.status !== 'observed' || observed.kind === 'unknown') gap('AUTHORITY_IDENTITY_UNVERIFIED', id);
       else if (authority.kind !== observed.kind) block('AUTHORITY_KIND_MISMATCH', id + ': 서버가 관측한 종류와 모델 선언이 다릅니다.');

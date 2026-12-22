@@ -1,5 +1,6 @@
 import type { EvidenceUnit, ResearchAttempt, ResearchEvidence } from './researchEvidence.js';
-import { documentDateIso, documentKey, matchesNativeDocumentNumber } from './researchIdentity.js';
+import type { Candidate } from './researchCandidates.js';
+import { compatibleIssuer, documentDateIso, documentKey, matchesNativeDocumentNumber, type Issuer } from './researchIdentity.js';
 import { matchesStatuteRead } from './statuteRead.js';
 
 type Receipt = Pick<ResearchEvidence, 'body_scope' | 'units'>;
@@ -67,11 +68,20 @@ function sameVersion(a: string, b: string) {
 }
 
 /** OLTA can establish which document was read without establishing the court's tier. */
-export function matchesCandidateDocument(e: ResearchEvidence, key: string, number: string | null, version: string | null) {
+export function matchesCandidateDocument(e: ResearchEvidence, key: string, number: string | null, version: string | null, issuer?: Issuer) {
   const identity = e.identity;
   return !!identity && (identity.status === 'observed' || (identity.status === 'unknown' && !!identity.olta))
     && documentKey(identity) === key && matchesNativeDocumentNumber(number, identity)
-    && (!version || sameVersion(e.document_version, version));
+    && (!issuer || compatibleIssuer(issuer, identity)) && (!version || sameVersion(e.document_version, version));
+}
+
+/** A historical receipt remains inspectable even if it cannot serve as current evidence. */
+export function conflictsWithCandidate(candidates: Candidate[], e: ResearchEvidence) {
+  if (!e.identity || e.identity.family === 'statute') return false;
+  const key = documentKey(e.identity);
+  const listed = candidates.find(c => c.key === key && c.discovery_role !== 'exploratory' && c.state !== 'out_of_current_scope');
+  return !!listed && (listed.identity.status === 'conflict' || !matchesCandidateDocument(e, listed.key,
+    listed.identity.document_number, listed.identity.date, listed.identity));
 }
 
 /** An incomplete statute may have no parseable heading. Its original request retains the
@@ -79,6 +89,7 @@ export function matchesCandidateDocument(e: ResearchEvidence, key: string, numbe
 function supersedes(full: ResearchEvidence, partial: ResearchEvidence) {
   if (full.revision !== partial.revision || (partial.purpose === 'counter' && full.purpose !== 'counter')) return false;
   if (!full.identity || !partial.identity || full.identity.status === 'conflict' || partial.identity.status === 'conflict') return false;
+  if (!compatibleIssuer(partial.identity, full.identity)) return false;
   const key = documentKey(partial.identity);
   if (!key || key !== documentKey(full.identity) || !matchesNativeDocumentNumber(partial.identity.document_number, full.identity)) return false;
   if (partial.identity.family === 'statute' && (full.tool !== partial.tool || full.arguments_hash !== partial.arguments_hash)) return false;
@@ -108,7 +119,7 @@ export function effectiveEvidence(evidence: ResearchEvidence[]) {
 
 function satisfies(e: ResearchEvidence, request: NonNullable<ResearchAttempt['requirement']>, sameRequest: boolean) {
   if (request.document_key.startsWith('moleg:statute:')) return matchesStatuteRead(e, request, sameRequest);
-  return matchesCandidateDocument(e, request.document_key, request.document_number, request.document_version)
+  return matchesCandidateDocument(e, request.document_key, request.document_number, request.document_version, request.issuer)
     && e.document_version !== 'unknown'
     && e.units.some(u => u.role === request.role && u.date === request.date);
 }

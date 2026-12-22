@@ -15,7 +15,8 @@ export type StatuteTarget = Section & { name: string; as_of?: string; law_id?: s
 export function candidateRequirement(candidate: Candidate, args: Record<string, unknown>): Requirement {
   const { statute, identity } = candidate;
   const source = { role: 'document', date: null, document_number: identity.document_number };
-  if (!statute) return { ...source, document_key: candidate.key, document_version: identity.date };
+  if (!statute) return { ...source, document_key: candidate.key, document_version: identity.date,
+    issuer: { kind: identity.kind, agency: identity.agency } };
   const day = args.efYd === undefined ? undefined : documentDateIso(args.efYd);
   const section = day === null ? { section: 'invalid' as const } : requestedSection(args);
   return { ...source, document_key: 'moleg:statute:' + statute.mst,

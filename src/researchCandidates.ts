@@ -1,7 +1,7 @@
 import { digest } from './contracts.js';
 import { maxPlanIssues, type Plan } from './researchContracts.js';
 import type { ResearchAttempt } from './researchEvidence.js';
-import type { SourceIdentity } from './researchIdentity.js';
+import { compatibleIssuer, documentDateIso, type SourceIdentity } from './researchIdentity.js';
 import type { SearchHit } from './researchSearch.js';
 import type { Obligation } from './researchCoverage.js';
 import { normalizeQuery } from './researchSearchScope.js';
@@ -11,6 +11,8 @@ export interface Candidate {
   discovered_in: string[]; issue_ids: string[]; first_revision: number; last_revision: number;
   /** Receipt ID → accepted positions in its issue_ids. Raw discoveries are retained separately. */
   accepted_in?: Record<string, number[]>;
+  /** First accepted observation of the current version. Earlier reads do not spend its retry budget. */
+  identity_since?: string;
   unmapped_issue_ids?: string[];
   state: 'triage_pending' | 'reassessment_required' | 'out_of_current_scope';
   discovery_role?: 'primary' | 'subsequent' | 'exploratory'; statute?: SearchHit['statute'];
@@ -20,7 +22,7 @@ export interface Candidate {
 export interface CandidateLedger { candidates: Candidate[]; overflow: boolean }
 /** These discoveries open their own follow-up only when adopted as current grounds. */
 export const requiresCoreAdoption = (candidate: Candidate) => candidate.discovery_role === 'subsequent' || candidate.discovery_role === 'exploratory';
-export function promoteCandidate(candidate: Candidate, purpose: Obligation['purpose'], attempt: ResearchAttempt, issueId: string) {
+export function promoteCandidate(candidate: Candidate, purpose: Obligation['purpose'], attempt: ResearchAttempt, issueId: string, confirmed = true) {
   const position = attempt.issue_ids.indexOf(issueId);
   const hit = attempt.search?.hits.find(h => h.key === candidate.key);
   if (position < 0 || !hit) return;
@@ -29,17 +31,41 @@ export function promoteCandidate(candidate: Candidate, purpose: Obligation['purp
     candidate.issue_ids = [];
     delete candidate.unmapped_issue_ids;
     candidate.identity = structuredClone(hit.identity);
+    if (!hit.statute && confirmed) candidate.identity_since = attempt.attempt_id;
     candidate.title = hit.title; candidate.related_laws = hit.related_laws;
     if (hit.statute) candidate.statute = hit.statute;
     candidate.discovery_role = 'subsequent';
-  } else if (candidate.identity.kind !== hit.identity.kind || candidate.identity.document_number !== hit.identity.document_number) {
-    candidate.identity.status = 'conflict';
-  }
+  } else if (confirmed) reconcileIdentity(candidate, hit, attempt.attempt_id);
   if (purpose !== 'subsequent') candidate.discovery_role = 'primary';
   candidate.accepted_in ??= {};
   const positions = candidate.accepted_in[attempt.attempt_id] ??= [];
   if (!positions.includes(position)) positions.push(position);
   bindIssues(candidate, [issueId]);
+}
+
+function reconcileIdentity(candidate: Candidate, hit: SearchHit, id: string) {
+  const previous = candidate.identity, next = hit.identity;
+  if (previous.status === 'conflict') return;
+  if (!compatibleIssuer(previous, next) || previous.document_number !== next.document_number || next.status === 'conflict') {
+    previous.status = 'conflict';
+    return;
+  }
+  if (candidate.statute) return;
+  // The coverage walk replays recipes, not chronological observations. A
+  // correction can move the day backwards, but replay cannot rewind it.
+  const index = candidate.discovered_in.indexOf(id);
+  const later = candidate.discovered_in.slice(index + 1).some(other => candidate.accepted_in?.[other]);
+  const newDay = !later && next.date && documentDateIso(previous.date) !== documentDateIso(next.date);
+  const stronger = (!previous.agency && next.agency) || (previous.kind === 'unknown' && next.kind !== 'unknown');
+  if (!newDay && !stronger) return;
+  candidate.identity = { ...previous, ...(newDay ? { date: next.date } : {}),
+    agency: previous.agency ?? next.agency, kind: previous.kind === 'unknown' ? next.kind : previous.kind,
+    status: next.status === 'observed' ? next.status : previous.status,
+    observations: [...next.observations, ...previous.observations.filter(o => !next.observations.some(n => n.field === o.field))] };
+  if (!later) {
+    candidate.identity_since = id;
+    candidate.title = hit.title; candidate.related_laws = hit.related_laws;
+  }
 }
 function bindIssues(candidate: Candidate, ids: string[]) {
   if (candidate.state === 'out_of_current_scope') candidate.state = 'reassessment_required';
