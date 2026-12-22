@@ -52,6 +52,7 @@ interface Options {
   capacityOptions?: CapacityProfileOptions;
   memoryGuard?: MemoryPressureGuard;
   usage?: UsageRecorder;
+  outcomes?: { status(): Record<string, unknown> };
 }
 export function createApp(options: Options) {
   const env = options.env ?? process.env;
@@ -246,7 +247,8 @@ export function createApp(options: Options) {
     res.json({ status: stopping ? 'stopping' : 'ok', version: '2.5.0', active_requests: admission.activeWork,
       queued_requests: admission.queued,
       usage_accounting: options.usage?.status() ?? { enabled: false, healthy: false, failed_writes: 0 },
-      retrieval_outcomes: law.retrievalOutcomeMode ?? { enabled: false },
+      retrieval_outcomes: { ...(law.retrievalOutcomeMode ?? { enabled: false }),
+        ...(options.outcomes ? { recorder: options.outcomes.status() } : {}) },
       access_mode: publicAccess.enabled ? 'public' : 'authenticated',
       active_authentications: authActive, active_dispatches: dispatchActive, release_commit: env.TAXLAB_RELEASE_COMMIT ?? null,
       capacity: { tier: profile.tier, memory_limit_bytes: mem.limit_bytes, memory_usage_bytes: mem.usage_bytes,

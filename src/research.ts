@@ -53,6 +53,7 @@ const safeCode = (e: unknown) => e instanceof ServiceError || e instanceof LawMc
 /** Server-owned, TTL-bound observations. Client requests cannot upload search receipts. */
 export class ResearchService {
   private sessions = new Map<string, Session>();
+  private sessionSizes = new Map<string, number>();
   // Actual I/O outlives logical sessions. Expiry/close must not return this reservation.
   private activeReservations = new Map<string, { research_id: string; bytes: number; retainedBytes: number }>();
   private stopped = false;
@@ -66,8 +67,12 @@ export class ResearchService {
     this.policy = options.policyVersion ?? researchPolicyVersion;
     for (const v of Object.values(this.limits)) if (!Number.isSafeInteger(v) || v <= 0) throw Error('Invalid research limit');
   }
-  close() { this.stopped = true; this.sessions.clear(); }
-  private purge() { for (const [id, s] of this.sessions) if (Date.parse(s.expires_at) <= this.now()) this.sessions.delete(id); }
+  close() { this.stopped = true; this.sessions.clear(); this.sessionSizes.clear(); }
+  private purge() {
+    for (const [id, s] of this.sessions) if (Date.parse(s.expires_at) <= this.now()) {
+      this.sessions.delete(id); this.sessionSizes.delete(id);
+    }
+  }
   private get(actor: Actor, id: string, revision?: number, idle = false): Session {
     this.purge();
     if (this.stopped) throw new ServiceError(503, 'SHUTTING_DOWN');
@@ -85,8 +90,8 @@ export class ResearchService {
     this.purge();
     // Fixed review slot permits a conditional review even after storage admission stops.
     const size = this.retainedSize(s);
-    const otherRetained = [...this.sessions.values()].filter(x => x.research_id !== s.research_id)
-      .reduce((n, x) => n + this.retainedSize(x), 0);
+    let otherRetained = 0;
+    for (const [id, bytesUsed] of this.sessionSizes) if (id !== s.research_id) otherRetained += bytesUsed;
     const retained = otherRetained + size;
     // Exclude the completing token on commit so a finished lookup never double-counts its own transient reservation.
     const active = [...this.activeReservations.entries()].reduce((n, [token, r]) => token === completingToken ? n
@@ -100,7 +105,7 @@ export class ResearchService {
       : retained > this.limits.maxRetainedBytes ? 'shared_bytes'
       : total > this.limits.maxTotalBytes ? active > 0 ? 'shared_reservation' : 'shared_bytes' : null;
     if (reason) throw this.capacity(reason, this.sessions.get(s.research_id));
-    if (commit) this.sessions.set(s.research_id, s);
+    if (commit) { this.sessions.set(s.research_id, s); this.sessionSizes.set(s.research_id, size); }
   }
   get limitsSummary() {
     return { max_sessions: this.limits.maxSessions, max_retained_bytes: this.limits.maxRetainedBytes,
@@ -110,7 +115,8 @@ export class ResearchService {
     requirements: s.requirements, requirement_history: s.requirement_history }); }
   private recovery(s?: Session, reason?: CapacityReason) {
     const pending = Boolean(s?.busy), remaining = s ? Math.max(0, this.limits.maxAttempts - s.attempts.length) : 0;
-    const retainedTotal = [...this.sessions.values()].reduce((n, x) => n + this.retainedSize(x), 0);
+    let retainedTotal = 0;
+    for (const bytesUsed of this.sessionSizes.values()) retainedTotal += bytesUsed;
     const hard = reason && reason !== 'shared_reservation';
     const hasSharedHeadroom = retainedTotal + this.limits.metadataReserve <= this.limits.maxRetainedBytes
       && retainedTotal + this.limits.transientBytes <= this.limits.maxTotalBytes;

@@ -120,13 +120,9 @@ export function researchCoverage(plan: Plan, revision: number, evidence: Researc
   storedLedger?: CandidateLedger, policy = coveragePolicy, coreEvidenceIds: string[] = [], now = Date.now()): Coverage {
   const current = attempts.filter(a => a.revision === revision), currentEvidence = evidence.filter(e => e.revision === revision);
   // Adoption is specific to this revision's obligations, not a mutation of historical discoveries.
-  let ledger = storedLedger ? structuredClone(storedLedger) : rebuildCandidates(attempts);
-  if (!storedLedger) {
-    // Rebuilding from receipts has no earlier plan for matching renamed issues.
-    if (attempts.some(a => a.revision !== revision)) {
-      ledger = carryCandidates(ledger, undefined, plan, attempts);
-    }
-  }
+  // When rebuilding from receipts, carry candidates at the revision boundary (before current-revision discoveries).
+  const ledger = storedLedger ? structuredClone(storedLedger)
+    : rebuildCandidates(attempts, revision, prior => carryCandidates(prior, undefined, plan, attempts));
   const out: Coverage = { policy_version: policy, revision, candidates: ledger.candidates, candidate_overflow: ledger.overflow,
     obligations: [], incomplete_attempts: [], effective_evidence: effectiveEvidence(currentEvidence), resolved_attempts: [], preparation_gaps: [],
     exploratory_gaps: current.filter(a => a.search_scope === 'exploratory' && (a.status === 'failed' || a.search?.status !== 'complete' || a.search?.has_more)) };
@@ -196,13 +192,14 @@ export function researchCoverage(plan: Plan, revision: number, evidence: Researc
           // consistent prefix may be cited in a draft while the next page is due.
           const publish = (confirmed = false) => {
             obligation.attempt_ids.push(...selectedIds);
+            const confirmedAt = selectedIds.at(-1);
             for (const [hitKey, attempt] of keys) {
               if (hitKey === key) continue;
               const hit = attempt.search?.hits.find(h => h.key === hitKey);
               if (purpose === 'amendment' && hit && !matchesAmendmentHit(attempt, hit, anchor.name)) continue;
               const c = ledger.candidates.find(c => c.key === hitKey);
               if (!c) continue;
-              promoteCandidate(c, purpose, attempt, issue.id, confirmed);
+              promoteCandidate(c, purpose, attempt, issue.id, confirmed, confirmedAt ?? attempt.attempt_id);
               if (!obligation.candidate_ids.includes(c.candidate_id)) obligation.candidate_ids.push(c.candidate_id);
             }
           };
@@ -303,7 +300,7 @@ export function researchCoverage(plan: Plan, revision: number, evidence: Researc
     if (since <= failed || !day || c.identity.status === 'conflict') return -1;
     const hasCorrectedHit = (id: string) => {
       const index = positions.get(id);
-      if (index === undefined || index <= failed) return false;
+      if (index === undefined) return false;
       const a = current[index];
       return a.search?.status === 'complete' && c.accepted_in?.[id]?.includes(a.issue_ids.indexOf(issue))
         && a.search.hits.some(h => h.key === c.key && documentDateIso(h.identity.date) === day);
@@ -336,6 +333,19 @@ export function researchCoverage(plan: Plan, revision: number, evidence: Researc
           && candidate.search?.signature === signature && candidate.search.status === 'complete'
           && accepted.some(o => o.issue_id === issue && (!attempt.obligation_purpose || o.purpose === attempt.obligation_purpose)
             && o.attempt_ids.includes(candidate.attempt_id)));
+      // A failed continuation page (page > 1) is superseded when a later complete
+      // page=1 of the exact same tool/query/filters/pageSize shrinks to one page (!has_more).
+      if (!b && signature && attempt.obligation_purpose) {
+        b = current.find((candidate, i) => {
+          if (i <= index || candidate.tool !== attempt.tool || candidate.search?.status !== 'complete'
+            || candidate.search.has_more || candidate.search.page !== 1) return false;
+          if (candidate.purpose !== attempt.purpose && (candidate.purpose === 'counter' || attempt.purpose === 'counter')) return false;
+          const { query, filters, page_size: pageSize } = candidate.search;
+          const continuation = [2, 3].some(page => digest({ tool: candidate.tool, query, filters, page, pageSize }) === signature);
+          return continuation && confirmed.some(o => o.issue_id === issue && o.purpose === attempt.obligation_purpose
+            && o.attempt_ids.includes(candidate.attempt_id));
+        });
+      }
       // A corrected listing can make the original version impossible to fetch.
       // Preserve the failed request. Require a new read after this issue's
       // confirmed correction, with the original purpose and scope.
