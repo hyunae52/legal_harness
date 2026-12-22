@@ -3,7 +3,8 @@ import test from 'node:test';
 import { coverageActor, coverageFixture, coveragePlan, coverageReview } from './fixtures/authority-provider.mjs';
 
 const role = 'other_homes_disposed';
-const housing = () => {
+const pending = { role, value: null, precision: 'unknown', basis: 'unknown', source: '' };
+const housing = (unknown = false) => {
   const plan = coveragePlan();
   plan.query = '다주택 보유 이후 일시적 2주택 검토';
   plan.issues[0].profile = 'temporary_two_homes';
@@ -13,17 +14,20 @@ const housing = () => {
   plan.event_dates = ['old_home_acquired', role, 'new_home_acquired', 'old_home_transferred']
     .map((role, i) => ({ role, value: '202' + i + '-01-01', precision: 'day', basis: 'provided', source: '사용자 확인' }));
   plan.issues[0].required_date_roles = plan.event_dates.map(d => d.role);
+  if (unknown) Object.assign(plan.event_dates.find(d => d.role === role), pending);
   return plan;
 };
 const answer = (f, s, answer) => f.api('answer_legal_question', s, { question_id: s.interview.next_question.question_id,
   expected_state_version: s.state_version, answer });
-const review = (f, s) => {
+const reviewInput = s => {
   const input = coverageReview(s), analysis = input.analysis[0], roles = s.plan.issues[0].required_date_roles;
+  analysis.issue_id = s.plan.issues[0].id;
   analysis.claims[0].fact_ids = s.plan.issues[0].required_fact_ids;
   analysis.timing = { status: 'addressed', reason: '기준일 확인', date_roles: roles };
   for (const statute of analysis.legal_basis.statutes) statute.date_roles = roles;
-  return f.service.run('review_legal_reasoning', coverageActor, input);
+  return input;
 };
+const review = (f, s) => f.service.run('review_legal_reasoning', coverageActor, reviewInput(s));
 
 test('an explicit correction reconciles the statement and date without discarding the date', async t => {
   const f = coverageFixture(), plan = housing();
@@ -47,17 +51,49 @@ test('an explicit correction reconciles the statement and date without discardin
   assert.equal((await review(f, await f.finish(await f.law(corrected)))).status, 'structurally_complete');
 });
 
-test('deferring a conflicting history keeps both inputs and cannot satisfy review', async t => {
+test('only claim-free withholding linked to the specific disposal conflict can request more information', async t => {
   const f = coverageFixture(), plan = housing();
   t.after(() => f.service.close());
   const s = await f.finish(await f.law(await f.start(plan)));
   const deferred = await answer(f, s, { kind: 'unknown', reason: '거래 내역 확인 중' });
   assert.deepEqual(deferred.plan, s.plan);
   assert.equal(deferred.interview.next_question, null);
+  assert.equal(deferred.interview.next_action, 'conditional_or_withheld');
   assert.equal(deferred.interview.unresolved[0].deferred, true);
-  const result = await review(f, deferred);
-  assert.equal(result.status, 'blocked');
-  assert.ok(result.findings.some(x => x.code === 'HOUSING_DISPOSAL_CONFLICT'));
+  const input = reviewInput(deferred), a = input.analysis[0];
+  const check = async (expected = 'blocked') => {
+    const result = await f.service.run('review_legal_reasoning', coverageActor, input);
+    assert.equal(result.status, expected);
+    assert.equal(result.ready_for_answer, false);
+    const conflict = result.findings.find(x => x.code === 'HOUSING_DISPOSAL_CONFLICT');
+    assert.equal(conflict.severity, expected);
+    return result.reference_guide.gaps;
+  };
+  const gapId = (await check()).find(g => g.code === 'HOUSING_DISPOSAL_CONFLICT').gap_id;
+  const reason = '실제 처분 여부를 확인할 때까지 유보합니다.';
+  const linked = { text: reason, requirement_ids: [], gap_ids: [gapId] };
+  input.scope_assessments[0].status = 'unresolved';
+  input.scope_assessments[0].reason = reason;
+  a.unknowns = [reason];
+  a.next_queries = ['다른 주택을 실제로 처분하셨나요?'];
+  a.blocking_conditions = [linked];
+  a.conclusion_mode = 'conditional';
+  await check();
+  a.conclusion_mode = 'withheld';
+  a.withholding_reason = reason;
+  await check(); // The draft still makes a substantive claim.
+
+  a.claims = [];
+  input.draft_answer = reason;
+  await check('needs_info');
+  delete a.blocking_conditions;
+  await check();
+  // A different, real gap cannot stand in for this one, even if the conflict
+  // is named in a separate condition with an unrelated reason.
+  a.timing.date_roles = a.timing.date_roles.slice(1);
+  const other = (await check()).find(g => g.code === 'DATE_ROLE_NOT_ADDRESSED');
+  a.blocking_conditions = [{ ...linked, gap_ids: [other.gap_id] }, { ...linked, text: '다른 사유' }];
+  await check();
 });
 
 test('the housing profile cannot claim another transaction’s date, including after explicit reassignment', async t => {
@@ -122,10 +158,8 @@ test('review only applies a separate disposal date to housing when that analysis
 });
 
 test('answering a directly registered unknown date surfaces the contradiction on the next question', async t => {
-  const f = coverageFixture(), plan = housing();
+  const f = coverageFixture(), plan = housing(true);
   t.after(() => f.service.close());
-  const date = plan.event_dates.find(d => d.role === role);
-  Object.assign(date, { value: null, precision: 'unknown', basis: 'unknown', source: '' });
   const s = await f.start(plan);
   assert.deepEqual(s.interview.next_question.target, { kind: 'date', id: role });
   const dated = await answer(f, s, { kind: 'date', value: '2021-03-01', precision: 'day', source: '거래내역 확인' });
@@ -146,4 +180,81 @@ test('a single housing issue checks an unbound provided date, and accepts an exp
   assert.equal(updated.interview.next_question, null);
   assert.deepEqual(updated.plan.facts, s.plan.facts);
   assert.equal((await review(f, await f.finish(await f.law(updated)))).status, 'structurally_complete');
+});
+
+const disposal = s => s.requirements.find(r => r.issue_id === s.plan.issues[0].id && r.target.id === role);
+const update = (f, s, plan) => f.api('update_legal_research', s, { plan });
+function fixture(t) {
+  const f = coverageFixture();
+  t.after(() => f.service.close());
+  return f;
+}
+function removeDisposal(s, keepDate = false) {
+  const p = structuredClone(s.plan);
+  p.issues[0].required_date_roles = p.issues[0].required_date_roles.filter(id => id !== role);
+  if (!keepDate) p.event_dates = p.event_dates.filter(d => d.role !== role);
+  return p;
+}
+
+for (const via of ['plan', 'interview']) test('correcting a conflicting date from the ' + via + ' survives issue renaming', async t => {
+  const f = fixture(t);
+  let s = await f.start(housing(via === 'interview'));
+  if (via === 'interview') s = await answer(f, s, { kind: 'date', value: '2021-01-01', precision: 'day', source: '사용자 확인' });
+  assert.equal(s.interview.next_question.target.id, 'housing_timeline');
+  assert.equal(disposal(s).profile_addition, undefined);
+  const id = disposal(s).requirement_id;
+  const corrected = await update(f, s, removeDisposal(s));
+  const saved = await update(f, corrected, corrected.plan);
+  const p = structuredClone(saved.plan);
+  p.issues[0].id = p.scope_review.tracks[0].issue_id = 'renamed';
+  const renamed = await update(f, saved, p);
+  for (const state of [corrected, saved, renamed]) {
+    const r = disposal(state);
+    assert.equal(r.requirement_id, id);
+    assert.equal(r.scope_status, 'withdrawn');
+    assert.equal(r.status, 'not_required_for_question');
+    assert.equal(r.missing, false);
+    assert.equal(state.interview.next_question, null);
+    assert.equal(state.interview.assessment_pending_count, 0);
+  }
+  const done = await f.finish(await f.api('research_legal_sources', renamed, { issue_ids: ['renamed'], purpose: 'timing',
+    tool: 'get_law_text', arguments: { lawId: '100', jo: '제1조' } }));
+  assert.equal((await review(f, done)).status, 'structurally_complete');
+});
+
+test('an explicitly re-registered unknown date reopens the corrected requirement', async t => {
+  const f = fixture(t), start = await f.start(housing());
+  const corrected = await update(f, start, removeDisposal(start));
+  const restored = await update(f, corrected, housing(true));
+  for (const s of [restored, await update(f, restored, restored.plan)]) {
+    assert.equal(disposal(s).requirement_id, disposal(start).requirement_id);
+    assert.equal(disposal(s).scope_status, 'current');
+    assert.equal(s.interview.next_question.target.id, role);
+  }
+});
+
+test('dropping a role alone or removing an unconfirmed date is not a correction of a known conflict', async t => {
+  const f = fixture(t);
+  for (const [unknown, keepDate] of [[true, false], [true, true], [false, true]]) {
+    const s = await f.start(housing(unknown));
+    const revised = await update(f, s, removeDisposal(s, keepDate));
+    assert.notEqual(disposal(revised).scope_status, 'withdrawn');
+    if (keepDate) assert.deepEqual(revised.plan.event_dates, s.plan.event_dates);
+    if (!unknown) assert.equal(revised.interview.next_question.target.id, 'housing_timeline');
+  }
+  const start = await f.start(housing()), unlinked = removeDisposal(start, true);
+  Object.assign(unlinked.event_dates.find(d => d.role === role), pending);
+  assert.notEqual(disposal(await update(f, start, unlinked)).scope_status, 'withdrawn');
+});
+
+test('removing a conflicting date does not discharge an independently sourced requirement', async t => {
+  const f = fixture(t), start = await f.law(await f.start(housing()));
+  const e = start.evidence[0], p = e.passages[0];
+  const assessed = await f.api('update_legal_research', start, { requirement_assessments: [{
+    requirement_id: disposal(start).requirement_id, status: 'required', reason: '별도 원문 근거',
+    basis: { kind: 'source', version: e.document_version, citation: { evidence_id: e.evidence_id,
+      passage_id: p.passage_id, quote: p.text, relation: 'direct', reason: '조문 확인' } },
+  }] });
+  assert.equal(disposal(assessed).basis.kind, 'source');
+  assert.equal(disposal(await update(f, assessed, removeDisposal(assessed))).scope_status, 'unmapped');
 });

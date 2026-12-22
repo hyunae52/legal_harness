@@ -140,10 +140,16 @@ export function inspectResearch(input: ReviewInput, plan: Plan, evidence: Resear
       plan, byEvidence, assessed, checkCitation, block, gap, coverage, (input.answer_blocks ?? []).filter(b => b.issue_id === issue.id).flatMap(b => b.citations));
     const usedDateRoles = new Set([...effectiveIssue.required_date_roles, ...analysis.timing.date_roles,
       ...(analysis.legal_basis?.statutes.flatMap(s => s.date_roles) ?? []), ...newDateRoles(analysis)]);
+    const conditions = analysis.blocking_conditions ?? [];
     const conflict = disposalConflict(plan, { issue_id: issue.id, date_roles: usedDateRoles });
-    if (conflict?.issue_ids.includes(issue.id)) block('HOUSING_DISPOSAL_CONFLICT',
-      '다른 주택 처분 이력 없음과 같은 쟁점의 처분일 ' + conflict.date.value + '이 함께 기록되어 있습니다. 거래 내역을 확인하고 정정하세요.',
-      { kind: 'fact', id: 'housing_timeline' });
+    if (conflict?.issue_ids.includes(issue.id)) {
+      const code = 'HOUSING_DISPOSAL_CONFLICT';
+      const detail = '다른 주택 처분 이력 없음과 같은 쟁점의 처분일 ' + conflict.date.value + '이 함께 기록되어 있습니다. 거래 내역을 확인하고 정정하세요.';
+      const id = gapId(code, detail, issue.id);
+      const withheld = analysis.conclusion_mode === 'withheld' && !analysis.claims.length && analysis.withholding_reason.trim().length > 0
+        && conditions.some(c => c.text === analysis.withholding_reason && c.gap_ids.includes(id));
+      (withheld ? gap : block)(code, detail, { kind: 'fact', id: 'housing_timeline' });
+    }
     for (const role of usedDateRoles) {
       const date = plan.event_dates.find(d => d.role === role);
       if (!date) { block('DATE_ROLE_NOT_FOUND', role); continue; }
@@ -155,7 +161,6 @@ export function inspectResearch(input: ReviewInput, plan: Plan, evidence: Resear
     if (analysis.unknowns.length) gap('DECLARED_UNKNOWNS', analysis.unknowns.join('; '));
     const declared = [...analysis.unknowns, ...(analysis.conclusion_mode === 'withheld' && analysis.withholding_reason ? [analysis.withholding_reason] : []),
       ...(analysis.exceptions.status === 'unresolved' ? [analysis.exceptions.reason] : [])];
-    const conditions = analysis.blocking_conditions ?? [];
     const declaredOnly = new Set(['DECLARED_UNKNOWNS', 'CONCLUSION_WITHHELD', 'EXCEPTIONS_UNRESOLVED', 'UNRESOLVED_COUNTER', 'TIMING_REVIEW_REQUIRED']);
     const observedGapIds = new Set(findings.filter(f => (!f.issue_id || f.issue_id === issue.id) && !declaredOnly.has(f.code)).map(f => f.gap_id));
     if (declared.some(text => !conditions.some(c => c.text === text))) gap('WITHHOLDING_BASIS_UNCLASSIFIED',

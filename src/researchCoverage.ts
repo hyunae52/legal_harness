@@ -3,9 +3,9 @@ import { bodyReplacement, conflictsWithCandidate, effectiveEvidence, hasComplete
 import { candidateRequirement, matchesStatuteCandidate } from './statuteRead.js';
 import type { Plan, IssueAnalysisInput } from './researchContracts.js';
 import type { ResearchAttempt, ResearchEvidence } from './researchEvidence.js';
-import { compatibleIssuer, documentKey, isNonTaxDecisionDomain } from './researchIdentity.js';
+import { compatibleIssuer, documentDateIso, documentKey, isNonTaxDecisionDomain } from './researchIdentity.js';
 import { normalizedSearch, attemptSignature, type SearchFamily } from './researchSearchScope.js';
-import { promoteCandidate, carryCandidates, rebuildCandidates, requiresCoreAdoption, type Candidate, type CandidateLedger } from './researchCandidates.js';
+import { promoteCandidate, carryCandidates, rebuildCandidates, requiresCoreAdoption, singlePageIssues, type Candidate, type CandidateLedger } from './researchCandidates.js';
 export { addCandidates, promoteCandidate, carryCandidates, requiresCoreAdoption, type Candidate, type CandidateLedger } from './researchCandidates.js';
 import { OLTA_LIST_DEFAULT_LIMIT } from './retrievalOutcome.js';
 
@@ -286,8 +286,25 @@ export function researchCoverage(plan: Plan, revision: number, evidence: Researc
   }
   // Earlier verified pages only prove a retry succeeded. They never count as
   // current search results or clear failures that happened after that success.
-  const accepted = [...out.obligations, ...current.flatMap(a => a.confirmed_pages ?? [])];
+  const history = current.flatMap(a => a.confirmed_pages ?? []);
+  const accepted = [...out.obligations, ...history];
+  const confirmed = [...history, ...out.obligations.filter(complete)];
   const identityStart = (c: Candidate) => c.identity_since ? current.findIndex(a => a.attempt_id === c.identity_since) : -1;
+  // Different issues may confirm the same corrected day in separate searches.
+  // A published prefix enters accepted_in before its last page is validated.
+  const correctionIndex = (c: Candidate, issue: string, failed: number) => {
+    const since = identityStart(c), day = documentDateIso(c.identity.date);
+    if (since <= failed || !day || c.identity.status === 'conflict') return -1;
+    for (let i = since; i < current.length; i++) {
+      const a = current[i];
+      if (!c.accepted_in?.[a.attempt_id]?.includes(a.issue_ids.indexOf(issue)) || a.search?.status !== 'complete'
+        || !a.search.hits.some(h => h.key === c.key && documentDateIso(h.identity.date) === day)) continue;
+      if (singlePageIssues(a)?.includes(issue)) return i;
+      const pages = confirmed.find(o => o.issue_id === issue && o.document_key !== c.key && o.attempt_ids.includes(a.attempt_id));
+      if (pages) return current.findIndex(p => p.attempt_id === pages.attempt_ids.at(-1));
+    }
+    return -1;
+  };
   for (const [index, attempt] of current.entries()) {
     if (attempt.search_scope === 'exploratory') continue;
     if (attempt.status === 'pending') { out.incomplete_attempts.push(attempt); continue; }
@@ -311,10 +328,9 @@ export function researchCoverage(plan: Plan, revision: number, evidence: Researc
       // confirmed correction, with the original purpose and scope.
       if (!b && !signature && attempt.requirement) {
         const c = ledger.candidates.find(c => !c.statute && c.key === attempt.requirement!.document_key);
-        const since = c ? identityStart(c) : -1;
-        if (c && since > index && c.identity.status !== 'conflict'
-          && c.accepted_in?.[current[since].attempt_id]?.includes(current[since].issue_ids.indexOf(issue))) {
-          b = bodyReplacement(current, currentEvidence, { ...attempt, requirement: candidateRequirement(c, {}) }, since, [issue]);
+        const corrected = c ? correctionIndex(c, issue, index) : -1;
+        if (c && corrected > index) {
+          b = bodyReplacement(current, currentEvidence, { ...attempt, requirement: candidateRequirement(c, {}) }, corrected, [issue]);
         }
       }
       if (b) replacements.add(b.attempt_id);

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { researchCoverage, candidateBody, addCandidates, promoteCandidate } from '../dist/researchCoverage.js';
-import { coverageActor, coverageFixture, coverageReview, providerResponse } from './fixtures/authority-provider.mjs';
+import { coverageActor, coverageFixture, coveragePlan, coverageReview, providerResponse } from './fixtures/authority-provider.mjs';
 
 const id = '110000000000000009';
 const key = 'nts:tax_document:' + id;
@@ -17,15 +17,15 @@ function setup(t) {
   const f = coverageFixture((name, args) => {
     if (name === 'get_tax_document') return { result: { structuredContent: { document: source.detail } } };
     if (name === 'search_tax_interpretations' && args.query === '요건')
-      return providerResponse(name, args, { total: 1, items: [source.list] });
+      return providerResponse(name, args, source.page ?? { total: 1, items: [source.list] });
     if (name === 'search_tax_interpretations' && args.query === '별도 탐색')
       return providerResponse(name, args, { total: 1, items: [{ ...other, productionDate: '2026-01-01' }] });
     return providerResponse(name, args);
   });
   t.after(() => f.service.close());
-  const read = (s, tool, args) => f.api('research_legal_sources', s, { issue_ids: ['case'], purpose: 'context', tool, arguments: args });
-  const repeat = s => read(s, 'search_tax_interpretations', f.calls.find(c =>
-    c.name === 'search_tax_interpretations' && c.args.query === '요건').args);
+  const read = (s, tool, args, issue_ids = ['case']) => f.api('research_legal_sources', s, { issue_ids, purpose: 'context', tool, arguments: args });
+  const repeat = (s, issues) => read(s, 'search_tax_interpretations', f.calls.find(c =>
+    c.name === 'search_tax_interpretations' && c.args.query === '요건').args, issues);
   const explore = s => read(s, 'search_tax_interpretations', { query: '별도 탐색', type: 'all', page: 1, limit: 20 });
   const complete = async s => {
     for (let n = 0; n < 8 && s.retrieval_progress.next_step; n++) s = await f.run(s);
@@ -261,4 +261,52 @@ test('a corrected required listing resolves a prior date mismatch only after the
   assert.ok(!s.coverage.incomplete_attempts.some(a => a.attempt_id === failed.attempt_id));
   checkCurrent(s, fresh);
   assert.equal((await f.review(s, fresh)).status, 'structurally_complete');
+});
+
+const both = ['case', 'extra'];
+async function groupedMismatch(f) {
+  const plan = coveragePlan();
+  plan.issues.push({ ...plan.issues[0], id: 'extra', question: '별도 취득 요건' });
+  plan.scope_review.tracks.push({ ...plan.scope_review.tracks[0], id: 'filing', issue_id: 'extra', legal_question: '별도 취득 요건' });
+  f.source.detail = { ...ruling, productionDate: '2025-06-01', answer: '정정된 회신' };
+  let s = await f.api('research_legal_sources', await f.start(plan), { issue_ids: both, purpose: 'timing',
+    tool: 'get_law_text', arguments: { lawId: '100', jo: '제1조' } });
+  for (let n = 0; n < 8 && s.retrieval_progress.next_step; n++) s = await f.run(s);
+  const failed = s.coverage.incomplete_attempts.find(a => a.error_code === 'CANDIDATE_DOCUMENT_MISMATCH');
+  assert.deepEqual(failed.issue_ids, both);
+  f.source.list = { ...ruling, productionDate: '20250601' };
+  return s;
+}
+
+for (const first of both) test('separate corrected listings recover a grouped read with ' + first + ' first', async t => {
+  const f = setup(t);
+  let s = await f.repeat(await groupedMismatch(f), [first]);
+  f.source.list = { ...ruling, productionDate: '2025-06-01' };
+  s = await f.repeat(s, both.filter(id => id !== first));
+  assert.deepEqual(s.coverage.incomplete_attempts[0].issue_ids, both);
+  s = await f.complete(s);
+  assert.deepEqual(details(s)[0].issue_ids, both);
+  assert.deepEqual(researchCoverage(s.plan, s.revision, s.evidence, s.attempts).incomplete_attempts, []);
+});
+
+test('undated, provisional and post-read confirmations do not discharge an issue', async t => {
+  const f = setup(t);
+  let s = await f.repeat(await groupedMismatch(f), ['case']);
+  const reread = state => f.read(state, 'get_tax_document', { ntst_dcm_id: id }, both);
+  const pending = state => assert.deepEqual(state.coverage.incomplete_attempts[0]?.issue_ids, ['extra']);
+  f.source.list = { ...ruling, productionDate: null };
+  s = await reread(await f.repeat(s, ['extra']));
+  pending(s);
+  f.source.page = { total: 21, items: Array.from({ length: 20 }, (_, n) => ({ ...f.source.detail, ntstDcmId: n ? String(n) : id })) };
+  s = await reread(await f.repeat(s, ['extra']));
+  pending(s);
+  const next = s.coverage.obligations.find(o => o.issue_id === 'extra' && o.family === 'administrative' && o.purpose === 'neutral').next_step;
+  assert.equal(next.arguments.page, 2);
+  f.source.page = { total: 21, items: [{ ...f.source.detail, ntstDcmId: '20' }] };
+  s = await f.read(s, next.tool, next.arguments, ['extra']);
+  // The completed listing is valid only now, after the earlier body read.
+  pending(s);
+  s = await reread(s);
+  assert.deepEqual(s.coverage.incomplete_attempts, []);
+  assert.deepEqual(researchCoverage(s.plan, s.revision, s.evidence, s.attempts).incomplete_attempts, []);
 });

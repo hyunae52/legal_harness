@@ -11,6 +11,8 @@ export interface Requirement {
   scope_status: 'current' | 'unmapped' | 'withdrawn'; status: 'unresolved' | 'required' | 'not_required_for_question';
   profile_key?: string; reason: string; assessment_issue_id?: string;
   profile_addition?: ProfileAddition;
+  /** Set on a bound, provided date in conflict. Kept on withdrawal, rebuilt on re-registration. */
+  had_disposal_conflict?: true;
   basis?: { kind: 'profile'; profile_key: string } | { kind: 'source'; evidence_id: string; passage_id: string;
     version: string; quote_hash: string; start: number; end: number };
 }
@@ -34,7 +36,7 @@ function alignDisposalIssues(input: Plan, previous: Requirement[]) {
   if (!incoming.length) return previous;
   const outgoing = [...current].filter(([id]) => !retained.has(id));
   return previous.map(r => {
-    if (retained.has(r.issue_id) || r.scope_status === 'unmapped' || !r.profile_addition
+    if (retained.has(r.issue_id) || r.scope_status === 'unmapped' || !(r.profile_addition || r.had_disposal_conflict)
       || r.basis?.kind !== 'profile' || r.target.kind !== 'date' || r.target.id !== otherHomesDisposalDate) return r;
     const question = current.get(r.issue_id);
     const matches = incoming.filter(issue => normal(issue.question) === question);
@@ -77,10 +79,14 @@ export function disposalConflict(plan: Plan, usage?: { issue_id: string; date_ro
 }
 
 function withdrawnByProfile(r: Requirement, plan: Plan) {
-  return r.target.kind === 'date' && r.target.id === otherHomesDisposalDate && r.basis?.kind === 'profile'
-    && ((r.profile_addition && confirmedNoDisposal(plan)) || separateDisposalDate(plan))
-    && plan.issues.some(i => i.id === r.issue_id && i.profile === 'temporary_two_homes'
-      && !i.required_date_roles.includes(otherHomesDisposalDate));
+  if (r.target.kind !== 'date' || r.target.id !== otherHomesDisposalDate || r.basis?.kind !== 'profile'
+    || !plan.issues.some(i => i.id === r.issue_id && i.profile === 'temporary_two_homes'
+      && !i.required_date_roles.includes(otherHomesDisposalDate))) return false;
+  if (separateDisposalDate(plan)) return true;
+  // An explicit correction removes both the issue link and the event. Even a
+  // blank unknown event can be a caller's own requirement and must survive.
+  return confirmedNoDisposal(plan) && (!!r.profile_addition
+    || (r.had_disposal_conflict === true && !plan.event_dates.some(d => d.role === otherHomesDisposalDate)));
 }
 
 type RequirementTarget = Pick<Requirement, 'issue_id' | 'issue_question' | 'target' | 'description'>;
@@ -134,13 +140,16 @@ export function makeRequirements(plan: Plan, revision: number, previous: Require
       issue_id: issue.id, issue_question: issue.question, target: { kind, id }, description: kind === 'fact' ? descriptions.get(id)! : id,
     }))));
   const { matches, used } = matchPriorRequirements(targets, previous);
+  const conflict = disposalConflict(plan);
   const out = targets.map((target): Requirement => {
     const { issue_id, target: { kind, id } } = target;
     const profile = registeredProfile(issues.get(issue_id)!, kind, id);
-    const added = profile && kind === 'date' && id === otherHomesDisposalDate && additions?.get(issue_id);
+    const disposal = profile && kind === 'date' && id === otherHomesDisposalDate;
+    const added = disposal && additions?.get(issue_id);
     return { ...target, requirement_id: matches.get(target)?.requirement_id ?? randomUUID(), revision,
       scope_status: 'current', status: profile ? 'required' : 'unresolved',
       ...(added ? { profile_addition: added } : {}),
+      ...(disposal && conflict?.issue_ids.includes(issue_id) ? { had_disposal_conflict: true } : {}),
       ...(profile ? { profile_key: profile, basis: { kind: 'profile', profile_key: profile } as const } : {}),
       reason: profile ? '서버가 등록한 사건 연혁 확인 항목입니다.' : '법적 필요성은 원문과 질문 범위로 평가해야 합니다.' };
   });
@@ -148,6 +157,7 @@ export function makeRequirements(plan: Plan, revision: number, previous: Require
     if (withdrawnByProfile(old, plan)) {
       out.push({ ...old, revision, scope_status: 'withdrawn', status: 'not_required_for_question',
         reason: separateDisposalDate(plan) ? '처분일이 별도 거래 쟁점에 재배정되어 이 주택 쟁점의 날짜 연결을 철회했습니다.'
+          : old.had_disposal_conflict ? '처분 이력 없음과 충돌했던 처분일과 해당 쟁점의 날짜 연결을 계획에서 모두 삭제해 요건을 철회했습니다.'
           : '세대 연혁에서 다른 주택 처분 이력이 없다고 명시해 프로필이 추가한 처분일 확인 항목을 철회했습니다.' });
       continue;
     }

@@ -77,12 +77,18 @@ function bindIssues(candidate: Candidate, ids: string[]) {
   }
 }
 
+/** A single complete primary page establishes its required issues immediately.
+ * All other adoptions need a verified page sequence. */
+export function singlePageIssues(attempt: ResearchAttempt) {
+  const { search } = attempt;
+  return attempt.search_scope !== 'exploratory' && attempt.obligation_purpose !== 'subsequent'
+    && search?.status === 'complete' && search.page === 1 && !search.has_more
+    ? attempt.required_issue_ids ?? attempt.issue_ids : undefined;
+}
+
 export function addCandidates(ledger: CandidateLedger, attempt: ResearchAttempt, max = 128): CandidateLedger {
   const next = structuredClone(ledger);
-  // Raw hits remain discoverable, but a page alone cannot establish a mandatory
-  // candidate. Only a validated sequence can promote these observations.
-  const confirmed = attempt.search_scope !== 'exploratory' && attempt.obligation_purpose !== 'subsequent' && attempt.search?.status === 'complete'
-    && attempt.search.page === 1 && !attempt.search.has_more;
+  const confirmed = singlePageIssues(attempt);
   for (const hit of attempt.search?.hits ?? []) {
     let current = next.candidates.find(c => c.key === hit.key);
     if (!current) {
@@ -96,7 +102,7 @@ export function addCandidates(ledger: CandidateLedger, attempt: ResearchAttempt,
     if (!current.discovered_in.includes(attempt.attempt_id)) current.discovered_in.push(attempt.attempt_id);
     current.last_revision = attempt.revision;
     if (confirmed) {
-      for (const id of attempt.required_issue_ids ?? attempt.issue_ids) promoteCandidate(current, attempt.obligation_purpose ?? 'neutral', attempt, id);
+      for (const id of confirmed) promoteCandidate(current, attempt.obligation_purpose ?? 'neutral', attempt, id);
     } else if (current.discovery_role === 'exploratory') bindIssues(current, attempt.issue_ids);
   }
   return next;
