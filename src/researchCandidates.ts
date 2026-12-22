@@ -31,7 +31,8 @@ export function matchesAmendmentHit(attempt: ResearchAttempt, hit: SearchHit, ta
 
 /** These discoveries open their own follow-up only when adopted as current grounds. */
 export const requiresCoreAdoption = (candidate: Candidate) => candidate.discovery_role === 'subsequent' || candidate.discovery_role === 'exploratory';
-export function promoteCandidate(candidate: Candidate, purpose: Obligation['purpose'], attempt: ResearchAttempt, issueId: string, confirmed = true) {
+export function promoteCandidate(candidate: Candidate, purpose: Obligation['purpose'], attempt: ResearchAttempt, issueId: string,
+  confirmed = true, confirmedAt = attempt.attempt_id) {
   const position = attempt.issue_ids.indexOf(issueId);
   const hit = attempt.search?.hits.find(h => h.key === candidate.key);
   const index = candidate.discovered_in.indexOf(attempt.attempt_id);
@@ -41,11 +42,11 @@ export function promoteCandidate(candidate: Candidate, purpose: Obligation['purp
     candidate.issue_ids = [];
     delete candidate.unmapped_issue_ids;
     candidate.identity = structuredClone(hit.identity);
-    if (!hit.statute && confirmed) candidate.identity_since = attempt.attempt_id;
+    if (!hit.statute && confirmed) candidate.identity_since = confirmedAt;
     candidate.title = hit.title; candidate.related_laws = hit.related_laws;
     if (hit.statute) candidate.statute = hit.statute;
     candidate.discovery_role = 'subsequent';
-  } else if (confirmed) reconcileIdentity(candidate, hit, index);
+  } else if (confirmed) reconcileIdentity(candidate, hit, index, confirmedAt);
   if (purpose !== 'subsequent') candidate.discovery_role = 'primary';
   candidate.accepted_in ??= {};
   const positions = candidate.accepted_in[attempt.attempt_id] ??= [];
@@ -53,7 +54,7 @@ export function promoteCandidate(candidate: Candidate, purpose: Obligation['purp
   bindIssues(candidate, [issueId]);
 }
 
-function reconcileIdentity(candidate: Candidate, hit: SearchHit, index: number) {
+function reconcileIdentity(candidate: Candidate, hit: SearchHit, index: number, confirmedAt = candidate.discovered_in[index]) {
   const previous = candidate.identity, next = hit.identity;
   if (previous.status === 'conflict') return;
   if (!compatibleIssuer(previous, next) || previous.document_number !== next.document_number || next.status === 'conflict') {
@@ -80,7 +81,7 @@ function reconcileIdentity(candidate: Candidate, hit: SearchHit, index: number) 
     agency: previous.agency ?? next.agency, kind: previous.kind === 'unknown' ? next.kind : previous.kind,
     status: next.status === 'observed' ? next.status : previous.status,
     observations: [...next.observations, ...previous.observations.filter(o => !next.observations.some(n => n.field === o.field))] };
-  if (newDay) candidate.identity_since = candidate.discovered_in[index];
+  if (newDay) candidate.identity_since = confirmedAt;
   if (!later) {
     candidate.title = hit.title; candidate.related_laws = hit.related_laws;
   }
@@ -154,6 +155,7 @@ type ConfirmedPages = NonNullable<ResearchAttempt['confirmed_pages']>[number];
  * source's total but isn't a new discovery in its own follow-up search. */
 function acceptPages(ledger: CandidateLedger, pages: ConfirmedPages, byId: Map<string, ResearchAttempt>) {
   let changed = false;
+  const confirmedAt = pages.attempt_ids.at(-1);
   for (const id of pages.attempt_ids) {
     const attempt = byId.get(id);
     if (attempt?.search?.status !== 'complete') continue;
@@ -165,7 +167,7 @@ function acceptPages(ledger: CandidateLedger, pages: ConfirmedPages, byId: Map<s
       const candidate = ledger.candidates.find(c => c.key === hit.key);
       if (!candidate || (candidate.accepted_in?.[id]?.includes(position)
         && (pages.purpose === 'subsequent' || candidate.discovery_role === 'primary'))) continue;
-      promoteCandidate(candidate, pages.purpose, attempt, pages.issue_id);
+      promoteCandidate(candidate, pages.purpose, attempt, pages.issue_id, true, confirmedAt ?? attempt.attempt_id);
       changed = true;
     }
   }
@@ -196,13 +198,20 @@ export function confirmSearches(ledger: CandidateLedger, attempts: ResearchAttem
   return { ledger: next, attempts: [...byId.values()] };
 }
 
-export function rebuildCandidates(attempts: ResearchAttempt[]): CandidateLedger {
+export function rebuildCandidates(attempts: ResearchAttempt[], revision?: number,
+  carry?: (ledger: CandidateLedger) => CandidateLedger): CandidateLedger {
   const byId = new Map(attempts.map(a => [a.attempt_id, a]));
   let ledger: CandidateLedger = { candidates: [], overflow: false };
+  let hadEarlier = false, carried = false;
   for (const attempt of attempts) {
+    if (revision !== undefined && attempt.revision < revision) hadEarlier = true;
+    if (carry && revision !== undefined && !carried && hadEarlier && attempt.revision >= revision) {
+      ledger = carry(ledger); carried = true;
+    }
     if (!attempt.search) continue;
     ledger = addCandidates(ledger, attempt);
     for (const pages of attempt.confirmed_pages ?? []) acceptPages(ledger, pages, byId);
   }
+  if (carry && hadEarlier && !carried) ledger = carry(ledger);
   return ledger;
 }

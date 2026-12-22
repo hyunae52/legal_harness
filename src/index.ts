@@ -16,6 +16,7 @@ const runtime = createApp({
   failures: configuredFailureService(process.env),
   sources: new SourceVerifier(() => freshSourceClient(createKoreanLawClient(), usage, record)),
   usage,
+  outcomes,
 });
 const host = process.env.HOST || '127.0.0.1';
 if (!['127.0.0.1', '::1'].includes(host)) throw new Error('Use a local HTTPS tunnel; HOST must be loopback.');
