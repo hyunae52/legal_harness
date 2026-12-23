@@ -31,9 +31,42 @@ function observedEnactment(e: ResearchEvidence, key: string, name: string, versi
     && lookup.name === name && e.document_version !== 'unknown' && (!version || e.document_version === version);
 }
 
+/** Compare the enactment actually returned (including resolved history). Law IDs
+ * are not MSTs. One MST may explicitly list several separate effective dates. */
+export function conflictsWithStatute(candidates: Candidate[], e: ResearchEvidence) {
+  const lookup = e.statute_anchor ?? e.statute_lookup;
+  const mst = lookup?.mst;
+  if (!mst) return false;
+  const listed = candidates.filter(c => c.statute?.mst === mst && c.discovery_role !== 'exploratory' && c.state !== 'out_of_current_scope');
+  if (!listed.length) return false;
+  const asOf = e.identity?.statute_as_of;
+  if (!asOf) return !listed.some(c => c.identity.status !== 'conflict' && matchesStatuteVersion(e, c.statute!));
+
+  // A day before every listed enactment may legitimately resolve to an
+  // earlier version. Once a listed day applies, the read cannot precede it.
+  const versions = listed.filter(c => c.identity.status !== 'conflict');
+  const day = documentDateIso(e.document_version);
+  if (!versions.length || !day || day > asOf) return true;
+  if (listed.some(c => {
+    const date = documentDateIso(c.statute!.effective_date);
+    return c.identity.status === 'conflict' && (!date || date <= asOf);
+  })) return true;
+  const active = versions.filter(c => {
+    const date = documentDateIso(c.statute!.effective_date);
+    return date && date <= asOf;
+  });
+  if (!active.length) return !versions.some(c => c.statute!.name === lookup.name);
+  return active.some(c => documentDateIso(c.statute!.effective_date)! > day)
+    || !active.some(c => matchesStatuteVersion(e, c.statute!));
+}
+
+function matchesStatuteVersion(e: ResearchEvidence, statute: Statute) {
+  return observedEnactment(e, 'moleg:statute:' + statute.mst, statute.name, statute.effective_date);
+}
+
 /** Only an article-bearing read can satisfy the amendment research obligation. */
 export function matchesStatuteCandidate(e: ResearchEvidence, statute: Statute) {
-  return !!e.statute_anchor && observedEnactment(e, 'moleg:statute:' + statute.mst, statute.name, statute.effective_date);
+  return !!e.statute_anchor && matchesStatuteVersion(e, statute);
 }
 
 /** Validate the requested lookup independently of amendment coverage. A verified

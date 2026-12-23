@@ -227,11 +227,13 @@ test('S-P2-1: LOOKUP_RATE_LIMIT does not permanently exhaust automatic research 
   });
   assert.equal(limited.job.status, 'failed');
   assert.equal(limited.job.error_code, 'LOOKUP_RATE_LIMIT');
-  // Crucial invariant: obligation must NOT be permanently retry_exhausted and next_step must still be available!
   assert.ok(!limited.coverage.obligations.some(o => o.retry_exhausted), 'LOOKUP_RATE_LIMIT must not set retry_exhausted');
-  assert.ok(limited.retrieval_progress.next_step, 'next_step must remain actionable after LOOKUP_RATE_LIMIT');
+  assert.equal(limited.retrieval_progress.state, 'waiting_for_retry');
+  assert.equal(limited.retrieval_progress.next_step, null);
   // Advance clock past rate window -> next run succeeds!
   now += 61_000;
+  const ready = await service.run('get_legal_research', actor, { research_id: s0.research_id });
+  assert.ok(ready.retrieval_progress.next_step, 'next_step becomes actionable after the wait');
   const resumed = await service.run('run_required_legal_research', actor, {
     research_id: s0.research_id, expected_revision: s0.revision, request_id: randomUUID(), max_steps: 1,
   });

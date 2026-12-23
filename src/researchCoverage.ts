@@ -1,11 +1,11 @@
 import { digest } from './contracts.js';
-import { bodyReplacement, conflictsWithCandidate, effectiveEvidence, hasCompleteBody, hasStatuteAnchor, matchesCandidateDocument } from './researchBodyPolicy.js';
+import { bodyReplacement, conflictsWithCandidate, effectiveEvidence, hasCompleteBody, hasStatuteAnchor, matchesCandidateDocument, retireCorrectedPartials } from './researchBodyPolicy.js';
 import { candidateRequirement, matchesStatuteCandidate } from './statuteRead.js';
 import type { Plan, IssueAnalysisInput } from './researchContracts.js';
 import type { ResearchAttempt, ResearchEvidence } from './researchEvidence.js';
 import { compatibleIssuer, documentDateIso, documentKey, isNonTaxDecisionDomain } from './researchIdentity.js';
 import { normalizedSearch, attemptSignature, type SearchFamily } from './researchSearchScope.js';
-import { matchesAmendmentHit, promoteCandidate, carryCandidates, rebuildCandidates, requiresCoreAdoption, singlePageIssues, type Candidate, type CandidateLedger } from './researchCandidates.js';
+import { matchesAmendmentHit, matchesStatuteName, promoteCandidate, carryCandidates, rebuildCandidates, requiresCoreAdoption, singlePageIssues, type Candidate, type CandidateLedger } from './researchCandidates.js';
 export { addCandidates, promoteCandidate, carryCandidates, requiresCoreAdoption, type Candidate, type CandidateLedger } from './researchCandidates.js';
 import { OLTA_LIST_DEFAULT_LIMIT } from './retrievalOutcome.js';
 
@@ -28,12 +28,18 @@ export interface Coverage {
   retry_after_ms?: number;
 }
 const maxTransientAttempts = 2;
-const transientFailures = new Set(['MCP_TIMEOUT', 'MCP_UNAVAILABLE', 'MCP_CONNECTION_ERROR', 'MCP_AT_CAPACITY',
+const transientFailures = new Set(['MCP_TIMEOUT', 'MCP_UNAVAILABLE', 'MCP_CONNECTION_ERROR',
   'SEARCH_RATE_LIMITED', 'REQUEST_TIMEOUT', 'EXTERNAL_API_ERROR']);
+// Local refusal is auditable but no provider call was dispatched. A returned
+// search response (including provider rate limiting) always counts as work.
+export function admissionRefused(a: ResearchAttempt) {
+  return a.status === 'failed' && !a.response_hash && !a.search
+    && (a.error_code === 'LOOKUP_RATE_LIMIT' || a.error_code === 'MEMORY_PRESSURE' || a.error_code === 'MCP_AT_CAPACITY'
+      || a.error_code === 'RATE_ACTOR_CAPACITY');
+}
+const countsForRetry = (a: ResearchAttempt) => a.status !== 'pending' && !a.capacity_reason && !admissionRefused(a);
 function retryState(attempts: ResearchAttempt[], now: number) {
-  // Resource admission and rate-limit rejections did not establish a provider failure and can recover.
-  const settled = attempts.filter(a => a.status !== 'pending' && !a.capacity_reason
-    && a.error_code !== 'LOOKUP_RATE_LIMIT' && a.error_code !== 'MEMORY_PRESSURE'), last = settled.at(-1);
+  const settled = attempts.filter(countsForRetry), last = settled.at(-1);
   if (!last) return { exhausted: false };
   const transient = transientFailures.has(last.error_code ?? last.search?.error_code ?? '');
   if (settled.length >= (transient ? maxTransientAttempts : 1)) return { exhausted: true };
@@ -68,7 +74,7 @@ export function candidateRead(candidate: Candidate, evidence: ResearchEvidence[]
   const scoped = bodies.filter(e => e.issue_ids.some(id => issueIds.includes(id)));
   for (const id of issueIds) {
     const required = new Set(evidence.flatMap(e => e.issue_ids.includes(id) && hasStatuteAnchor(e)
-      && e.statute_anchor?.name === statute.name ? e.statute_anchor.articles : []));
+      && matchesStatuteName(statute, e.statute_anchor.name) ? e.statute_anchor.articles : []));
     const read = new Set(scoped.flatMap(e => e.issue_ids.includes(id) ? e.statute_anchor!.articles : []));
     if (!required.size) missing.set(undefined, [...(missing.get(undefined) ?? []), id]);
     for (const jo of required) {
@@ -78,11 +84,14 @@ export function candidateRead(candidate: Candidate, evidence: ResearchEvidence[]
   }
   return { bodies: scoped, articles, missing };
 }
-function bodyRequest(candidate: Candidate, issueIds: string[], article?: string): Omit<ResearchStep, 'obligation_id'> | null {
-  const i = candidate.identity;
+function bodyRequest(candidates: Candidate[], candidate: Candidate, issueIds: string[], article?: string): Omit<ResearchStep, 'obligation_id'> | null {
+  const { identity: i, statute } = candidate;
   if (!documentKey(i) || (i.olta && i.status === 'conflict')) return null;
-  const request = candidate.statute ? { tool: 'get_law_text', arguments: { mst: candidate.statute.mst,
-    ...(candidate.statute.upcoming && candidate.statute.effective_date ? { efYd: candidate.statute.effective_date } : {}),
+  // A bare MST may select a scheduled version even for the current article.
+  const dated = statute && (statute.upcoming || candidates.some(c => c.statute?.mst === statute.mst
+    && c.statute.effective_date !== statute.effective_date && c.discovery_role !== 'exploratory' && c.state !== 'out_of_current_scope'));
+  const request = statute ? { tool: 'get_law_text', arguments: { mst: statute.mst,
+    ...(dated && statute.effective_date ? { efYd: statute.effective_date } : {}),
     ...(article ? { jo: article } : {}) } }
     : i.namespace === 'nts' ? { tool: 'get_tax_document', arguments: { ntst_dcm_id: i.document_id, include_full_text: true, detail: 'full', body_limit: 200000 } }
     : i.namespace === 'moleg' && (i.family === 'precedent' || isNonTaxDecisionDomain(i.family))
@@ -98,7 +107,7 @@ export function nextCandidateStep(coverage: Coverage): ResearchStep | null {
     if (c.discovery_role === 'exploratory' || c.state === 'out_of_current_scope' || c.retry_exhausted || c.retry_after_ms) continue;
     const ids = candidateRead(c, coverage.effective_evidence).missing.get(c.next_article);
     if (!ids) continue;
-    const request = bodyRequest(c, ids, c.next_article);
+    const request = bodyRequest(coverage.candidates, c, ids, c.next_article);
     if (request) return { ...request, obligation_id: c.candidate_id };
   }
   return null;
@@ -208,7 +217,9 @@ export function researchCoverage(plan: Plan, revision: number, evidence: Researc
             const queryArgs = family === 'statute' ? parameters : { ...parameters, page }, signature = normalizedSearch(tool, queryArgs).signature;
             const matching = current.filter((a, i) => i >= startAt && a.tool === tool && a.issue_ids.includes(issue.id) && attemptSignature(a) === signature
               && (purpose !== 'counter' || a.purpose === 'counter'));
-            const last = matching.at(-1);
+            // Refusing a restart does not replace the observed page that made
+            // the restart necessary. Re-evaluate that same page set on resume.
+            const last = matching.filter(a => !admissionRefused(a)).at(-1) ?? matching.at(-1);
             if (last?.search?.status !== 'complete' || !['completed', 'empty'].includes(last.status)) {
               publish();
               obligation.status = last?.status === 'failed' ? 'failed' : last || page > 1 ? 'partial' : 'not_attempted';
@@ -232,7 +243,7 @@ export function researchCoverage(plan: Plan, revision: number, evidence: Researc
             const search = last.search;
             if (page === 1) {
               total = search.total;
-              canRestart = matching.filter(a => a.status !== 'pending' && !a.capacity_reason).length < maxTransientAttempts;
+              canRestart = matching.filter(countsForRetry).length < maxTransientAttempts;
             }
             // A fresh first page invalidates older continuations, even with the same signature.
             startAt = current.indexOf(last) + 1;
@@ -315,6 +326,7 @@ export function researchCoverage(plan: Plan, revision: number, evidence: Researc
     }
     return -1;
   };
+  out.effective_evidence = retireCorrectedPartials(out.effective_evidence, current, ledger.candidates, correctionIndex);
   for (const [index, attempt] of current.entries()) {
     if (attempt.search_scope === 'exploratory') continue;
     if (attempt.status === 'pending') { out.incomplete_attempts.push(attempt); continue; }
@@ -364,7 +376,7 @@ export function researchCoverage(plan: Plan, revision: number, evidence: Researc
   }
   // Issuer enrichment does not reset failed attempts. Only a completed read
   // of a demonstrably different authority belongs to another lookup target.
-  const readIssuers = new Map(currentEvidence.filter(hasCompleteBody).map(e => [e.evidence_id, e.identity]));
+  const reads = new Map(currentEvidence.map(e => [e.evidence_id, e]));
   for (const candidate of out.candidates) {
     if (candidate.discovery_role === 'exploratory' || candidate.state === 'out_of_current_scope') continue;
     // One deleted or throttled article must not hide other readable articles.
@@ -373,15 +385,17 @@ export function researchCoverage(plan: Plan, revision: number, evidence: Researc
     let delay: number | undefined, scheduled = false;
     const since = identityStart(candidate);
     for (const [article, ids] of missing) {
-      const request = bodyRequest(candidate, ids, article);
+      const request = bodyRequest(out.candidates, candidate, ids, article);
       if (!request) break;
       const hash = digest(request.arguments);
       const retry = retryState(current.filter((a, i) => {
         if (i <= since || a.tool !== request.tool || a.arguments_hash !== hash) return false;
-        if (candidate.statute) return ids.every(id => a.issue_ids.includes(id));
+        const read = a.status === 'completed' && a.evidence_id ? reads.get(a.evidence_id) : undefined;
+        // A pre-listing read of another version is not an attempt at the newly
+        // confirmed one. Its receipt remains inspectable for review diagnostics.
+        if (candidate.statute) return ids.every(id => a.issue_ids.includes(id)) && !(read && conflictsWithCandidate(out.candidates, read));
         if (!ids.some(id => a.issue_ids.includes(id))) return false;
-        const issuer = a.status === 'completed' && a.evidence_id ? readIssuers.get(a.evidence_id) : undefined;
-        return !issuer || compatibleIssuer(candidate.identity, issuer);
+        return !read?.identity || !hasCompleteBody(read) || compatibleIssuer(candidate.identity, read.identity);
       }), now);
       if (retry.exhausted) continue;
       if (retry.retry_after_ms) {

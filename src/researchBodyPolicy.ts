@@ -1,7 +1,7 @@
 import type { EvidenceUnit, ResearchAttempt, ResearchEvidence } from './researchEvidence.js';
 import type { Candidate } from './researchCandidates.js';
 import { compatibleIssuer, documentDateIso, documentKey, matchesNativeDocumentNumber, type Issuer } from './researchIdentity.js';
-import { matchesStatuteRead } from './statuteRead.js';
+import { candidateRequirement, conflictsWithStatute, matchesStatuteRead } from './statuteRead.js';
 
 type Receipt = Pick<ResearchEvidence, 'body_scope' | 'units'>;
 const returned = (unit: EvidenceUnit) => unit.source_access === 'available' && unit.body_scope === 'body_returned';
@@ -77,7 +77,8 @@ export function matchesCandidateDocument(e: ResearchEvidence, key: string, numbe
 
 /** A historical receipt remains inspectable even if it cannot serve as current evidence. */
 export function conflictsWithCandidate(candidates: Candidate[], e: ResearchEvidence) {
-  if (!e.identity || e.identity.family === 'statute') return false;
+  if (!e.identity) return false;
+  if (e.identity.family === 'statute') return conflictsWithStatute(candidates, e);
   const key = documentKey(e.identity);
   const listed = candidates.find(c => c.key === key && c.discovery_role !== 'exploratory' && c.state !== 'out_of_current_scope');
   return !!listed && (listed.identity.status === 'conflict' || !matchesCandidateDocument(e, listed.key,
@@ -117,6 +118,34 @@ export function effectiveEvidence(evidence: ResearchEvidence[]) {
   });
 }
 
+/** A date change requires an accepted listing between the partial receipt and
+ * the new body. Use the same issue-specific confirmation point as failed reads. */
+export function retireCorrectedPartials(evidence: ResearchEvidence[], attempts: ResearchAttempt[], candidates: Candidate[],
+  correctionIndex: (candidate: Candidate, issue: string, index: number) => number) {
+  return evidence.flatMap(e => {
+    if (e.body_scope !== 'partial') return [e];
+    const old = e.identity, day = documentDateIso(e.document_version);
+    if (!old || old.status !== 'observed' || old.family === 'statute'
+      || !old.document_number || !old.agency || !day || day !== documentDateIso(old.date)
+      || e.units.length !== 1 || e.units[0].role !== 'document' || e.units[0].date !== null) return [e];
+    const key = documentKey(old);
+    const c = candidates.find(c => c.key === key && c.discovery_role !== 'exploratory' && c.state !== 'out_of_current_scope');
+    if (!c || c.identity.document_number !== old.document_number || !compatibleIssuer(old, c.identity)
+      || day === documentDateIso(c.identity.date)) return [e];
+    const index = attempts.findIndex(a => a.evidence_ids?.includes(e.evidence_id) || a.evidence_id === e.evidence_id);
+    if (index < 0) return [e];
+    const request = { ...attempts[index], requirement: candidateRequirement(c, {}) };
+    // A listing may omit the agency, so also compare the two receipts directly.
+    const sameIssuer = evidence.filter(full => full.identity?.agency && compatibleIssuer(old, full.identity));
+    const missing = e.issue_ids.filter(issue => {
+      const confirmed = correctionIndex(c, issue, index);
+      return confirmed <= index || !bodyReplacement(attempts, sameIssuer, request, confirmed, [issue], 'counter_only');
+    });
+    if (missing.length === e.issue_ids.length) return [e];
+    return missing.length ? [{ ...e, issue_ids: missing }] : [];
+  });
+}
+
 function satisfies(e: ResearchEvidence, request: NonNullable<ResearchAttempt['requirement']>, sameRequest: boolean) {
   if (request.document_key.startsWith('moleg:statute:')) return matchesStatuteRead(e, request, sameRequest);
   return matchesCandidateDocument(e, request.document_key, request.document_number, request.document_version, request.issuer)
@@ -127,10 +156,11 @@ function satisfies(e: ResearchEvidence, request: NonNullable<ResearchAttempt['re
 /** For a failed call with no body, accept a matching retry or the exact observed candidate it required.
  * Regrouped retries across issues require identical request arguments or a non-statute candidate requirement. */
 export function bodyReplacement(attempts: ResearchAttempt[], evidence: ResearchEvidence[], failed: ResearchAttempt,
-  index: number, issues = failed.issue_ids) {
+  index: number, issues = failed.issue_ids, purposeMatch: 'exact' | 'counter_only' = 'exact') {
   const covers = (ids: string[]) => issues.every(issue => ids.includes(issue));
   return attempts.find((retry, i) => {
-    if (i <= index || retry.search || retry.attempt_id === failed.attempt_id || retry.purpose !== failed.purpose
+    if (i <= index || retry.search || retry.attempt_id === failed.attempt_id
+      || ((purposeMatch === 'exact' || failed.purpose === 'counter') && retry.purpose !== failed.purpose)
       || !['completed', 'empty'].includes(retry.status)) return false;
     const sameRequest = retry.tool === failed.tool && retry.arguments_hash === failed.arguments_hash;
     const sameScope = sameIssues(failed.issue_ids, retry.issue_ids);

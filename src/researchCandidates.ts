@@ -20,13 +20,17 @@ export interface Candidate {
   retry_exhausted?: boolean; retry_after_ms?: number;
 }
 export interface CandidateLedger { candidates: Candidate[]; overflow: boolean }
+export function matchesStatuteName(statute: NonNullable<SearchHit['statute']>, name: string) {
+  return [statute.name, ...(statute.linked_names ?? [])].some(n => normalizeQuery(n) === normalizeQuery(name));
+}
+
 /** An amendment search returns both exact-name enactments and partial matches (e.g. 시행령/시행규칙).
  * Promote only exact-name enactments and same-lawId enactments (such as upcoming renames). */
 export function matchesAmendmentHit(attempt: ResearchAttempt, hit: SearchHit, targetName = attempt.search?.query.trim()): boolean {
   if (!hit.statute || !targetName) return true;
-  if (hit.statute.name === targetName) return true;
+  if (matchesStatuteName(hit.statute, targetName)) return true;
   return !!hit.statute.law_id && (attempt.search?.hits ?? []).some(
-    other => other.statute?.name === targetName && other.statute.law_id === hit.statute!.law_id);
+    other => other.statute && other.statute.law_id === hit.statute!.law_id && matchesStatuteName(other.statute, targetName));
 }
 
 /** These discoveries open their own follow-up only when adopted as current grounds. */
@@ -65,8 +69,11 @@ function reconcileIdentity(candidate: Candidate, hit: SearchHit, index: number, 
     const prevEff = candidate.statute.effective_date, nextEff = hit.statute?.effective_date ?? null;
     if (!hit.statute || candidate.statute.name !== hit.statute.name || (prevEff && nextEff && prevEff !== nextEff)) {
       previous.status = 'conflict';
-    } else if (!prevEff && nextEff && !candidate.discovered_in.slice(index + 1).some(other => candidate.accepted_in?.[other])) {
-      candidate.statute = { ...candidate.statute, effective_date: nextEff };
+    } else {
+      if (!prevEff && nextEff && !candidate.discovered_in.slice(index + 1).some(other => candidate.accepted_in?.[other]))
+        candidate.statute = { ...candidate.statute, effective_date: nextEff };
+      if (hit.statute.linked_names?.length) candidate.statute = { ...candidate.statute,
+        linked_names: [...new Set([...(candidate.statute.linked_names ?? []), ...hit.statute.linked_names])] };
     }
     return;
   }

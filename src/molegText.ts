@@ -68,13 +68,15 @@ export function statuteHeader(text: string) {
   };
 }
 
-function articleLineKind(line: RegExpExecArray) {
-  const title = line[0].slice(line[1].length).trim();
-  if (/^\([^()]*\)[가-힣]/.test(title) || /[가-힣][.!?]$/.test(title) || /^제\s*\d+\s*[항호]$/.test(title)) return 'reference';
-  // The renderer drops title delimiters. A paragraph reference with more words
-  // or a trailing non-Hangul period (e.g. a date in a heading) can be either a
-  // title or the start of a sentence in the body.
-  return /[.!?]$/.test(title) || /^(?:제\s*\d+\s*[항호]|각\s*호(?:의|\s|$)|이하에서)/.test(title) ? 'ambiguous' : 'heading';
+function articleLineKind(line: RegExpExecArray, separated = false) {
+  const suffix = line[0].slice(line[1].length), title = suffix.trim();
+  // formatArticleUnit inserts a space before every title. Attached prose
+  // (제2조(정의)에서...) is a reference. With a space, even a parenthesized
+  // prefix or a sentence-ending period can belong to the next article's title.
+  if (/^\([^()]*\)[가-힣]/.test(suffix)) return 'reference';
+  if (!separated && (/^\([^()]*\)에서\s/.test(title) || /^제\s*\d+\s*[항호]$/.test(title)
+    || /^(?:제\s*\d+\s*[항호]|에(?:도|서)?\s).*[가-힣][.!?]$/.test(title))) return 'reference';
+  return /[.!?]$/.test(title) || /^(?:\([^()]*\)[가-힣]|제\s*\d+\s*[항호]|각\s*호(?:의|\s|$)|이하에서)/.test(title) ? 'ambiguous' : 'heading';
 }
 
 const afterBlankLine = (text: string, at: number) => /\r?\n\r?\n$/.test(text.slice(Math.max(0, at - 4), at));
@@ -90,16 +92,21 @@ function followsArticle(previous: RegExpExecArray, current: RegExpExecArray) {
 function mainHeadings(text: string, singleArticle: boolean, ambiguous: Set<string>, headerEnd = 0) {
   // Only a JO lookup identifies a specific article independently of its
   // heading. An unnumbered decree can itself begin with a citation.
-  const lines = [...text.matchAll(articleHeading)].filter((line, i) => {
-    const kind = articleLineKind(line);
-    return kind === 'heading' || (singleArticle ? i === 0 && !text.slice(headerEnd, line.index).trim() : kind === 'ambiguous');
-  });
-  if (!singleArticle && headerEnd && lines.length && text.slice(headerEnd, lines[0].index).trim()) return [];
+  const lines: RegExpExecArray[] = [];
   const headings: RegExpExecArray[] = [];
-  for (const line of lines) {
+  for (const line of text.matchAll(articleHeading)) {
     const previous = headings.at(-1);
-    if (previous && (!followsArticle(previous, line) || !afterBlankLine(text, line.index))) continue;
-    if (!singleArticle && articleLineKind(line) === 'ambiguous') {
+    const separated = !!previous && afterBlankLine(text, line.index);
+    const kind = articleLineKind(line, separated);
+    if (singleArticle) {
+      if (kind !== 'heading' && (previous || text.slice(headerEnd, line.index).trim())) continue;
+    } else {
+      if (kind === 'reference') continue;
+      if (!previous && headerEnd && text.slice(headerEnd, line.index).trim()) return [];
+    }
+    lines.push(line);
+    if (previous && (!followsArticle(previous, line) || !separated)) continue;
+    if (!singleArticle && kind === 'ambiguous') {
       if (previous) ambiguous.add(previous[1]);
       ambiguous.add(line[1]);
     }

@@ -13,6 +13,7 @@ export interface SourceIdentity {
   namespace: string; family: string; document_id: string; document_number: string | null;
   kind: AuthorityKind | 'unknown'; status: 'observed' | 'unknown' | 'conflict';
   agency: string | null; date: string | null;
+  statute_as_of?: string;
   statute_resolution?: { mst: string; as_of: string; requested_mst: string | null; requested_law_id: string | null; prior_law: boolean };
   olta?: { kind: OltaKind; relationship_num: string | null; registration_date: string | null };
   observations: { field: string; value: string; location: string }[];
@@ -198,6 +199,7 @@ export function observeIdentity(tool: string, args: Record<string, unknown>, res
         || (resolution.by_law_id && (!requested_law_id || requested_mst))));
     i.kind = 'other';
     i.status = conflict ? 'conflict' : name ? 'observed' : 'unknown';
+    if (asOf) i.statute_as_of = asOf;
     if (resolution) i.statute_resolution = { requested_mst, requested_law_id,
       as_of: resolution.as_of, mst: resolution.mst, prior_law: resolution.prior_law };
     return i;

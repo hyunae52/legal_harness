@@ -69,6 +69,8 @@ export function inspectResearch(input: ReviewInput, plan: Plan, evidence: Resear
       else if (!passage) errors.push('PASSAGE_NOT_FOUND');
       else {
         if (!match) errors.push('QUOTE_MISMATCH');
+        if (receipt.identity?.family === 'statute' && conflictsWithCandidate(coverage.candidates, receipt))
+          errors.push('STATUTE_CANDIDATE_MISMATCH');
         if (!receipt.issue_ids.includes(issue.id) && !citation.bridge_reason) errors.push('ISSUE_BRIDGE_REQUIRED');
         if (['discovery_only', 'unknown'].includes(passage.body_scope)) errors.push('BODY_NOT_AVAILABLE');
         if (passage.body_scope === 'partial') gap('PARTIAL_BODY', citation.evidence_id);
