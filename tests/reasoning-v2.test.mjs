@@ -3,7 +3,7 @@ import test from 'node:test';
 import { randomUUID } from 'node:crypto';
 import { researchSchemas, researchTools } from '../dist/researchContracts.js';
 import { reasoningFixture, reasoningInput, review, prepare, readAll, submit, status } from './fixtures/reasoning-v2.mjs';
-import { coverageActor, coverageFixture, coveragePlan, coverageReview } from './fixtures/authority-provider.mjs';
+import { coverageActor, coverageFixture, coveragePlan, coverageReview, providerResponse } from './fixtures/authority-provider.mjs';
 import { digest } from '../dist/contracts.js';
 import { evaluateTests, inspectApplication } from '../dist/reasoningApplication.js';
 import { admitReceipt, emptyReasoningState, findingView } from '../dist/reasoningReviewState.js';
@@ -67,6 +67,49 @@ test('IR-03: a registered exception cannot disappear from the claim expression w
   r = await review(f); assert.equal(r.status, 'structurally_complete');
   a.claims[0].test_expression = { any: [{ test_id: 'acquired' }, { test_id: 'exception' }] };
   r = await review(f); assert.ok(r.findings.some(f => f.code === 'EXCLUDED_TEST_USED'));
+});
+
+test('V2 requires separate treatment of each explicit proviso in an applied statute', async t => {
+  const first = '다만, 합성 사전승인이 없으면 적용하지 않는다.';
+  const second = '다만, 합성 취소 통지를 받은 경우에도 적용하지 않는다.';
+  const f = await reasoningFixture({}, (name, args) => {
+    const response = providerResponse(name, args);
+    if (name === 'get_law_text') {
+      const body = response.result.content[0];
+      body.text = body.text.replace(' 부칙:', ` ${first}\n${second}\n부칙:`);
+    }
+    return response;
+  });
+  t.after(() => f.service.close());
+  const a = f.input.analysis[0], claim = a.claims[0];
+  assert.ok(a.legal_tests[0].citations[0].quote.includes(first), 'a whole-article prerequisite quote is insufficient');
+  const missing = result => result.findings.filter(item => item.code === 'STATUTE_PROVISO_UNADDRESSED');
+  let result = await review(f);
+  assert.equal(result.status, 'blocked');
+  assert.equal(result.ready_for_answer, false);
+  assert.equal(missing(result).length, 2);
+  let packet = await prepare(f);
+  await readAll(f, packet);
+  assert.equal((await submit(f, packet)).response.ready_for_answer, false);
+  for (const [id, quote] of [['approval', first], ['notice', second]]) {
+    const citation = { ...a.legal_tests[0].citations[0], quote };
+    a.legal_tests.push({ ...a.legal_tests[0], id, kind: 'exception', proposition: quote, citations: [citation] });
+    if (id === 'approval') {
+      a.excluded_tests.push({ test_id: id, reason: '현재 쟁점에서 사전승인 예외를 제외한다.', citations: [citation] });
+      result = await review(f);
+      assert.equal(missing(result).length, 1);
+      assert.ok(missing(result)[0].detail.includes(second));
+    } else {
+      claim.test_expression = { all: [claim.test_expression, { not: { test_id: id } }] };
+      claim.application.push({ ...claim.application[0], test_id: id, citations: [citation], finding: 'not_satisfied' });
+    }
+  }
+  result = await review(f);
+  assert.equal(result.status, 'structurally_complete');
+  assert.deepEqual(missing(result), []);
+  packet = await prepare(f);
+  await readAll(f, packet);
+  assert.equal((await submit(f, packet)).response.ready_for_answer, true);
 });
 
 test('IR-04: both assumed-positive and assumed-negative application are blocked before not can invert them', async t => {
