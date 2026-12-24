@@ -1,5 +1,5 @@
-import type { ReviewInput, Plan, IssueAnalysisInput } from './researchContracts.js';
-import type { ResearchEvidence } from './researchEvidence.js';
+import type { CitationInput, ReviewInput, Plan, IssueAnalysisInput } from './researchContracts.js';
+import type { Passage, ResearchEvidence } from './researchEvidence.js';
 import type { Requirement } from './researchRequirements.js';
 import type { TestExpression, CheckTargetInput } from './reasoningContracts.js';
 
@@ -23,9 +23,57 @@ export const renderAnswer = (blocks: NonNullable<ReviewInput['answer_blocks']>) 
 export const newDateRoles = (a: IssueAnalysisInput) => [...(a.legal_tests ?? []).flatMap(t => t.date_roles),
   ...a.claims.flatMap(c => (c.application ?? []).flatMap(t => t.date_roles))];
 
+function inspectStatuteProvisos(a: IssueAnalysisInput, evidence: ResearchEvidence[], gap: Finding) {
+  if (!a.claims.length) return;
+  const exceptions = (a.legal_tests ?? []).filter(test => test.kind !== 'prerequisite');
+  const provisions = new Map<string, { passage: Passage; version: string; refs: CitationInput[] }>();
+  for (const { citation: ref, version } of a.legal_basis?.statutes ?? []) {
+    const receipt = evidence.find(e => e.evidence_id === ref.evidence_id);
+    if (receipt?.tool !== 'get_law_text' && receipt?.tool !== 'check_legal_sources') continue;
+    if (ref.relation !== 'direct' || (!receipt.issue_ids.includes(a.issue_id) && !ref.bridge_reason)) continue;
+    const passage = receipt.passages.find(p => p.passage_id === ref.passage_id);
+    const unit = receipt.units.find(u => u.unit_id === passage?.unit_id);
+    if (!passage?.article || passage.body_scope !== 'body_returned'
+      || unit?.body_scope !== 'body_returned' || unit.source_access !== 'available'
+      || unit.document_version !== version || version === 'unknown') continue;
+
+    // Direct reads by law ID and MST can return the same version and body.
+    const name = receipt.statute_anchor?.name ?? receipt.statute_lookup?.name ?? unit.document_id;
+    const key = JSON.stringify([name, version, passage.article, passage.hash]);
+    const existing = provisions.get(key);
+    if (existing) existing.refs.push(ref);
+    else provisions.set(key, { passage, version, refs: [ref] });
+  }
+
+  for (const { passage, version, refs } of provisions.values()) {
+    const [ref] = refs;
+    const usedTests = new Set<string>();
+    const markers = [...passage.text.matchAll(/(?:^|[\r\n.!?。])[ \t]*(다만[ \t]*,[ \t]*)/g)];
+    for (const [index, marker] of markers.entries()) {
+      const start = marker.index + marker[0].length - marker[1].length;
+      const next = markers[index + 1];
+      const proviso = passage.text.slice(start, next ? next.index + 1 : undefined).trimEnd();
+      const sentenceEnd = /[다함됨임음][.。](?=\s|$)/.exec(proviso);
+      const excerpt = proviso.slice(0, Math.min(160, sentenceEnd ? sentenceEnd.index + 2 : proviso.length)).trimEnd();
+      if (excerpt.length <= marker[1].trimEnd().length) continue;
+
+      // The proviso must have its own anchor. A body citation for a prerequisite
+      // can quote the entire article while overlooking an exception.
+      const addressed = exceptions.find(test => !usedTests.has(test.id) && test.version === version && test.citations.some(c =>
+        c.relation === 'direct' && refs.some(ref => c.evidence_id === ref.evidence_id && c.passage_id === ref.passage_id)
+        && c.quote.startsWith(excerpt) && proviso.startsWith(c.quote)));
+      if (addressed) usedTests.add(addressed.id);
+      else gap('STATUTE_PROVISO_UNADDRESSED',
+        `${ref.evidence_id}/${ref.passage_id}@${start} ${passage.article}: "${excerpt}" — 단서를 직접 인용한 예외 요건을 등록하고 적용 또는 제외 근거를 제출하세요.`,
+        { kind: 'evidence', id: ref.evidence_id });
+    }
+  }
+}
+
 /** Structural proof obligations only. Propositions, relevance and application reasons need model/human scrutiny. */
 export function inspectApplication(a: IssueAnalysisInput, plan: Plan, evidence: ResearchEvidence[], requirements: Requirement[], block: Finding, gap: Finding) {
   const tests = a.legal_tests ?? [], excluded = a.excluded_tests ?? [], allRefs = new Set<string>();
+  inspectStatuteProvisos(a, evidence, gap);
   const testIds = new Set(tests.map(t => t.id));
   if (testIds.size !== tests.length) block('DUPLICATE_TEST', a.issue_id);
   if (new Set(excluded.map(e => e.test_id)).size !== excluded.length) block('DUPLICATE_EXCLUDED_TEST', a.issue_id);
