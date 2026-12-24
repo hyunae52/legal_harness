@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { SSEClientTransport } from '@modelcontextprotocol/sdk/client/sse.js';
@@ -11,6 +12,7 @@ import { validOutcomeEvent } from '../dist/outcomeStore.js';
 import { createApp } from '../dist/app.js';
 import { coverageFixture, providerResponse } from './fixtures/authority-provider.mjs';
 
+const installedLawVersion = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).dependencies['korean-law-mcp'];
 const provider = { name: 'law', version: '4.15.58' };
 const input = { domain: 'precedent', query: 'fixturezero' };
 const empty = (marker = true, code = 'NOT_FOUND') => ({ isError: true,
@@ -38,8 +40,17 @@ test('Law marker: only the reviewed first-page ordinary list can become a confir
     { ...input, options: { ignoredFilter: true } }, { ...input, options: { search: 'invalid' } },
     { ...input, options: [] }, { ...input, domain: 'tax_tribunal', options: { court: '대법원' } },
     { ...input, emptyConfirmed: true }]) assert.equal(classify(args).recovered, false, JSON.stringify(args));
-  for (const identity of [{ ...provider, version: '4.15.57' }, { ...provider, version: 'future' }, { name: 'law' }, { ...provider, name: 'nts' }])
-    assert.equal(classify(input, empty(), identity).recovered, false);
+  for (const version of ['4.15.58', '4.15.66', '4.16.0']) {
+    const out = classify(input, empty(), { name: 'law', version });
+    assert.equal(out.recovered, true, version);
+    assert.equal(out.event.provider_version, version);
+    assert.equal(validOutcomeEvent(out.event), true, version);
+  }
+  for (const identity of [{ ...provider, version: '4.15.57' }, { ...provider, version: '5.0.0' }, { ...provider, version: '4.15.66-rc.1' }, { ...provider, version: 'future' }, { name: 'law' }, { name: 'nts', version: '4.15.66' }])
+    assert.equal(classify(input, empty(), identity).recovered, false, JSON.stringify(identity));
+  assert.equal(validOutcomeEvent({ tool: 'search_decisions', operation: 'list_search', outcome: 'empty_confirmed', provider: 'law', provider_version: '4.15.57', code: 'NOT_FOUND' }), false);
+  assert.equal(validOutcomeEvent({ tool: 'search_decisions', operation: 'list_search', outcome: 'empty_confirmed', provider: 'law', provider_version: '5.0.0', code: 'NOT_FOUND' }), false);
+  assert.equal(validOutcomeEvent({ tool: 'search_decisions', operation: 'list_search', outcome: 'empty_confirmed', provider: 'nts', provider_version: '4.15.66', code: 'NOT_FOUND' }), false);
   for (const marker of [false, undefined, 'true', 1])
     assert.equal(classify(input, { ...empty(), _meta: { emptyConfirmed: marker } }).recovered, false);
   for (const code of ['REQUEST_TIMEOUT', 'PARSE_ERROR', 'EXTERNAL_API_ERROR', 'RATE_LIMITED'])
@@ -65,7 +76,7 @@ test('Law raw HTTP fixtures reach the pinned parser, cold stdio client, REST and
   const events = [], retrieval = realClient(true, event => events.push(event));
   t.after(() => retrieval.close());
   const cold = await retrieval.callTool('search_decisions', input);
-  assert.equal(cold.server.name, 'korean-law'); assert.equal(cold.server.version, '4.15.58');
+  assert.equal(cold.server.name, 'korean-law'); assert.equal(cold.server.version, installedLawVersion);
   assert.equal(cold.result.isError, false); assert.equal(cold.result._meta[OUTCOME_META].status, 'empty_confirmed');
   const runtime = createApp({ law: retrieval, env: { TAXLAB_API_KEY: 'offline-outcome-key' } });
   const server = runtime.app.listen(0, '127.0.0.1'); await new Promise(resolve => server.once('listening', resolve));

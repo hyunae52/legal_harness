@@ -47,10 +47,12 @@ their existing structural, count and duplicate checks.
 **Law-provider `search_decisions` support added on 2026-12-20.** The reviewed
 `korean-law-mcp` 4.15.58 release carries upstream PR #245's `_meta.emptyConfirmed`
 signal. The common boundary accepts boolean `true` only with its NOT_FOUND
-result, the exact reviewed provider version, a first-page ordinary list and
-supported arguments. It produces an empty list and the same internal
-`empty_confirmed` outcome used by NTS. Later/unknown versions remain unsupported
-until `upstreams/search-outcome-contracts.json` is reviewed and updated.
+result, a stable same-major release at or above the reviewed minimum version in
+`upstreams/search-outcome-contracts.json` (`4.15.58`, i.e., `4.x >= 4.15.58`), a
+first-page ordinary list and supported arguments. It produces an empty list and
+the same internal `empty_confirmed` outcome used by NTS. Earlier versions,
+prereleases and future major versions (`5.x+`) remain unsupported until
+`upstreams/search-outcome-contracts.json` is reviewed and updated.
 
 Supported domains are `precedent`, `interpretation`, `tax_tribunal`,
 `constitutional`, `admin_appeal`, `appeal_review`, and `acr_special`. Arguments
@@ -127,7 +129,7 @@ not evidence of improved search recall. Historical failures are not relabeled.
 - Provider tests validate real public raw fixtures and malformed HTTP 200 cases.
 - `npm run review` covers pure classification, disabled mode, transport-thrown
   errors, collector failure/full queue, 06:00 boundaries and existing behavior.
-- Law regressions use the installed 4.15.58 parser and tool registry with mocked
+- Law regressions use the installed `korean-law-mcp` parser and tool registry with mocked
   HTTP responses through cold stdio, direct MCP, REST and required research.
   Authentication envelopes and missing roots remain failures; the verified-zero
   path follows the same call sequence and completion rules as the existing
