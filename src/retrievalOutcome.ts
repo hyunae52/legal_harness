@@ -30,6 +30,13 @@ const contracts = JSON.parse(readFileSync(new URL('../upstreams/search-outcome-c
 export const LAW_EMPTY_CONFIRMED_VERSION = contracts.law.version;
 export const TAXLAW_EMPTY_CONFIRMED_VERSION = contracts.olta.version;
 export const TAXLAW_OFFICIAL_VERSION = contracts.officialTaxlaw.version;
+const stableSemver = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
+const parseSemver = (value?: string) => (value && stableSemver.test(value) ? value.split('.').map(Number) : undefined);
+const minLawVersion = parseSemver(LAW_EMPTY_CONFIRMED_VERSION)!;
+export const supportsLawEmpty = (version?: string) => {
+  const v = parseSemver(version);
+  return !!v && v[0] === minLawVersion[0] && (v[1] > minLawVersion[1] || (v[1] === minLawVersion[1] && v[2] >= minLawVersion[2]));
+};
 const object = (value: unknown): Record<string, unknown> => value && typeof value === 'object' && !Array.isArray(value)
   ? value as Record<string, unknown> : {};
 export const outcomeEnabled = (env: NodeJS.ProcessEnv) => env.TAXLAB_SEARCH_OUTCOME_V1 === 'true';
@@ -269,7 +276,7 @@ export function classifyRetrieval(name: string, args: Record<string, unknown>, p
     result = { isError: false, structuredContent: payload, content: [{ type: 'text', text: JSON.stringify(payload) }] };
     outcome = 'empty_confirmed'; recovered = true;
   }
-  if (provider.name === 'law' && provider.version === LAW_EMPTY_CONFIRMED_VERSION && ordinaryLawList(name, args)
+  if (provider.name === 'law' && supportsLawEmpty(provider.version) && ordinaryLawList(name, args)
     && result?.isError === true && code === 'NOT_FOUND' && result._meta?.emptyConfirmed === true
     && result.structuredContent === undefined) {
     const payload = { domain: args.domain, total: 0, page: 1, limit: args.display ?? 20, items: [],
@@ -310,7 +317,7 @@ export function classifyRetrieval(name: string, args: Record<string, unknown>, p
   const tool = sourceToolLabel(name, args);
   const event: OutcomeEvent | undefined = outcomeTools.has(tool) ? { tool, operation, outcome, provider: provider.name,
     provider_version: provider.name === 'nts' && (verifiedOfficial || supportsNtsProof(provider) || supportsLocalEmpty(provider)) ? provider.version!
-      : provider.name === 'law' && provider.version === LAW_EMPTY_CONFIRMED_VERSION ? LAW_EMPTY_CONFIRMED_VERSION : 'unsupported', code } : undefined;
+      : provider.name === 'law' && supportsLawEmpty(provider.version) ? provider.version! : 'unsupported', code } : undefined;
   if (result) {
     const metadata = { [OUTCOME_META]: { version: OUTCOME_VERSION, operation, status: outcome, ...(official ? { source: 'official-taxlaw' } : {}) } };
     result = { ...result, _meta: { ...result._meta, ...metadata } };
