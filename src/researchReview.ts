@@ -10,6 +10,7 @@ import { substantiveCitations, reasoningCitations } from './researchCitations.js
 import { inspectApplication, inspectAnswer, newDateRoles } from './reasoningApplication.js';
 import { inspectConflicts } from './reasoningConflicts.js';
 import type { CheckTargetInput } from './reasoningContracts.js';
+import { currentMaintenanceIssue, maintenanceFor } from './taxMaintenance.js';
 
 export const coreEvidenceIds = (input: ReviewInput) => input.analysis.flatMap(a => [...substantiveCitations(a, input.answer_blocks).filter(c => c.relation !== 'background').map(c => c.evidence_id),
     ...(a.legal_basis?.authorities.filter(a => a.disposition === 'applied' || a.disposition === 'analogy').map(a => a.evidence_id) ?? [])]);
@@ -17,9 +18,11 @@ export function inspectResearch(input: ReviewInput, plan: Plan, evidence: Resear
   ledger?: CandidateLedger, registeredRequirements?: Requirement[], policy?: string, now?: number) {
   const core = coreEvidenceIds(input);
   const coverage = researchCoverage(plan, input.expected_revision, evidence, attempts, ledger, policy, core, now);
+  const allEvidence = evidence;
   evidence = evidence.filter(e => e.revision === input.expected_revision);
+  const maintenance = new Map(evidence.map(e => [e.evidence_id, maintenanceFor(e, allEvidence)]));
   const requirements = effectiveRequirements(registeredRequirements ?? makeRequirements(plan, input.expected_revision), plan, input.expected_revision,
-    evidence.filter(e => !conflictsWithCandidate(coverage.candidates, e)));
+    evidence.filter(e => !conflictsWithCandidate(coverage.candidates, e) && !currentMaintenanceIssue(maintenance.get(e.evidence_id))));
   const findings: { code: string; severity: 'blocked' | 'needs_info'; issue_id?: string; scope_track_id?: string; detail: string; gap_id?: string; target?: CheckTargetInput }[] = [];
   const citationChecks: Record<string, unknown>[] = [];
   const gapId = (code: string, detail: string, issue_id?: string) => 'gap-' + digest({ revision: input.expected_revision, code, detail, issue_id }).slice(0, 24);
@@ -37,6 +40,25 @@ export function inspectResearch(input: ReviewInput, plan: Plan, evidence: Resear
     const beginning = findings.length;
     const block = (code: string, detail: string, target?: CheckTargetInput) => add(code, 'blocked', detail, issue.id, target);
     const gap = (code: string, detail: string, target?: CheckTargetInput) => add(code, 'needs_info', detail, issue.id, target);
+    const reportedMaintenance = new Set<string>();
+    const checkCurrentMaintenance = (id: string) => {
+      const code = currentMaintenanceIssue(maintenance.get(id));
+      if (code && !reportedMaintenance.has(id)) {
+        const report = code === 'NTS_INTERPRETATION_DELETED' ? block : gap;
+        report(code, id, { kind: 'evidence', id });
+        reportedMaintenance.add(id);
+      }
+      return code;
+    };
+    for (const authority of analysis.legal_basis?.authorities ?? []) {
+      if (authority.disposition === 'applied' || authority.disposition === 'analogy') checkCurrentMaintenance(authority.evidence_id);
+    }
+    for (const assessment of input.scope_assessments ?? []) {
+      if ((assessment.status === 'supported' || assessment.status === 'excluded')
+        && plan.scope_review?.tracks.some(track => track.id === assessment.track_id && track.issue_id === issue.id)) {
+        assessment.evidence_ids.forEach(checkCurrentMaintenance);
+      }
+    }
     for (const item of coverage.preparation_gaps.filter(g => g.issue_id === issue.id)) gap(item.code, '실제 법령 조문 앵커 또는 지원하는 조회 경로를 확보하세요.');
     const obligations = coverage.obligations.filter(o => o.issue_id === issue.id);
     if (!obligations.length || obligations.some(o => !isCoverageComplete(o))) gap('REQUIRED_SEARCH_INCOMPLETE', '필수 자료군·후속/개정 조회 범위가 미완료입니다. coverage를 확인하세요.');
@@ -60,10 +82,12 @@ export function inspectResearch(input: ReviewInput, plan: Plan, evidence: Resear
       gap('CONCLUSION_WITHHELD', analysis.withholding_reason || '주장이 제출되지 않았습니다.');
     }
     const missingArticles = new Set<string>();
-    const checkCitation = (citation: CitationInput, claimId: string) => {
+    const checkCitation = (citation: CitationInput, claimId: string, historical = false) => {
       const receipt = byEvidence.get(citation.evidence_id);
       const passage = receipt?.passages.find(p => p.passage_id === citation.passage_id);
       const match = Boolean(passage && passage.text.includes(citation.quote));
+      const treatment = citation.relation !== 'background' && !historical
+        ? checkCurrentMaintenance(citation.evidence_id) : undefined;
       const errors: string[] = [];
       if (!receipt) errors.push('EVIDENCE_NOT_FOUND');
       else if (!passage) errors.push('PASSAGE_NOT_FOUND');
@@ -85,8 +109,9 @@ export function inspectResearch(input: ReviewInput, plan: Plan, evidence: Resear
       }
       for (const code of errors) block(code, `${claimId}: ${citation.evidence_id}/${citation.passage_id}`);
       citationChecks.push({ issue_id: issue.id, claim_id: claimId, citation, quote_match: match,
-        body_scope: passage?.body_scope ?? receipt?.body_scope ?? 'unknown', errors, semantic_support: 'unverified' });
-      return !errors.length && match && citation.relation === 'direct' && passage?.body_scope === 'body_returned'
+        body_scope: passage?.body_scope ?? receipt?.body_scope ?? 'unknown', errors,
+        ...(maintenance.get(citation.evidence_id) ? { maintenance_status: maintenance.get(citation.evidence_id)?.status } : {}), semantic_support: 'unverified' });
+      return !treatment && !errors.length && match && citation.relation === 'direct' && passage?.body_scope === 'body_returned'
         && !!receipt && hasCompleteBody(receipt);
     };
     for (const claim of analysis.claims) {

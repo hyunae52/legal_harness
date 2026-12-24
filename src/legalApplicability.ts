@@ -20,7 +20,7 @@ function provisionKey(byId: Map<string, ResearchEvidence>, ref: Pick<CitationInp
 /** Checks submitted links against this session's receipts. Authority and legal meaning remain model assertions. */
 export function inspectLegalApplicability(analysis: IssueAnalysisInput, issue: Plan['issues'][number], plan: Plan,
   byId: Map<string, ResearchEvidence>, assessed: Requirement[],
-  checkCitation: (citation: CitationInput, label: string) => boolean, block: Finding, gap: Finding, coverage: Coverage,
+  checkCitation: (citation: CitationInput, label: string, historical?: boolean) => boolean, block: Finding, gap: Finding, coverage: Coverage,
   answerCitations: CitationInput[] = []) {
   const basis = analysis.legal_basis;
   if (!basis) { gap('LEGAL_BASIS_REQUIRED', '적용 법령 버전·시점·판례/해석례 연결을 legal_basis로 제출하세요.'); return; }
@@ -126,7 +126,7 @@ export function inspectLegalApplicability(analysis: IssueAnalysisInput, issue: P
       && ids.every(a => subsequent.some(o => o.attempt_ids.includes(a)));
     if (!performed) gap('SUBSEQUENT_SEARCH_REQUIRED', id + ': 동일 원문 재인용은 후속 검색 수행 증거가 아닙니다.');
     const references = authority.subsequent_review.citations;
-    for (const citation of references) checkCitation(citation, 'legal_basis.subsequent_review');
+    for (const citation of references) checkCitation(citation, 'legal_basis.subsequent_review', true);
     // A background quotation may distinguish a later decision, but it must come from
     // a body observed for this issue and discovered by this authority's follow-up.
     const citedBodies = coverage?.effective_evidence.filter(e => e.issue_ids.includes(issue.id) && hasObservedBody(e)

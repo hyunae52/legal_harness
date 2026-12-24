@@ -4,6 +4,7 @@ import { assertStatuteSelector, LawMcpError, type KoreanLawClient } from './kore
 import { SourceRequest } from './sourceVerifier.js';
 import { researchSchemas, type ResearchTool, type Plan, type RetrieveInput } from './researchContracts.js';
 import { adaptResearchEvidence, researchSourceTools, type ResearchEvidence, type ResearchAttempt } from './researchEvidence.js';
+import { currentMaintenanceIssue, maintenanceFor } from './taxMaintenance.js';
 import { inspectResearch, coreEvidenceIds } from './researchReview.js';
 import { interviewState, applyInterviewAnswer, type Deferral } from './researchInterview.js';
 import { actorBudgetKey } from './publicAccess.js';
@@ -205,10 +206,11 @@ export class ResearchService {
       ...(selectedIds ? { evidence_selection: { mode: 'selected', evidence_ids: selectedIds, total_evidence_count: evidence.length },
         evidence_index: evidence.map(e => ({ evidence_id: e.evidence_id, document_id: e.document_id, identity: e.identity,
           document_version: e.document_version, revision: e.revision, issue_ids: e.issue_ids, body_scope: e.body_scope,
-          ambiguous_articles: e.ambiguous_articles })) } : {}),
+          ambiguous_articles: e.ambiguous_articles, maintenance: maintenanceFor(e, s.evidence) })) } : {}),
       evidence: selectedIds ? evidence.filter(e => selectedIds.includes(e.evidence_id)) : evidence });
   }
-  private requirementEvidence(s: Session) { return this.evidence(s).filter(e => !conflictsWithCandidate(s.ledger.candidates, e)); }
+  private requirementEvidence(s: Session) { return this.evidence(s).filter(e => !conflictsWithCandidate(s.ledger.candidates, e)
+    && !currentMaintenanceIssue(maintenanceFor(e, s.evidence))); }
   private requirements(s: Session) { return effectiveRequirements(s.requirements, s.plan, s.revision, this.requirementEvidence(s)); }
   private requirementHistory(s: Session, records: Requirement[], event: RequirementHistory['event'], reason: string): RequirementHistory[] {
     if (s.requirement_history.length >= 128) throw this.capacity('ledger_bytes', s);
@@ -430,6 +432,8 @@ export class ResearchService {
         if (e && conflictsWithCandidate(old.ledger.candidates, e)) throw new ServiceError(409, 'CANDIDATE_DOCUMENT_MISMATCH');
         if (!e || !manifest?.complete || !verifyManifest(manifest, old.evidence)
           || manifest.evidence_ids.some(part => !input.evidence_ids.includes(part))) throw new ServiceError(409, 'RESEARCH_REUSE_INCOMPLETE');
+        const maintenanceIssue = currentMaintenanceIssue(maintenanceFor(e, old.evidence));
+        if (maintenanceIssue) throw new ServiceError(409, maintenanceIssue);
       }
       const effective = this.evidence(old);
       const additions = input.evidence_ids.flatMap(evidence_id => {

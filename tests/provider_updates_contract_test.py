@@ -19,13 +19,19 @@ class ProviderUpdates(unittest.TestCase):
             payload, artifact = zip_fixture(mutate=lambda m:m['protection'].update({key:'f'*64}))
             with self.assertRaises(protocol.Rejected): protocol.decode_bundle(payload,artifact,7,2,HEAD,PROTECTION,True)
 
-    def pin(self):
-        return {'repository':'hyunae52/korean-taxlaw-mcp','version':'2.1.0.post1','commit':'a'*40,
-            'archive_url':'https://codeload.github.com/hyunae52/korean-taxlaw-mcp/zip/'+'a'*40,'archive_sha256':'b'*64,'license':'MIT'}
+    def pin(self, repository='zisu17/korean-taxlaw-mcp', version='2.1.5'):
+        return {'repository':repository,'version':version,'commit':'a'*40,
+            'archive_url':f'https://codeload.github.com/{repository}/zip/'+'a'*40,'archive_sha256':'b'*64,'license':'MIT'}
+
+    def test_official_release_can_replace_legacy_fork(self):
+        legacy = self.pin('hyunae52/korean-taxlaw-mcp', '2.1.0.post3')
+        providers.validate_pin(self.pin(), legacy)
+        with self.assertRaisesRegex(protocol.Rejected, 'TAX_REPOSITORY'):
+            providers.validate_pin(legacy, legacy)
 
     def test_downgrade_retag_and_alternate_download_host_rejected(self):
         old = self.pin()
-        for change in ({'version':'2.0.0'}, {'commit':'c'*40}, {'archive_sha256':'c'*64},
+        for change in ({'version':'2.0.0'}, {'version':'2.1.5.post1'}, {'commit':'c'*40}, {'archive_sha256':'c'*64},
                        {'repository':'attacker/fork'}, {'archive_url':'http://localhost/private'}):
             with self.subTest(change=change),self.assertRaises(protocol.Rejected): providers.validate_pin({**old,**change},old)
 
@@ -37,7 +43,7 @@ class ProviderUpdates(unittest.TestCase):
             (app/'upstreams/korean-taxlaw-mcp.json').write_text(json.dumps(self.pin()))
         (tax_root/'source').mkdir(parents=True); (tax_root/'venv').mkdir()
         (tax_root/'venv/package.py').write_text('real dependency')
-        release = {'version':'2.1.0.post1','commit':'a'*40,'python':str(tax_root/'venv/python'),'cwd':str(tax_root/'source')}
+        release = {'version':self.pin()['version'],'commit':'a'*40,'python':str(tax_root/'venv/python'),'cwd':str(tax_root/'source')}
         manifest=root/'active-tax.json';manifest.write_text(json.dumps(release))
         return candidate,previous,tax_root,{'TAXLAW_MCP_RELEASE_FILE':str(manifest)}
 

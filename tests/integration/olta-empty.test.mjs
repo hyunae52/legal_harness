@@ -24,7 +24,7 @@ function makeClient(enabled = true) {
   return new LegalRetrievalClient(law, new TaxLawClient(managed, enabled), undefined, { enabled });
 }
 
-test('OLTA raw HTTP reaches the reviewed parser, stdio, MCP/REST and research; disabled rollback', async t => {
+test('Official OLTA parser and harness verification reach stdio, MCP, REST and research', async t => {
   const retrieval = makeClient();
   const runtime = createApp({ law: retrieval, env: { TAXLAB_API_KEY: 'offline-local-key' } });
   const server = runtime.app.listen(0, '127.0.0.1'); await new Promise(resolve => server.once('listening', resolve));
@@ -42,16 +42,24 @@ test('OLTA raw HTTP reaches the reviewed parser, stdio, MCP/REST and research; d
       body: JSON.stringify({ tool: name, query: input.query, arguments: input }) });
     assert.equal(rest.status, 200); assert.deepEqual((await rest.json()).data.result.structuredContent, direct.structuredContent);
     for (const args of [{ ...input, page: 2 }, { ...input, tax_type: '존재하지않는세목' },
-      ...['__missing__', '__contradiction__', '__partial__', '__timeout__'].map(query => ({ query }))]) {
+      { query: '__ignored_filter__', tax_type: '취득세' }, ...['__missing__', '__contradiction__', '__partial__', '__timeout__',
+        '__wrong_collection__', '__attribute_count__'].map(query => ({ query }))]) {
       const failure = await mcp.callTool({ name, arguments: args });
       assert.equal(failure.isError, true, JSON.stringify(args));
       assert.notEqual(failure._meta?.[OUTCOME_META]?.status, 'empty_confirmed');
     }
+    const filtered = await mcp.callTool({ name, arguments: { ...input, tax_type: '취득세', sort: 'latest', date_from: '2025-01-01' } });
+    assert.equal(filtered._meta[OUTCOME_META].status, 'empty_confirmed');
+    const contradiction = await fetch(origin + '/api/analyze', { method: 'POST', headers,
+      body: JSON.stringify({ tool: name, query: '__contradiction__', arguments: { query: '__contradiction__' } }) });
+    assert.equal(contradiction.status, 502);
     const positive = await mcp.callTool({ name, arguments: { query: '__positive__' } });
     assert.equal(positive.isError, false); assert.ok(positive.structuredContent.items.length > 0);
-    const disabled = makeClient(false);
-    try { await assert.rejects(disabled.callTool(name, input), e => e.result.structuredContent.error.detail.emptyConfirmed === true); }
-    finally { await disabled.close(); }
+    const withoutTelemetry = makeClient(false);
+    try {
+      const reply = await withoutTelemetry.callTool(name, input);
+      assert.equal(reply.result._meta[OUTCOME_META].status, 'empty_confirmed');
+    } finally { await withoutTelemetry.close(); }
   }
   const research = new ResearchService(retrieval);
   try {

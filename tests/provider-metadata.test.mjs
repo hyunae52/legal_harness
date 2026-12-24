@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { json, npm } from '../scripts/prepare-provider-update.mjs';
 
-const releaseUrl = 'https://api.github.com/repos/hyunae52/korean-taxlaw-mcp/releases/latest';
+const releaseUrl = 'https://api.github.com/repos/zisu17/korean-taxlaw-mcp/releases/latest';
 
 test('metadata authenticates only the approved GitHub repositories, never npm', async () => {
   const calls = [];
@@ -29,8 +29,8 @@ test('metadata rejects lookalike hosts, URL credentials and unrelated GitHub pat
   for (const url of [releaseUrl.replace('api.github.com', 'api.github.com.example.test'),
     releaseUrl.replace('https:', 'http:'), releaseUrl.replace('api.github.com', 'api.github.com:444'),
     releaseUrl.replace('https://', 'https://user:password@'),
-    releaseUrl.replace('hyunae52/korean-taxlaw-mcp/', 'hyunae52/other/'),
-    releaseUrl.replace('hyunae52/korean-taxlaw-mcp/', 'chrisryugj/kordoc-other/')]) {
+    releaseUrl.replace('zisu17/korean-taxlaw-mcp/', 'hyunae52/korean-taxlaw-mcp/'),
+    releaseUrl.replace('zisu17/korean-taxlaw-mcp/', 'chrisryugj/kordoc-other/')]) {
     await assert.rejects(json(url, { token: 'test-credential',
       request: async () => assert.fail('rejected URL was requested') }), /METADATA_SOURCE_REJECTED/);
   }
@@ -102,4 +102,15 @@ test('workflow provides read-only authentication only to the metadata preparatio
   assert.equal(credentialSteps.length, 1);
   assert.equal(credentialSteps[0].id, 'prepare');
   assert.equal(credentialSteps[0].env.GH_TOKEN, '${{ github.token }}');
+});
+
+test('tax changes must pass the installed provider search contract before publication', async () => {
+  const yaml = await import('js-yaml');
+  const workflow = yaml.load(await readFile('.github/workflows/provider-update.yml', 'utf8'));
+  const steps = workflow.jobs.validate.steps;
+  const install = steps.findIndex(step => step.name === 'Install and snapshot changed tax provider');
+  const search = steps.findIndex(step => step.run === 'npm run review:search');
+  const bundle = steps.findIndex(step => step.name === 'Export restricted candidate contents');
+  assert.ok(install >= 0 && install < search && search < bundle);
+  assert.equal(steps[search].if, "steps.prepare.outputs.tax_changed == 'true'");
 });

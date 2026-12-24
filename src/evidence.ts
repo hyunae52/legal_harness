@@ -1,6 +1,8 @@
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { digest } from './contracts.js';
 import type { ResearchEvidence } from './researchEvidence.js';
+import { documentMaintenance } from './taxMaintenance.js';
+import { isNtsDocumentRead } from './retrievalOutcome.js';
 
 // Harness instructions stay separate from source data; no legal conditions are inferred here.
 const fidelityInstructions = [
@@ -15,8 +17,10 @@ const documentFields = ['summary', 'preamble', 'issue', 'question', 'facts', 'an
 const record = (value: unknown): Record<string, unknown> => value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
 
 /** Paths address the final response, not the undecorated provider indices. Never copy source strings into guidance. */
-export function sourceReadingGuide(tool: string, result: CallToolResult, root = '', contentOffset = 0) {
-  if (!bodyTools.has(tool) || result.isError) return undefined;
+export function sourceReadingGuide(tool: string, result: CallToolResult, root = '', contentOffset = 0, args: Record<string, unknown> = {}) {
+  const doc = record(result.structuredContent?.document);
+  const exactSearch = isNtsDocumentRead(tool, args) && Object.keys(doc).length > 0;
+  if ((!bodyTools.has(tool) && !exactSearch) || result.isError) return undefined;
   const refs: { path: string }[] = [];
   let truncated = false;
   const add = (path: string, value: unknown) => {
@@ -28,10 +32,14 @@ export function sourceReadingGuide(tool: string, result: CallToolResult, root = 
     if (c.type === 'text') add(`${root}/content/${i + contentOffset}/text`, c.text);
     else if (c.type === 'resource') add(`${root}/content/${i + contentOffset}/resource/text`, record(c.resource).text);
   });
-  const doc = record(result.structuredContent?.document);
   for (const field of documentFields) add(`${root}/structuredContent/document/${field}`, doc[field]);
+  const maintenance = documentMaintenance(doc, tool.includes('local_tax'), record(result._meta?.['legal-harness/taxlaw']).repository);
+  const maintenanceGuide = maintenance ? [
+    '국세 해석례의 document.maintenance를 확인하세요. 삭제 완료 문서는 현행 근거에서 제외하고 유지사례의 원문을 별도로 확인하세요. 삭제 예정과 확인 실패는 따로 밝혀 주세요. 목록 미등재만으로 유효성을 판단하지 마세요. 정비 등록일과 사건 적용 시점을 구분하세요.',
+  ] : [];
   return { ...guideHead, purpose: 'raw_source_reading', source_references: refs, references_truncated: truncated,
-    instructions: [...fidelityInstructions,
+    ...(maintenance ? { maintenance_status: maintenance.status } : {}),
+    instructions: [...fidelityInstructions, ...maintenanceGuide,
       '단순 조회는 문서 식별정보와 회신 이해에 필요한 전제 원문·회신 원문 중심으로 답하세요. 부연은 문서의 조건을 보존하는 범위로 제한하세요. 단순 조회 때문에 사건 연구·인터뷰를 시작하지 마세요.'] };
 }
 

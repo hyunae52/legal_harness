@@ -1,4 +1,4 @@
-"""Install the reviewed provider fork in its own venv; never use a floating branch."""
+"""Install the reviewed tax-law provider release in an isolated virtual environment."""
 from __future__ import annotations
 
 import argparse

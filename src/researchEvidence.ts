@@ -1,4 +1,5 @@
 import { digest } from './contracts.js';
+import { documentMaintenance, isMaintenanceSearch, listedMaintenance, type ListedMaintenance, type TaxMaintenance } from './taxMaintenance.js';
 import { documentKey, observeIdentity, observedDocumentDate, type SourceIdentity, object as record } from './researchIdentity.js';
 import { decisionText, statuteText } from './molegText.js';
 import { textBlocks, type BodyScope } from './providerText.js';
@@ -18,6 +19,8 @@ export interface EvidenceUnit {
 }
 export interface AdaptedEvidence {
   identity?: SourceIdentity;
+  maintenance?: TaxMaintenance;
+  maintenance_records?: ListedMaintenance[];
   statute_anchor?: { law_id?: string; mst?: string; name: string; articles: string[]; version: string };
   /** Refreshes, addenda and unnumbered statutes have an observed name without an article anchor. */
   statute_lookup?: { name: string; addenda: boolean; mst?: string };
@@ -178,6 +181,8 @@ export function adaptResearchEvidence(tool: string, args: RecordValue, response:
     } else if (isNtsDocumentRead(tool, args) || (tool.includes('local_tax') && retrievalOperation(tool, args) === 'exact_lookup')
       || (tool === 'get_decision_text' && args.domain === 'nts' && Object.keys(doc).length)) {
       const local = adapted.identity?.namespace === 'olta';
+      const maintenance = documentMaintenance(doc, local, meta.repository);
+      if (maintenance) adapted.maintenance = maintenance;
       const u = unit('document', null, label(local ? adapted.identity?.document_id : doc.ntstDcmId ?? adapted.identity?.document_number),
         observedDocumentDate(doc.productionDate ?? doc.decisionDate) ?? 'unknown', 'unknown');
       adapted.source_url = label(doc.sourceUrl) === 'unknown' ? null : label(doc.sourceUrl);
@@ -212,6 +217,10 @@ export function adaptResearchEvidence(tool: string, args: RecordValue, response:
       for (const { index, text, start, end } of ranges) add(u, `content[${index}].text`, text, start, end);
     } else if (discoveryTools.has(tool)) {
       const u = unit('discovery', null, 'unknown', 'unknown', 'discovery_only');
+      if (isMaintenanceSearch(tool, args)) {
+        const records = listedMaintenance(data);
+        if (records.length) adapted.maintenance_records = records;
+      }
       const texts = textBlocks(result);
       if (texts.length) texts.forEach(({ text, index }) => add(u, `content[${index}].text`, text));
       else if (Object.keys(data).length) add(u, 'structuredContent', JSON.stringify(data));

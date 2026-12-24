@@ -15,7 +15,10 @@ try {
   const result = await client.listTools({}, { timeout: 20000 }); assert.equal(result.nextCursor, undefined);
   assert.ok(result.tools.length > 0 && result.tools.length < 100);
   const names = result.tools.map(tool => tool.name); assert.equal(new Set(names).size, names.length);
-  assert.ok(previous.every(tool => names.includes(tool.name)), 'EXISTING_TOOL_REMOVED');
+  const supportedNames = new Set(previous.map(tool => tool.name));
+  assert.ok([...supportedNames].every(name => names.includes(name)), 'EXISTING_TOOL_REMOVED');
   for (const tool of result.tools) { assert.match(tool.name, /^[a-z][a-z0-9_]*$/); assert.equal(tool.inputSchema.type, 'object'); }
-  await writeFile('upstreams/korean-taxlaw-mcp.tools.json', JSON.stringify(result.tools.map(({ outputSchema, ...tool }) => tool), null, 2) + '\n');
+  // A provider release refreshes schemas for supported tools. New tools need a separate compatibility review.
+  const snapshot = result.tools.filter(tool => supportedNames.has(tool.name)).map(({ outputSchema, ...tool }) => tool);
+  await writeFile('upstreams/korean-taxlaw-mcp.tools.json', JSON.stringify(snapshot, null, 2) + '\n');
 } finally { await client.close(); }

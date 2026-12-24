@@ -23,7 +23,7 @@ function makeClient(enabled, record) {
   return new LegalRetrievalClient(law, new TaxLawClient(managed, enabled), undefined, { enabled, record });
 }
 
-test('O01–O05/O12/O14: raw HTTP → real NTS parser → MCP/REST/research; disabled rollback', async t => {
+test('O01–O05/O12/O14: official parser and harness verification reach MCP, REST and research', async t => {
   const events = [], retrieval = makeClient(true, event => events.push(event));
   const runtime = createApp({ law: retrieval, env: { TAXLAB_API_KEY: 'outcome-fixture-key' } });
   const server = runtime.app.listen(0, '127.0.0.1'); await new Promise(resolve => server.once('listening', resolve));
@@ -100,9 +100,11 @@ test('O01–O05/O12/O14: raw HTTP → real NTS parser → MCP/REST/research; dis
   assert.deepEqual(decision.passages.map(p => [p.field, p.text]), [
     ['document.preamble', '합성 서두'], ['document.issue', '쟁점 문장'], ['document.reasoning', '판단 문장'],
   ]);
-  const legacy = makeClient(false);
-  try { await assert.rejects(legacy.callTool('search_tax_interpretations', input), error => error.result.structuredContent.error.code === 'NOT_FOUND'); }
-  finally { await legacy.close(); }
+  const withoutTelemetry = makeClient(false, () => { assert.fail('Outcome collection is disabled'); });
+  try {
+    const result = await withoutTelemetry.callTool('search_tax_interpretations', input);
+    assert.equal(result.result._meta[OUTCOME_META].status, 'empty_confirmed');
+  } finally { await withoutTelemetry.close(); }
 });
 
 test('O13: normalized empty follows the existing empty-search recipe and budget', async () => {

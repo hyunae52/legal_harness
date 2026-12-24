@@ -1,7 +1,7 @@
 name: Automatic MCP update
 on:
   schedule:
-    - cron: '40 17 * * *' # 02:40 KST, after the fork sync; email is 06:00 KST.
+    - cron: '40 17 * * *' # 02:40 KST; email is 06:00 KST.
   workflow_dispatch:
 permissions:
   contents: read
@@ -56,6 +56,9 @@ jobs:
           npm run security:secrets
           npm run review
           npm run review:package
+      - name: Verify changed tax provider search contract
+        if: steps.prepare.outputs.tax_changed == 'true'
+        run: npm run review:search
       - name: Export restricted candidate contents
         run: node scripts/prepare-provider-update.mjs bundle
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02

@@ -25,8 +25,8 @@ assert.ok(packed.files.some(f=>f.path==='dist/landing.js'),'The public connectio
 for(const path of ['dist/setup.js','dist/downloads/taxlab-law.mcpb'])assert.ok(packed.files.some(f=>f.path===path),'Missing setup artifact: '+path);
 for(const path of ['dist/research.js','dist/researchContracts.js','dist/researchEvidence.js','dist/researchReview.js','dist/researchInterview.js','dist/statelessHttp.js','dist/resourceBudgets.js'])assert.ok(packed.files.some(f=>f.path===path),'Missing research module: '+path);
 assert.ok(packed.files.some(f=>f.path==='npm-shrinkwrap.json'),'Published dependencies must be pinned');
-for (const path of ['dist/documentParser.js','dist/documentParserWorker.js','dist/taxAttachment.js','upstreams/document-parser.json','upstreams/kordoc.LICENSE']) {
-  assert.ok(packed.files.some(f=>f.path===path),'Missing attachment provider artifact: '+path);
+for (const path of ['dist/documentParser.js','dist/documentParserWorker.js','dist/taxAttachment.js','upstreams/document-parser.json','upstreams/kordoc.LICENSE','scripts/taxlaw-search-adapter.py']) {
+  assert.ok(packed.files.some(f=>f.path===path),'Missing provider artifact: '+path);
 }
 assert.deepEqual(JSON.parse(await readFile(join(root,'npm-shrinkwrap.json'),'utf8')),JSON.parse(await readFile(join(root,'package-lock.json'),'utf8')),'Published and development locks must agree');
 const artifact=join(work,packed.filename),prefix=join(work,'clean-prefix');

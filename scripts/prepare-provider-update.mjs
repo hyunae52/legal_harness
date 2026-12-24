@@ -7,6 +7,7 @@ import { readFile, writeFile, mkdir, copyFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import semver from 'semver';
+import { taxlawApi, taxlawReleaseValue, taxlawRepository } from './check-upstreams.mjs';
 
 export const updateFiles = ['package.json', 'package-lock.json', 'npm-shrinkwrap.json',
   'upstreams/korean-taxlaw-mcp.json', 'upstreams/korean-taxlaw-mcp.tools.json', 'upstreams/document-parser.json'];
@@ -22,7 +23,7 @@ export async function json(url, { request = fetch, token = process.env.GH_TOKEN,
   sleep = ms => new Promise(resolve => setTimeout(resolve, ms)) } = {}) {
   const target = new URL(url);
   const github = target.origin === 'https://api.github.com'
-    && ['/repos/hyunae52/korean-taxlaw-mcp/', '/repos/chrisryugj/kordoc/']
+    && [`/repos/${taxlawRepository}/`, '/repos/chrisryugj/kordoc/']
       .some(prefix => target.pathname.startsWith(prefix));
   assert.ok(!target.username && !target.password
     && (github || target.origin === 'https://registry.npmjs.org'), 'METADATA_SOURCE_REJECTED');
@@ -141,19 +142,42 @@ export function documentCandidates(metadata, pkg, current, versions, commit = me
   return { kordoc: pin.version, zod, parser: pin,
     changed: pin.version !== pkg.dependencies.kordoc || zod !== pkg.dependencies.zod };
 }
-export function taxCandidate(release, ref, metadata, installed) {
-  assert.equal(release.draft, false); assert.equal(release.prerelease, false);
-  assert.ok(taxVersion.test(metadata.fork.version));
-  assert.equal(release.tag_name, 'taxlab-v' + metadata.fork.version);
-  assert.equal(ref.ref, 'refs/tags/' + release.tag_name); assert.equal(ref.object.type, 'commit');
-  assert.match(ref.object.sha, /^[a-f0-9]{40}$/);
-  assert.equal(metadata.fork.repository, 'hyunae52/korean-taxlaw-mcp');
-  assert.equal(metadata.upstream.repository, 'zisu17/korean-taxlaw-mcp');
-  const newer = compareVersion(metadata.fork.version, installed.version);
-  if (newer === 0) { assert.equal(ref.object.sha, installed.commit, 'EXISTING_RELEASE_TAG_MOVED'); return null; }
+const taxPin = ({ version, commit }) => ({ repository: taxlawRepository, version, commit,
+  archive_url: `https://codeload.github.com/${taxlawRepository}/zip/${commit}`, license: 'MIT' });
+
+export async function taxCandidate(release, installed, request = json) {
+  assert.equal(installed.repository, taxlawRepository, 'TAX_REPOSITORY_MIGRATION_REQUIRED');
+  const identity = await taxlawReleaseValue(release, request);
+  const newer = compareVersion(identity.version, installed.version);
+  if (newer === 0) { assert.equal(identity.commit, installed.commit, 'EXISTING_RELEASE_TAG_MOVED'); return null; }
   if (newer < 0) return null;
-  return { repository: metadata.fork.repository, version: metadata.fork.version, commit: ref.object.sha,
-    archive_url: `https://codeload.github.com/hyunae52/korean-taxlaw-mcp/zip/${ref.object.sha}`, license: 'MIT' };
+  return taxPin(identity);
+}
+
+export async function completeTaxPin(pin, request = json, download = fetch) {
+  const license = await request(`${taxlawApi}/license?ref=${pin.commit}`);
+  assert.equal(license.path, 'LICENSE', 'TAX_LICENSE_FILE');
+  assert.equal(license.license?.spdx_id, 'MIT', 'TAX_LICENSE_CHANGED');
+  const response = await download(pin.archive_url, { redirect: 'error', signal: AbortSignal.timeout(60000) });
+  assert.equal(response.status, 200, 'TAX_ARCHIVE_UNAVAILABLE');
+  const digest = createHash('sha256');
+  let size = 0;
+  for await (const chunk of response.body) {
+    size += chunk.byteLength;
+    assert.ok(size <= 20 * 1024 * 1024, 'TAX_ARCHIVE_TOO_LARGE');
+    digest.update(chunk);
+  }
+  assert.ok(size > 0, 'TAX_ARCHIVE_EMPTY');
+  return { ...pin, archive_sha256: digest.digest('hex') };
+}
+
+export async function verifyOfficialTaxPin(pin, request = json, download = fetch) {
+  assert.ok(stableVersion.test(pin.version), 'INVALID_TAX_VERSION');
+  const release = await request(`${taxlawApi}/releases/tags/v${pin.version}`);
+  const identity = taxPin(await taxlawReleaseValue(release, request));
+  assert.equal(identity.version, pin.version, 'TAX_RELEASE_VERSION_MISMATCH');
+  assert.equal(identity.commit, pin.commit, 'TAX_RELEASE_TAG_MISMATCH');
+  assert.deepEqual(pin, await completeTaxPin(identity, request, download), 'TAX_ARCHIVE_MISMATCH');
 }
 async function prepare() {
   const pkg = JSON.parse(await readFile('package.json', 'utf8'));
@@ -167,27 +191,9 @@ async function prepare() {
   const documents = documentCandidates(kordoc, pkg, currentParser,
     JSON.parse(npm(['view', 'zod', 'versions', '--json', '--registry=https://registry.npmjs.org/'])),
     await resolveParserCommit(kordoc));
-  const release = await json('https://api.github.com/repos/hyunae52/korean-taxlaw-mcp/releases/latest');
-  assert.match(release.tag_name, /^taxlab-v\d+\.\d+\.\d+(?:\.post[1-9]\d*)?$/);
-  const ref = await json('https://api.github.com/repos/hyunae52/korean-taxlaw-mcp/git/ref/tags/' + release.tag_name);
-  assert.match(ref.object.sha, /^[a-f0-9]{40}$/);
-  // The first recorded deployment predates release metadata. The unchanged
-  // immutable installed commit needs no new metadata or installation.
-  assert.equal(release.draft, false); assert.equal(release.prerelease, false);
-  assert.equal(ref.object.type, 'commit');
-  let tax = null;
-  if (release.tag_name === 'taxlab-v' + currentTax.version) {
-    assert.equal(ref.object.sha, currentTax.commit, 'EXISTING_RELEASE_TAG_MOVED');
-  } else {
-    const file = await json('https://api.github.com/repos/hyunae52/korean-taxlaw-mcp/contents/.github/taxlab-release.json?ref=' + ref.object.sha);
-    const metadata = JSON.parse(Buffer.from(file.content, 'base64').toString('utf8'));
-    tax = taxCandidate(release, ref, metadata, currentTax);
-  }
+  let tax = await taxCandidate(await json(`${taxlawApi}/releases/latest`), currentTax);
   if (tax) {
-    const response = await fetch(tax.archive_url, { redirect: 'error', signal: AbortSignal.timeout(60000) });
-    assert.equal(response.status, 200);
-    const payload = Buffer.from(await response.arrayBuffer()); assert.ok(payload.length <= 20 * 1024 * 1024);
-    tax = { ...tax, archive_sha256: createHash('sha256').update(payload).digest('hex') };
+    tax = await completeTaxPin(tax);
     await writeFile('upstreams/korean-taxlaw-mcp.json', JSON.stringify(tax, null, 2) + '\n');
   }
   if (law || documents.changed) {

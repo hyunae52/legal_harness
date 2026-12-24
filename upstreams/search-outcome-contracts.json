@@ -1,5 +1,10 @@
 {
   "law": { "version": "4.15.58" },
+  "officialTaxlaw": {
+    "version": "2.1.5",
+    "commit": "dc41a987fb4808cecc1ddf248b265e5cdfc26fce",
+    "localEmptySignal": false
+  },
   "olta": { "version": "2.1.0.post3", "commit": "2f0f1d00eb2afab69c94d10963a649556405a6d5" },
   "nts": {
     "version": "2.1.0.post3",

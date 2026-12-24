@@ -171,13 +171,13 @@ MCP `submit_failure` 또는 `POST /api/failures`는 공개 합성 사례 식별�
 
 ## 사용한 오픈소스와 크레딧
 
-- [zisu17/korean-taxlaw-mcp](https://github.com/zisu17/korean-taxlaw-mcp): 국세청·지방세 자료 검색과 원문 조회의 원본 프로젝트입니다. [zisu17](https://github.com/zisu17)과 해당 프로젝트 기여자들에게 감사드립니다. 운영은 [hyunae52 검토 포크](https://github.com/hyunae52/korean-taxlaw-mcp)의 고정 버전을 별도 MCP 프로세스로 실행하며, 원본 저작권 및 [MIT 라이선스 고지](upstreams/korean-taxlaw-mcp.LICENSE)를 보존합니다. 이 표기는 외부 프로젝트 활용에 대한 크레딧이며 TaxLab에 대한 원작자의 검수·보증을 뜻하지 않습니다.
+- [zisu17/korean-taxlaw-mcp](https://github.com/zisu17/korean-taxlaw-mcp)는 국세청·지방세 자료 검색과 원문 조회의 원본 프로젝트입니다. 원본의 검증한 릴리스를 고정해 별도 MCP 프로세스로 실행하고 [MIT 라이선스 고지](upstreams/korean-taxlaw-mcp.LICENSE)를 보존합니다. [zisu17](https://github.com/zisu17)과 프로젝트 기여자들에게 감사드립니다.
 
 ## upstream 업데이트와 배포
 
-국세청 해석례·불복 결정례는 Hyunae 세법 포크의 고정 커밋으로 조회합니다. 원본 `zisu17/main` → 포크 릴리스 → 서버 순서로 매일 검사하며, 테스트와 실제 조회 검증 후 자동 갱신합니다. 충돌·실패 시 기존 운영본을 유지합니다. [자동 갱신 정책](docs/AUTOMATIC_MCP_UPDATES.md), [국세청 연결 안내](docs/TAXLAW_INTEGRATION.md), [리서치 하네스 참고 검토](docs/RESEARCH_HARNESS_REFERENCES.md)를 참고하세요.
+국세청 해석례·불복 결정례와 지방세 자료는 `zisu17/korean-taxlaw-mcp`의 고정 커밋으로 조회합니다. Legal Harness의 자동 갱신은 매일 공식 안정 릴리스를 확인하고 커밋·아카이브 SHA-256·도구 스키마를 검증합니다. 실제 조회 검증에 실패하면 직전 운영본을 유지하거나 복구합니다. [자동 갱신 정책](docs/AUTOMATIC_MCP_UPDATES.md), [국세청 연결 안내](docs/TAXLAW_INTEGRATION.md), [리서치 하네스 참고 검토](docs/RESEARCH_HARNESS_REFERENCES.md)를 참고하세요.
 
-기존 한국시간 매일 03:30 GCE 메일 알림은 유지하며 운영 버전과 자동 갱신·배포 결과를 함께 보냅니다. 포크 동기화는 02:10, 서버 갱신 검사는 02:40 GitHub Actions에서 실행합니다. 최신 정책은 [MCP 자동 갱신](docs/AUTOMATIC_MCP_UPDATES.md)에 있으며 이전 문서의 개별 수동 승인 정책을 대체합니다.
+한국시간 매일 02:40에 GitHub Actions가 갱신을 확인합니다. 06:00 GCE 메일은 당시 운영 버전과 자동 갱신·배포 결과를 함께 보냅니다. [MCP 자동 갱신](docs/AUTOMATIC_MCP_UPDATES.md)
 
 구형 PM2용 `scripts/update-korean-law.sh`와 [이전 cron 예시](deploy/korean-law-update.cron.example)는 현재 systemd 운영 배포에 사용하지 않습니다. 별도 PM2 환경에서만 `KOREAN_LAW_MCP_RELEASE_FILE`과 `--bootstrap`으로 초기 설치하고, 업데이트를 설치·review·MCP schema 확인을 거친 후보로 준비할 수 있습니다. `--activate <approved-sha256>`는 검수한 후보를 수동 전환하는 PM2 운영자 명령입니다. 현재 GCE에 이 명령이나 구형 git-sync cron을 재활성화하면 안 됩니다.
 

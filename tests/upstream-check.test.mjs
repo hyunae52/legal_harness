@@ -6,25 +6,20 @@ import { basename, dirname, join } from 'node:path';
 import { checkUpstreams, fetchMetadata, readInstalled, saveReport } from '../scripts/check-upstreams.mjs';
 
 const installed = { law: { version: '4.13.0' },
-  taxlaw: { version: '2.0.0.post1', commit: 'a'.repeat(40), repository: 'hyunae52/korean-taxlaw-mcp' } };
+  taxlaw: { version: '2.1.5', commit: 'a'.repeat(40), repository: 'zisu17/korean-taxlaw-mcp' } };
 const stamp = '2026-09-22T00:00:00.000Z';
-function requests({ latest = '4.13.0', law = 'b'.repeat(40), tax = 'a'.repeat(40), fork = tax,
-  upstreamRelation, forkRelation, syncRelation = tax === fork ? 'identical' : 'ahead',
-  forkFiles = ['src/korean_taxlaw_mcp/server.py'], failure } = {}) {
+function requests({ latest = '4.13.0', law = 'b'.repeat(40), tax = installed.taxlaw.commit,
+  taxVersion = installed.taxlaw.version, prerelease = false, failure } = {}) {
   return async url => {
     if (failure?.(url)) throw new Error('HTTP_404');
-    if (url.includes('/latest')) return { name: 'korean-law-mcp', version: latest, gitHead: law };
-    if (url.includes('/4.13.0')) return { name: 'korean-law-mcp', version: '4.13.0', gitHead: 'b'.repeat(40) };
-    if (url.includes('/compare/')) {
-      const isFork = url.includes('/hyunae52/');
-      const isHead = url.endsWith('...HEAD');
-      const status = isFork && !isHead ? syncRelation
-        : isFork ? (forkRelation ?? (fork === installed.taxlaw.commit ? 'identical' : 'ahead'))
-          : (upstreamRelation ?? (tax === installed.taxlaw.commit ? 'identical' : 'ahead'));
-      return { status, ahead_by: status === 'ahead' ? 1 : 0, behind_by: status === 'behind' ? 1 : 0,
-        files: isFork && isHead ? forkFiles.map(filename => ({ filename })) : [] };
+    if (url.endsWith('/releases/latest')) return { tag_name: `v${taxVersion}`, draft: false, prerelease };
+    if (url.includes('/zisu17/') && url.endsWith(`/git/ref/tags/v${taxVersion}`)) {
+      return { ref: `refs/tags/v${taxVersion}`, object: { type: 'commit', sha: tax } };
     }
-    return [{ sha: url.includes('zisu17') ? tax : url.includes('hyunae52') ? fork : law }];
+    if (url.endsWith('/latest')) return { name: 'korean-law-mcp', version: latest, gitHead: law };
+    if (url.includes('/4.13.0')) return { name: 'korean-law-mcp', version: '4.13.0', gitHead: 'b'.repeat(40) };
+    assert.match(url, /chrisryugj\/korean-law-mcp\/commits\?/);
+    return [{ sha: law }];
   };
 }
 const check = (request, previous) => checkUpstreams(installed, previous, { request, now: () => stamp });
@@ -110,9 +105,9 @@ test('release-tag baselines never cross installed package versions', async () =>
   assert.equal(result.candidates[0].kind, 'repository_baseline_unknown');
 });
 
-test('daily upstream check detects npm and both repo changes without authorizing activation', async () => {
+test('daily upstream check detects npm, law repository changes and official tax releases', async () => {
   const result = await check(requests({ latest: '4.13.1', law: 'c'.repeat(40),
-    tax: 'd'.repeat(40), fork: 'd'.repeat(40), syncRelation: 'identical' }));
+    tax: 'd'.repeat(40), taxVersion: '2.1.6' }));
   assert.equal(result.status, 'updates_available');
   assert.equal(result.candidates.length, 3);
   assert.ok(result.candidates.every(c => c.validation === 'pending' && c.activation === 'human_review_required'));
@@ -121,7 +116,7 @@ test('daily upstream check detects npm and both repo changes without authorizing
 
 test('private repos preserve last known candidates and do not mask fresh npm changes', async () => {
   const previous = await check(requests({ latest: '4.13.1', law: 'c'.repeat(40),
-    tax: 'd'.repeat(40), fork: 'd'.repeat(40), syncRelation: 'identical' }));
+    tax: 'd'.repeat(40), taxVersion: '2.1.6' }));
   const result = await check(requests({ latest: '4.13.2', failure: url => url.includes('api.github.com') }), previous);
   assert.equal(result.status, 'partial');
   assert.equal(result.candidates.find(c => c.kind === 'npm_release').version, '4.13.2');
@@ -136,8 +131,7 @@ test('registry and repo outage on first run is unavailable, never falsely curren
   const result = await check(async () => { throw new Error('upstream response with secrets'); });
   assert.equal(result.status, 'partial');
   assert.deepEqual(result.candidates, []);
-  assert.ok(Object.entries(result.sources).every(([name, source]) => source.value === null
-    && source.error === (name === 'taxlaw_fork_sync' ? 'DEPENDENCY_UNAVAILABLE' : 'FETCH_FAILED')));
+  assert.ok(Object.values(result.sources).every(source => source.value === null && source.error === 'FETCH_FAILED'));
   assert.doesNotMatch(JSON.stringify(result), /with secrets/);
 });
 
@@ -165,38 +159,42 @@ test('a newly deployed installed version cannot reuse the prior installed commit
   assert.equal(result.sources.law_installed.status, 'unavailable');
 });
 
-test('trusted fork pins stay monitored against canonical history without proposing a rollback', async () => {
+test('legacy fork installations compare to official releases without proposing a rollback', async () => {
   const fork = { ...installed,
-    taxlaw: { ...installed.taxlaw, commit: 'f'.repeat(40), repository: 'hyunae52/korean-taxlaw-mcp' } };
-  const pending = await checkUpstreams(fork, {}, { request: requests({ tax: 'a'.repeat(40), fork: 'f'.repeat(40),
-    upstreamRelation: 'behind', forkRelation: 'identical', syncRelation: 'ahead' }), now: () => stamp });
-  assert.equal(pending.status, 'current');
-  assert.deepEqual(pending.candidates.filter(c => c.provider === 'korean-taxlaw-mcp'), []);
-  assert.equal(pending.sources.taxlaw_relation.value.status, 'behind');
-  const merged = await checkUpstreams(fork, {}, { request: requests({ tax: 'a'.repeat(40), fork: 'd'.repeat(40),
-    upstreamRelation: 'behind', forkRelation: 'ahead', syncRelation: 'ahead' }), now: () => stamp });
-  const candidate = merged.candidates.find(c => c.provider === 'korean-taxlaw-mcp');
-  assert.equal(candidate.kind, 'repository_change');
-  assert.equal(candidate.commit, 'd'.repeat(40));
+    taxlaw: { version: '2.1.4.post2', commit: 'f'.repeat(40), repository: 'hyunae52/korean-taxlaw-mcp' } };
+  const older = await checkUpstreams(fork, {}, { request: requests({ taxVersion: '2.1.4' }) });
+  assert.equal(older.status, 'current');
+  assert.deepEqual(older.candidates, []);
+  const result = await checkUpstreams(fork, {}, { request: requests(), now: () => stamp });
+  const candidate = result.candidates.find(c => c.provider === 'korean-taxlaw-mcp');
+  assert.equal(candidate.kind, 'github_release');
+  assert.equal(candidate.commit, installed.taxlaw.commit);
+  assert.equal(candidate.repository, installed.taxlaw.repository);
 });
 
-test('canonical changes require fork review and never become direct production candidates', async () => {
-  const result = await check(requests({ tax: 'd'.repeat(40), fork: installed.taxlaw.commit,
-    upstreamRelation: 'ahead', forkRelation: 'identical', syncRelation: 'behind' }));
-  const candidate = result.candidates.find(c => c.kind === 'upstream_sync_required');
-  assert.equal(candidate.commit, 'd'.repeat(40));
-  assert.equal(candidate.repository, 'zisu17/korean-taxlaw-mcp');
-  assert.equal(candidate.activation, 'fork_review_required');
-  assert.equal(result.candidates.some(c => c.kind === 'repository_change'), false);
+test('official tax watch reads release metadata and the stable tag without reading HEAD', async () => {
+  const seen = [];
+  const request = requests({ taxVersion: '2.1.6', tax: 'd'.repeat(40) });
+  const result = await check(url => { seen.push(url); return request(url); });
+  assert.equal(result.candidates[0].activation, 'human_review_required');
+  assert.deepEqual(seen.filter(url => url.includes('korean-taxlaw-mcp')), [
+    'https://api.github.com/repos/zisu17/korean-taxlaw-mcp/releases/latest',
+    'https://api.github.com/repos/zisu17/korean-taxlaw-mcp/git/ref/tags/v2.1.6',
+  ]);
 });
 
-test('fork workflow and documentation commits are not production runtime candidates', async () => {
-  const result = await check(requests({ fork: 'd'.repeat(40), forkRelation: 'ahead', syncRelation: 'ahead',
-    forkFiles: ['.github/workflows/upstream-sync.yml', 'README.md', 'docs/FORK_MAINTENANCE.md'] }));
-  assert.deepEqual(result.candidates.filter(c => c.provider === 'korean-taxlaw-mcp'), []);
-  assert.equal(result.sources.taxlaw_fork_relation.value.status, 'ahead');
-  assert.deepEqual(result.sources.taxlaw_fork_relation.value.changed_files,
-    ['.github/workflows/upstream-sync.yml', 'README.md', 'docs/FORK_MAINTENANCE.md']);
+test('tax watch flags moved tags and prereleases with their prior provenance', async () => {
+  const pinnedMoved = await check(requests({ tax: 'd'.repeat(40) }));
+  assert.equal(pinnedMoved.status, 'partial');
+  assert.equal(pinnedMoved.sources.taxlaw_release.error, 'RELEASE_TAG_CHANGED');
+  assert.deepEqual(pinnedMoved.candidates, []);
+  const previous = await check(requests({ taxVersion: '2.1.6', tax: 'd'.repeat(40) }));
+  for (const options of [{ tax: 'f'.repeat(40) }, { prerelease: true }]) {
+    const result = await check(requests({ taxVersion: '2.1.6', ...options }), previous);
+    assert.equal(result.status, 'partial');
+    assert.equal(result.candidates[0].source_status, 'unavailable');
+    assert.equal(result.candidates[0].commit, 'd'.repeat(40));
+  }
 });
 
 test('report persistence leaves runtime manifests intact; changed pinned provider refuses checks', async t => {

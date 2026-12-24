@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
-import {compareVersion, lawCandidate, taxCandidate, updateFiles, documentCandidates} from '../scripts/prepare-provider-update.mjs';
+import {compareVersion, completeTaxPin, lawCandidate, taxCandidate, updateFiles, documentCandidates, verifyOfficialTaxPin} from '../scripts/prepare-provider-update.mjs';
 import {validateBundle,verifyRegistryPins,dispatchReviewedDeployment} from '../scripts/publish-provider-update.mjs';
 import {readAutomation} from '../scripts/run-upstream-watch.mjs';
 import {prepareEmail} from '../scripts/upstream-email-report.mjs';
@@ -13,11 +13,35 @@ test('providers: release comparison rejects prerelease and supports post revisio
   assert.equal(lawCandidate({name:'korean-law-mcp',version:'4.15.6'},'4.15.6'),null);
   assert.throws(()=>lawCandidate({name:'korean-law-mcp',version:'5.0.0-beta'},'4.15.6'));
 });
-test('providers: moved tax tag is not accepted as an existing version',()=>{
-  const release={tag_name:'taxlab-v2.1.0.post1',draft:false,prerelease:false};
-  const ref={ref:'refs/tags/'+release.tag_name,object:{type:'commit',sha:'b'.repeat(40)}};
-  const metadata={fork:{version:'2.1.0.post1',repository:'hyunae52/korean-taxlaw-mcp'},upstream:{repository:'zisu17/korean-taxlaw-mcp'}};
-  assert.throws(()=>taxCandidate(release,ref,metadata,{version:'2.1.0.post1',commit:'a'.repeat(40)}),/TAG_MOVED/);
+test('providers: official stable tax tags are resolved and moved tags are rejected', async () => {
+  const release = { tag_name: 'v2.1.5', draft: false, prerelease: false };
+  const repository = 'zisu17/korean-taxlaw-mcp';
+  const tagSha = 'c'.repeat(40), commit = 'b'.repeat(40);
+  const request = async url => {
+    assert.ok(url.startsWith(`https://api.github.com/repos/${repository}/`));
+    if (url.endsWith('/releases/tags/v2.1.5')) return release;
+    if (url.endsWith('/git/ref/tags/v2.1.5')) return { ref: 'refs/tags/v2.1.5', object: { type: 'tag', sha: tagSha } };
+    if (url.endsWith('/git/tags/' + tagSha)) return { sha: tagSha, tag: 'v2.1.5', object: { type: 'commit', sha: commit } };
+    assert.ok(url.endsWith('/license?ref=' + commit));
+    return { path: 'LICENSE', license: { spdx_id: 'MIT' } };
+  };
+  const installed = { repository, version: '2.1.4', commit: 'a'.repeat(40) };
+  const pin = await taxCandidate(release, installed, request);
+  assert.deepEqual(pin, { repository, version: '2.1.5', commit, license: 'MIT',
+    archive_url: `https://codeload.github.com/${repository}/zip/${commit}` });
+  const download = async (url, options) => {
+    assert.equal(url, pin.archive_url);
+    assert.equal(options.redirect, 'error');
+    assert.equal(options.headers, undefined);
+    return new Response('pinned archive');
+  };
+  const complete = await completeTaxPin(pin, request, download);
+  await verifyOfficialTaxPin(complete, request, download);
+  await assert.rejects(verifyOfficialTaxPin({ ...complete, archive_sha256: 'd'.repeat(64) }, request, download), /TAX_ARCHIVE_MISMATCH/);
+  await assert.rejects(completeTaxPin(pin, async () => ({ path: 'LICENSE', license: { spdx_id: 'GPL-3.0' } }), download), /TAX_LICENSE_CHANGED/);
+  await assert.rejects(taxCandidate(release, { ...installed, version: '2.1.5' }, request), /TAG_MOVED/);
+  await assert.rejects(taxCandidate({ ...release, prerelease: true }, installed, request), /INVALID_METADATA/);
+  await assert.rejects(taxCandidate({ ...release, tag_name: 'taxlab-v2.1.5' }, installed, request), /INVALID_METADATA/);
 });
 
 const parserMetadata = (pin, range = '^4.6.7') => ({name:'kordoc',version:pin.version,gitHead:pin.commit,
@@ -101,10 +125,14 @@ test('providers: publication checks parser identity, compatible Zod, lock parity
 });
 test('providers: fixed controller version, staging, tamper and rollback regressions',async()=>{
   const result=await promisify(execFile)(process.platform==='win32'?'python':'python3',['tests/provider_updates_contract_test.py'],{timeout:20000,windowsHide:true});
-  assert.match(result.stderr,/Ran 9 tests/);assert.match(result.stderr,/OK/);
+  assert.match(result.stderr,/Ran 10 tests/);assert.match(result.stderr,/OK/);
 });
 test('providers: failed or stale automation remains visible in the daily email',async()=>{
-  const automation=await readAutomation(async url=>({workflow_runs:[{id:7,created_at:'2026-10-01T00:00:00Z',status:'completed',conclusion:url.includes('deploy.yml')?'failure':'success'}]}),Date.parse('2026-10-07T00:00:00Z'));
+  const automation=await readAutomation(async url=>{
+    assert.match(url, /hyunae52\/legal_harness\/actions\/workflows\/(provider-update|deploy)\.yml/);
+    return {workflow_runs:[{id:7,created_at:'2026-10-01T00:00:00Z',status:'completed',conclusion:url.includes('deploy.yml')?'failure':'success'}]};
+  },Date.parse('2026-10-07T00:00:00Z'));
+  assert.equal(automation.length, 2);
   assert.ok(automation.every(item=>item.failed));
   const email=prepareEmail({automation},{status:'partial',checked_at:'2026-10-07T00:00:00Z'});
   assert.match(email.subject,/일부 실패/);assert.match(email.text,/36시간/);assert.match(email.text,/failure/);

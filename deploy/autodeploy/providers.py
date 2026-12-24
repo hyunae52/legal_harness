@@ -2,6 +2,8 @@
 import hashlib, json, os, pathlib, re, secrets, shutil, signal, socket, subprocess, time, urllib.request
 from protocol import Rejected, require
 
+TAX_REPOSITORY = 'zisu17/korean-taxlaw-mcp'
+
 SMOKE_CODES = frozenset({
     'INVALID_SMOKE_PORT', 'MCP_SMOKE_RPC_FAILED', 'SMOKE_PUBLIC_ACCESS_REQUIRED',
     'SMOKE_REASONING_V2_ENABLED_OR_UNKNOWN', 'SMOKE_PARTIAL_CATALOG',
@@ -36,9 +38,10 @@ def version(value):
     return parts + (0,) * (4 - len(parts))
 
 def validate_pin(pin, previous):
-    require(pin.get('repository') == 'hyunae52/korean-taxlaw-mcp' and pin.get('license') == 'MIT', 'TAX_REPOSITORY')
+    require(pin.get('repository') == TAX_REPOSITORY and pin.get('license') == 'MIT', 'TAX_REPOSITORY')
+    require(isinstance(pin.get('version'), str) and re.fullmatch(r'(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)', pin['version']), 'INVALID_PROVIDER_VERSION')
     require(re.fullmatch(r'[a-f0-9]{40}', pin.get('commit', '')) and re.fullmatch(r'[a-f0-9]{64}', pin.get('archive_sha256', '')), 'TAX_IDENTITY')
-    require(pin.get('archive_url') == 'https://codeload.github.com/hyunae52/korean-taxlaw-mcp/zip/' + pin['commit'], 'TAX_ARCHIVE_URL')
+    require(pin.get('archive_url') == f'https://codeload.github.com/{TAX_REPOSITORY}/zip/' + pin['commit'], 'TAX_ARCHIVE_URL')
     require(version(pin['version']) >= version(previous['version']), 'PROVIDER_DOWNGRADE')
     if pin['version'] == previous['version']:
         require(pin == previous, 'TAX_VERSION_REUSED')

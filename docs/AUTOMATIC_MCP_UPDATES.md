@@ -5,12 +5,11 @@
 
 | 한국시간 | 실행 위치 | 처리 |
 | --- | --- | --- |
-| 매일 02:10 | 세법 포크 GitHub Actions | zisu17 원본을 검사하고 Python 3.11/3.13 테스트 후 포크 병합·릴리스 |
-| 매일 02:40 | Legal Harness GitHub Actions | 공식 law npm 안정판과 포크 릴리스를 고정하고 통합 검사 후 main 반영 |
+| 매일 02:40 | Legal Harness GitHub Actions | 법령 npm 안정판과 공식 세법 GitHub 안정 릴리스를 고정하고 통합 검사 후 main 반영 |
 | Review 성공 후 | GitHub Actions → GCE | 검증된 artifact 설치, 실제 조회, 전환·복구 |
-| 매일 06:00 | 기존 GCE cron | 운영 버전·변경 후보·동기화/갱신/배포 결과를 기존 이메일로 통지 |
+| 매일 06:00 | 기존 GCE cron | 운영 버전·변경 후보·갱신 및 배포 결과를 기존 이메일로 통지 |
 
-GitHub 예약 실행은 지연될 수 있다. 앞 단계가 늦으면 다음 날 재시도하며, 36시간 이상
+GitHub 예약 실행은 지연될 수 있다. 갱신에 실패하면 다음 날 재시도하며, 36시간 이상
 실행이 없거나 실패한 경우 메일에 표시한다. 새 릴리스가 없어도 main Review를 실행해
 이전 배포 실패를 재시도한다. 실행 중인 버전이 일치하면 파일·의존성 검증 후 재시작 없이 끝난다.
 
@@ -18,9 +17,14 @@ GitHub 예약 실행은 지연될 수 있다. 앞 단계가 늦으면 다음 날
 `0 21 * * *`이다. 이 시각은 메일 발송 예약이며 GitHub 갱신 완료 시각을 보장하지 않는다.
 06:00 이후에 예약 실행이 시작되면 해당 메일에는 당시 운영 버전과 미반영 후보가 표시된다.
 
-세법은 원본의 고정 커밋을 포크에서 먼저 검증한다. 실행 내용 변경 시 동일 버전에서도
-`.postN`을 올리고 태그는 덮어쓰지 않는다. 원본 비공개·조회 실패·라이선스 변경·로컬 패치
-충돌·테스트 실패는 기존 배포본을 유지한다. 원본 main을 GCE에서 직접 pull하지 않는다.
+세법은 `zisu17/korean-taxlaw-mcp`의 공개 `vMAJOR.MINOR.PATCH` 릴리스를 사용한다.
+설치 전 태그의 커밋·MIT 라이선스·ZIP SHA-256을 확인하고, 게시 단계에서 해당 릴리스와
+아카이브를 다시 대조한다. 태그 이동·조회 실패·라이선스 변경·시험 실패 시 기존 배포본을
+유지한다. [최초 전환과 롤백 절차](TAXLAW_PROVIDER_VERSIONING.md)
+
+세법 후보를 설치하고 `npm run review:search`로 국세·지방세 검색 계약까지 검증한 뒤 게시한다.
+새 버전이 기존 검증 계약에서 지원되지 않으면 별도 Legal Harness PR에서 계약과 회귀 시험을
+갱신한 뒤 반영한다.
 
 서버 갱신 PR에는 law·kordoc 버전, kordoc 호환 Zod, npm 잠금 파일, parser 고정 정보,
 tax 고정 커밋·아카이브 SHA-256·도구 스키마만
@@ -30,9 +34,10 @@ GITHUB_TOKEN push로 Review가 실행되지 않는 점을 고려해 main Review�
 그 실행의 성공을 기다린 뒤 정확한 검수 실행 ID·시도 번호로 Deploy도 명시적으로 요청한다.
 토큰으로 시작한 Review의 후속 workflow_run만으로 배포가 이어진다고 가정하지 않는다.
 
-메타데이터 준비 단계만 읽기 전용 `GITHUB_TOKEN`으로 세법 포크와 공식 kordoc 저장소의 GitHub API를 조회한다.
-인증 헤더는 이 두 저장소의 HTTPS API 요청에만 붙이고, npm 요청·하위 프로세스와 후보 실행에는
-전달하지 않는다. 속도 제한과 일시적인 서버 오류는 최대 3회, 회당 최대 30초 대기로 재시도한다.
+준비 단계는 읽기 전용 `GITHUB_TOKEN`으로 공식 세법·kordoc 저장소의 GitHub API를 조회한다.
+게시 단계도 신뢰된 코드에서 원본 메타데이터를 다시 검사한다. 메타데이터 조회의 인증 헤더는
+두 저장소의 HTTPS API 요청에만 붙인다. 아카이브·npm 다운로드와 후보 실행은 인증 헤더 없이
+진행한다. 속도 제한과 일시적인 서버 오류는 최대 3회, 회당 최대 30초 대기로 재시도한다.
 그 뒤에도 실패하면 HTTP 상태와 조회 경로를 남기고 갱신을 중단한다.
 
 kordoc의 npm 배포 정보에 `gitHead`가 없으면 공식 저장소의 정확한 버전 태그로 원본 커밋을
@@ -57,8 +62,9 @@ MCP SDK의 간접 의존성 `@hono/node-server`, `hono`, `cross-spawn`도 상위
 미래의 새 버전에서 도구 삭제나 응답 계약 변경이 생기면 자동 갱신을 멈출 수 있다.
 
 운영 토큰을 Actions/GCE에 새로 저장하지 않는다. Actions의 일회성 GITHUB_TOKEN,
-기존 제한 SSH 배포키, 기존 SMTP 설정을 이용한다. 자동 PR 게시를 위해 두 저장소의
-`Allow GitHub Actions to create and approve pull requests`를 활성화하되 자동 approve는 하지 않는다.
+기존 제한 SSH 배포키, 기존 SMTP 설정을 이용한다. 자동 PR 게시에 Legal Harness 저장소의
+`Allow GitHub Actions to create and approve pull requests` 설정이 필요하다.
 
-중지하려면 두 저장소의 자동 갱신 workflow를 Disable한다. 메일 cron은 별도로 유지할 수 있다.
-수동 실행은 각 Actions 화면의 Run workflow, 반영 여부는 `/health`와 Deploy 실행 기록에서 확인한다.
+중지하려면 Legal Harness 저장소의 Automatic MCP update workflow를 Disable한다. 메일 cron은
+별도로 유지할 수 있다. 수동 실행은 Actions 화면의 Run workflow에서 시작한다. 반영 여부는
+`/health`와 Deploy 실행 기록에서 확인한다.

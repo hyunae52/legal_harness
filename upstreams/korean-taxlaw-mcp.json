@@ -1,8 +1,8 @@
 {
-  "repository": "hyunae52/korean-taxlaw-mcp",
-  "commit": "2f0f1d00eb2afab69c94d10963a649556405a6d5",
-  "version": "2.1.0.post3",
-  "archive_url": "https://codeload.github.com/hyunae52/korean-taxlaw-mcp/zip/2f0f1d00eb2afab69c94d10963a649556405a6d5",
-  "archive_sha256": "7f31281e864e03439fd7b8aaee8027cc31d669e4979feed57f12d18db471b713",
+  "repository": "zisu17/korean-taxlaw-mcp",
+  "commit": "dc41a987fb4808cecc1ddf248b265e5cdfc26fce",
+  "version": "2.1.5",
+  "archive_url": "https://codeload.github.com/zisu17/korean-taxlaw-mcp/zip/dc41a987fb4808cecc1ddf248b265e5cdfc26fce",
+  "archive_sha256": "de74e222cd032166c385f038766939f759a5d473d00bd6e2d33032e529f3c1e4",
   "license": "MIT"
 }

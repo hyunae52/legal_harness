@@ -80,6 +80,8 @@ test('FR-03/04: absent, hostile and structured-only fields are referenced withou
   assert.deepEqual(r.structuredContent, original.structuredContent); assert.equal(f.calls.length, 1);
   const search = await f.client.callTool({ name: 'search_tax_interpretations', arguments: { query: '합성' } });
   assert.equal(guide(search), undefined, 'search rows must not be promoted to document body');
+  const exact = await f.client.callTool({ name: 'search_tax_interpretations', arguments: { document_number: '합성-2026-1' } });
+  assert.deepEqual(guide(exact).source_references, g.source_references);
   const empty = await fixture(t, { content: [{ type: 'text', text: '   ' }] });
   const e = await empty.client.callTool({ name: 'get_law_text', arguments: { lawId: 'synthetic' } });
   assert.deepEqual(guide(e).source_references, []);
