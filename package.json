@@ -46,7 +46,7 @@
     "dotenv": "^16.4.5",
     "express": "4.22.3",
     "js-yaml": "^5.4.2",
-    "kordoc": "4.26.15",
+    "kordoc": "4.26.19",
     "korean-law-mcp": "4.15.75",
     "nodemailer": "10.2.1",
     "pdfjs-dist": "4.10.38",
