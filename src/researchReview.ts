@@ -157,8 +157,10 @@ export function inspectResearch(input: ReviewInput, plan: Plan, evidence: Resear
     }
     const effectiveIssue = { ...issue, required_date_roles: issue.required_date_roles.filter(id => issueRequirements.some(r =>
       r.target.kind === 'date' && r.target.id === id && (r.status === 'required' || r.status !== 'not_required_for_question' && !requirementMissing(r, plan)))) };
+    const answerCitations = (input.answer_blocks ?? []).filter(b => b.issue_id === issue.id).flatMap(b => b.citations);
     if (input.reasoning_contract_version === 2) {
-      for (const citation of reasoningCitations(analysis, input.answer_blocks)) checkCitation(citation, 'reasoning_v2');
+      for (const citation of reasoningCitations(analysis)) checkCitation(citation, 'reasoning_v2');
+      for (const citation of answerCitations) checkCitation(citation, 'reasoning_v2', false, true);
       inspectApplication(analysis, plan, evidence, requirements, block, gap);
       // Coverage includes only accepted pages for this issue and revision.
       // A draft can reference those pages while COUNTER_RESEARCH_REQUIRED
@@ -167,7 +169,7 @@ export function inspectResearch(input: ReviewInput, plan: Plan, evidence: Resear
       inspectConflicts(analysis, evidence, counterAttemptIds, block, gap);
     }
     inspectLegalApplicability(analysis, { ...effectiveIssue, required_date_roles: [...new Set([...effectiveIssue.required_date_roles, ...newDateRoles(analysis)])] },
-      plan, byEvidence, assessed, checkCitation, block, gap, coverage, (input.answer_blocks ?? []).filter(b => b.issue_id === issue.id).flatMap(b => b.citations));
+      plan, byEvidence, assessed, checkCitation, block, gap, coverage, answerCitations);
     const usedDateRoles = new Set([...effectiveIssue.required_date_roles, ...analysis.timing.date_roles,
       ...(analysis.legal_basis?.statutes.flatMap(s => s.date_roles) ?? []), ...newDateRoles(analysis)]);
     const conditions = analysis.blocking_conditions ?? [];

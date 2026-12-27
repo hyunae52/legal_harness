@@ -14,11 +14,23 @@ export function taxContextField(field: string) {
 
 type Ranges = [number, number][];
 const spacing = /[\s\u200b-\u200f\u2060]/g;
+const minimumInlineContextLength = 12;
+const maxRangesPerContext = 32;
+const labelFields = new Set(['preamble', 'issue', 'relatedLawsText']);
 
 function aggregateContext(value: string, doc: Record<string, unknown>, fields: string[]): Ranges {
   // Structured fields may collapse line breaks or indentation. Compare compact
   // text, then map UTF-16 offsets back to the untouched provider string.
   const compact = value.replace(spacing, '');
+  const texts = new Set<string>(), labels = new Set<string>();
+  for (const field of fields) {
+    if (!taxContextField(field)) continue;
+    const text = (doc[field] as string).replace(spacing, '');
+    if (!text) continue;
+    if (text === compact) return [[0, value.length]];
+    if (labelFields.has(field) && text.length < minimumInlineContextLength) labels.add(text);
+    else texts.add(text);
+  }
   let offsets: Uint32Array | undefined;
   const original = (index: number) => {
     if (compact.length === value.length) return index;
@@ -30,14 +42,28 @@ function aggregateContext(value: string, doc: Record<string, unknown>, fields: s
     return offsets[index];
   };
   const ranges: Ranges = [];
-  for (const field of fields) {
-    if (!taxContextField(field)) continue;
-    const text = (doc[field] as string).replace(spacing, '');
-    if (!text) continue;
+  for (const text of texts) {
+    let count = 0, lastEnd = -1;
     for (let start = compact.indexOf(text); start >= 0; start = compact.indexOf(text, start + 1)) {
-      // Highly repetitive boilerplate is ambiguous. Bound work and stored ranges.
-      if (ranges.length >= 32) return [[0, value.length]];
-      ranges.push([original(start), original(start + text.length - 1) + 1]);
+      const end = start + text.length;
+      if (start <= lastEnd) ranges.at(-1)![1] = original(end - 1) + 1;
+      else {
+        if (count === maxRangesPerContext) break;
+        ranges.push([original(start), original(end - 1) + 1]);
+        count++;
+      }
+      lastEnd = end;
+    }
+  }
+  // Short labels and issue headings are meaningful as lines, but the same
+  // words can appear legitimately inside the agency's answer.
+  if (labels.size) {
+    let count = 0;
+    for (const line of value.matchAll(/[^\r\n]+/g)) {
+      const text = line[0].replace(/^(?:서두|쟁점|관련\s*법령)\s*[:：]\s*/, '').replace(spacing, '');
+      if (!labels.has(text)) continue;
+      ranges.push([line.index, line.index + line[0].length]);
+      if (++count === maxRangesPerContext) break;
     }
   }
   const merged: [number, number][] = [];
@@ -47,6 +73,16 @@ function aggregateContext(value: string, doc: Record<string, unknown>, fields: s
     else merged.push([start, end]);
   }
   return merged;
+}
+
+export function needsSeparateTaxBody(fullText: string, context: Ranges, body: string) {
+  const compactBody = body.replace(spacing, '');
+  return context.some(([start, end]) => {
+    const part = fullText.slice(start, end).replace(spacing, '');
+    // A substantive passage may contain a quotation from the answer. Short
+    // headings only matter here if they are also present in the answer.
+    return part.length >= minimumInlineContextLength || (part.length > 0 && compactBody.includes(part));
+  });
 }
 
 function hasOwnBody(key: string, doc: Record<string, unknown>, ranges: Ranges) {

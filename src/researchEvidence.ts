@@ -3,7 +3,7 @@ import { documentMaintenance, isMaintenanceSearch, listedMaintenance, type Liste
 import { documentKey, observeIdentity, observedDocumentDate, type SourceIdentity, object as record } from './researchIdentity.js';
 import { decisionText, statuteText } from './molegText.js';
 import { textBlocks, type BodyScope } from './providerText.js';
-import { taxDocumentBody } from './taxDocumentBody.js';
+import { needsSeparateTaxBody, taxContextField, taxDocumentBody } from './taxDocumentBody.js';
 import { isNtsDocumentRead, retrievalOperation } from './retrievalOutcome.js';
 
 export type { BodyScope } from './providerText.js';
@@ -202,13 +202,24 @@ export function adaptResearchEvidence(tool: string, args: RecordValue, response:
           && adapted.identity?.olta && adapted.identity.status !== 'conflict' && documentKey(adapted.identity)) {
           u.document_version = 'olta:snapshot:' + adapted.response_hash;
         }
-        for (const key of fields) {
+        const fullTextContext = context?.get('fullText') ?? [];
+        const separateBodyFields: string[] = [];
+        const addField = (key: string) => {
           const value = doc[key] as string;
-          if (!local && key !== 'fullText' && typeof doc.fullText === 'string' && doc.fullText.includes(value)) continue;
           // Keep the original passage, ID and hash. Storage chunks retain
           // absolute offsets even when a context range spans two chunks.
           add(u, 'document.' + key, value, 0, value.length, undefined, context?.get(key));
+        };
+        for (const key of fields) {
+          const value = doc[key] as string;
+          if (!local && key !== 'fullText' && typeof doc.fullText === 'string' && doc.fullText.includes(value)) {
+            if (!taxContextField(key) && fullTextContext.length && needsSeparateTaxBody(doc.fullText, fullTextContext, value))
+              separateBodyFields.push(key);
+          } else addField(key);
         }
+        // A separate agency field provides an unambiguous citation when the
+        // same words also appear in a question. Append it after existing IDs.
+        for (const key of separateBodyFields) addField(key);
       }
     } else if (tool === 'get_law_text') law(result, 'document', null, args);
     else if (tool === 'get_decision_text') {

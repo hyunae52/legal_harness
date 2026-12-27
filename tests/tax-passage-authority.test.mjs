@@ -21,10 +21,62 @@ const document = {
 const adapt = (name, document) => adaptResearchEvidence(name, {}, { result: { structuredContent: { document } } });
 
 test('an aggregate consisting only of the question is partial and cannot create a complete OLTA snapshot', () => {
-  const e = adapt('lookup_local_tax_document', { ...document, answer: undefined, body: document.question });
-  assert.equal(e.body_scope, 'partial');
-  assert.ok(e.passages.every(p => isContextPassage(p)));
-  assert.equal(e.document_version, 'unknown');
+  for (const question of [document.question, '취득세']) {
+    const e = adapt('lookup_local_tax_document', { ...document, question, answer: undefined, body: question });
+    assert.equal(e.body_scope, 'partial');
+    assert.ok(e.passages.every(p => isContextPassage(p)));
+    assert.equal(e.document_version, 'unknown');
+  }
+});
+
+test('a repeated short OLTA label does not turn agency sentences into context', async t => {
+  const answer = '취득세의 과세표준은 실제 취득가액을 기준으로 구분합니다.';
+  const body = '취득세\n' + '취득세를 구분합니다. '.repeat(36) + answer;
+  const { e, cite, inspect } = await mixed(t, {
+    ...document, preamble: '취득세', relatedLawsText: '구분', answer: undefined, body,
+  });
+  assert.match(e.document_version, /^olta:snapshot:/);
+  const result = inspect([{ ...cite('body'), quote: answer }]);
+  assert.deepEqual(result.citation_checks.find(item => item.claim_id === 'claim').errors, []);
+  const p = e.passages.find(item => item.field === 'document.body');
+  assert.deepEqual(p.context_ranges, [[0, '취득세'.length]]);
+});
+
+test('context range limits leave unquoted OLTA text available', () => {
+  const question = '이 신청서에 적힌 확인 내용을 다시 검토해 주시겠습니까?';
+  const answer = '기관은 추가 신청이 필요하다고 판단했습니다.';
+  const body = (question + '\n---\n').repeat(35) + answer;
+  const e = adapt('lookup_local_tax_document', { ...document, question, answer: undefined, body });
+  const p = e.passages.find(item => item.field === 'document.body');
+  assert.equal(e.body_scope, 'body_returned');
+  assert.ok(isContextPassage(p, question));
+  assert.ok(!isContextPassage(p, answer));
+});
+
+test('short substantive party statements stay contextual inside a labelled aggregate line', () => {
+  const claimantView = '면제가 타당함.';
+  const body = '당사자 주장: ' + claimantView + '\n기관 회신: ' + document.answer;
+  const e = adapt('lookup_local_tax_document', { ...document, claimantView, body });
+  const aggregate = e.passages.find(p => p.field === 'document.body');
+  assert.ok(isContextPassage(aggregate, claimantView));
+  assert.ok(!isContextPassage(aggregate, document.answer));
+});
+
+test('an NTS answer also present in fullText retains a passage for the agency quote', () => {
+  const phrase = '신고 전에 취득 시점을 확인해야 합니다.';
+  const question = '신청인이 앞선 답변을 인용했습니다. ' + phrase + ' 이번에도 같은가요?';
+  const answer = '이 사건에 대해 회신합니다. ' + phrase;
+  const fullText = question + '\n' + answer;
+  const doc = { ntstDcmId: '123456789012345678', productionDate: '2026-04-06', question, fullText };
+  const reference = adapt('get_tax_document', doc).passages.find(p => p.field === 'document.fullText');
+  const e = adapt('get_tax_document', { ...doc, answer });
+  const aggregate = e.passages.find(p => p.field === 'document.fullText');
+  const reply = e.passages.find(p => p.field === 'document.answer');
+  assert.equal(aggregate.passage_id, reference.passage_id);
+  assert.equal(aggregate.hash, reference.hash);
+  assert.ok(isContextPassage(aggregate, phrase));
+  assert.equal(reply.text, answer);
+  assert.ok(!isContextPassage(reply, phrase));
 });
 
 test('combined text keeps original offsets and context through chunk storage, including the NTS fullText alias', () => {
@@ -70,22 +122,22 @@ test('line wrapping cannot change the speaker or the raw UTF-16 offsets of a quo
   assert.ok(!isContextPassage(p, document.answer));
 });
 
-async function mixed(t) {
+async function mixed(t, taxDocument = document) {
   const plan = coveragePlan();
   plan.facts.push({ id: 'extra', description: '별도 서류 제출', status: 'unknown', value: null, source: '' });
   plan.issues[0].required_fact_ids.push('extra');
   const f = coverageFixture((name, args) => name === 'lookup_local_tax_document'
-    ? { result: { structuredContent: { document } } } : providerResponse(name, args));
+    ? { result: { structuredContent: { document: taxDocument } } } : providerResponse(name, args));
   t.after(() => f.service.close());
   const s = await f.api('research_legal_sources', await f.law(await f.start(plan)), {
     issue_ids: ['case'], purpose: 'support', tool: 'lookup_local_tax_document',
-    arguments: { kind: document.kind, document_id: document.documentId },
+    arguments: { kind: taxDocument.kind, document_id: taxDocument.documentId },
   });
   const e = s.evidence.find(item => item.tool === 'lookup_local_tax_document');
   assert.equal(e.body_scope, 'body_returned');
   const cite = (key, relation = 'direct') => {
     const p = e.passages.find(p => p.field === 'document.' + key);
-    assert.equal(p.text, document[key]);
+    assert.equal(p.text, taxDocument[key]);
     return { evidence_id: e.evidence_id, passage_id: p.passage_id, quote: p.text, relation, reason: '합성 인용' };
   };
   const inspect = (citations, resolution) => {
@@ -148,4 +200,30 @@ test('only the agency answer can justify a waiver, including when an older asses
   const recheck = record => effectiveRequirements([record], s.plan, s.revision, s.evidence)[0].status;
   assert.equal(recheck(accepted), 'not_required_for_question');
   assert.equal(recheck(legacy), 'unresolved');
+});
+
+test('V2 answer blocks can cite party statements as background while application stays strict', async t => {
+  const { reasoningInput } = await import('./fixtures/reasoning-v2.mjs');
+  const { s, e, cite } = await mixed(t);
+  const input = reasoningInput(s);
+  const context = { id: 'context', kind: 'context', text: document.question, issue_id: 'case',
+    claim_ids: [], test_ids: [], citations: [] };
+  input.answer_blocks.push(context);
+  input.draft_answer += '\n\n' + context.text;
+
+  const questionCitation = cite('question', 'background');
+  const citationErrors = () => inspectResearch(input, s.plan, s.evidence, s.attempts, s.ledger).citation_checks
+    .filter(c => c.claim_id === 'reasoning_v2' && c.citation.evidence_id === e.evidence_id
+      && c.citation.passage_id === questionCitation.passage_id)
+    .map(c => { assert.equal(c.quote_match, true); return c.errors; });
+
+  context.citations = [questionCitation];
+  assert.deepEqual(citationErrors(), [[]]);
+  for (const relation of ['direct', 'analogy']) {
+    context.citations = [cite('question', relation)];
+    assert.deepEqual(citationErrors(), [['CONTEXT_ONLY_PASSAGE']]);
+  }
+  context.citations = [questionCitation];
+  input.analysis[0].claims[0].application[0].citations.push(questionCitation);
+  assert.deepEqual(citationErrors(), [['CONTEXT_ONLY_PASSAGE'], []]);
 });
