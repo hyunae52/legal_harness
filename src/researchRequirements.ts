@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { digest, ServiceError } from './contracts.js';
 import type { Plan, RequirementAssessmentInput } from './researchContracts.js';
 import type { ResearchEvidence } from './researchEvidence.js';
-import { hasObservedBody, hasVersionedBody, isInvestigated } from './researchBodyPolicy.js';
+import { isContextPassage, hasObservedBody, hasVersionedBody, isInvestigated } from './researchBodyPolicy.js';
 import { applyResearchProfiles, confirmedNoDisposal, disposalHistory, hasNoRecordedDisposalDate, otherHomesDisposalDate, separateDisposalDate, type ProfileAddition } from './researchProfiles.js';
 
 export interface Requirement {
@@ -185,7 +185,7 @@ export function effectiveRequirements(records: Requirement[], plan: Plan, revisi
       ? (r.scope_status !== 'withdrawn' || withdrawnByProfile(r, plan))
         && plan.issues.some(i => i.id === r.issue_id && registeredProfile(i, r.target.kind, r.target.id) === basis.profile_key)
       : basis?.kind === 'source' && e && hasVersionedBody(e) && e.issue_ids.includes(scopeId)
-        && e.document_version === basis.version && p?.body_scope === 'body_returned'
+        && e.document_version === basis.version && p?.body_scope === 'body_returned' && !isContextPassage(p, p.text.slice(basis.start, basis.end))
         && (r.status !== 'not_required_for_question' || isInvestigated(evidence, scopeId, e, p.article))
         && digest(p.text.slice(basis.start, basis.end)) === basis.quote_hash);
     return valid ? r : { ...r, ...(r.scope_status === 'withdrawn' ? { scope_status: 'unmapped' as const } : {}),
@@ -221,7 +221,7 @@ export function assessRequirements(records: Requirement[], input: RequirementAss
       if (!e.issue_ids.includes(scope)) throw new ServiceError(400, 'REQUIREMENT_SOURCE_SCOPE');
       if (version === 'unknown' || version !== e.document_version) throw new ServiceError(400, 'REQUIREMENT_VERSION_MISMATCH');
       const p = e.passages.find(p => p.passage_id === citation.passage_id), start = p?.text.indexOf(citation.quote) ?? -1;
-      if (!p || p.body_scope !== 'body_returned' || start < 0 || citation.relation !== 'direct') throw new ServiceError(400, 'REQUIREMENT_CITATION_INVALID');
+      if (!p || isContextPassage(p, citation.quote) || p.body_scope !== 'body_returned' || start < 0 || citation.relation !== 'direct') throw new ServiceError(400, 'REQUIREMENT_CITATION_INVALID');
       // A refresh may flag a missing fact for investigation. Waiving the fact
       // changes the interview path and requires an investigated provision.
       if (change.status === 'not_required_for_question' && !isInvestigated(evidence, scope, e, p.article))

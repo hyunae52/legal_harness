@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { inspectScopeCompletion } from '../dist/scopeCompletion.js';
 import { ResearchPlan } from '../dist/researchContracts.js';
+import { adaptResearchEvidence } from '../dist/researchEvidence.js';
+import { splitDocument } from '../dist/researchStorage.js';
 
 const uuid = number => `00000000-0000-4000-8000-${String(number).padStart(12, '0')}`;
 const issue = id => ({ id, question: `${id} 법적 질문`, required_fact_ids: [`fact_${id}`], required_date_roles: [] });
@@ -68,6 +70,31 @@ test('only supported or validly evidenced excluded tracks close completion', () 
     const result = run(plan, [assessment('requested_tax', 'req', evidence.evidence_id, status)], [evidence]);
     assert.equal(result.question_scope_complete, true, status);
   }
+});
+
+test('a complete tax response cannot close scope using a context-only chunk', () => {
+  const tool = 'lookup_local_tax_document';
+  const question = '신청인이 합성 사실의 적용 여부를 질문합니다. '.repeat(280).trim();
+  const body = question + '\n기관은 합성 사실에 해당한다고 회신합니다.';
+  const document = { kind: 'interpretation', documentType: '행정안전부 유권해석', documentId: '60098758',
+    documentNumber: '합성부서-1173', registrationDate: '2026-04-06', question, body };
+  const adapted = adaptResearchEvidence(tool, {}, { result: { structuredContent: { document } } });
+  const { evidence, manifest } = splitDocument({ ...receipt(1, 'req'), ...adapted, tool }, 5300);
+  assert.equal(manifest.complete, true);
+  const questionChunk = evidence.find(e => e.passages.every(p => p.field === 'document.question'));
+  const aggregateChunk = evidence.find(e => e.passages.every(p =>
+    p.field === 'document.body' && p.end <= question.length));
+  const bodyChunk = evidence.find(e => e.passages.some(p => p.field === 'document.body' && p.end === body.length));
+  assert.ok(questionChunk && aggregateChunk && bodyChunk);
+  const plan = { query: '합성', issues: [issue('req')], facts: [fact('req')], event_dates: [],
+    scope_review: { mode: 'question', tracks: [track('requested_tax', 'req')] } };
+
+  for (const chunk of [questionChunk, aggregateChunk]) {
+    const result = run(plan, [assessment('requested_tax', 'req', chunk.evidence_id)], evidence);
+    assert.equal(result.question_scope_complete, false);
+    assert.deepEqual(result.track_results[0].reasons, [`evidence_context_only:${chunk.evidence_id}`]);
+  }
+  assert.equal(run(plan, [assessment('requested_tax', 'req', bodyChunk.evidence_id)], evidence).question_scope_complete, true);
 });
 
 test('failed retrieval cannot be converted into an excluded closed track', () => {

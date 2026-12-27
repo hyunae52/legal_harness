@@ -1,7 +1,7 @@
 import { digest } from './contracts.js';
 import type { ReviewInput, Plan, CitationInput } from './researchContracts.js';
 import type { ResearchAttempt, ResearchEvidence } from './researchEvidence.js';
-import { conflictsWithCandidate, isInvestigated, hasCompleteBody, incompleteSourceUnits } from './researchBodyPolicy.js';
+import { isContextPassage, conflictsWithCandidate, isInvestigated, hasCompleteBody, incompleteSourceUnits } from './researchBodyPolicy.js';
 import { inspectScopeCompletion } from './scopeCompletion.js';
 import { inspectLegalApplicability } from './legalApplicability.js';
 import { researchCoverage, candidateGaps, isCoverageComplete, type CandidateLedger } from './researchCoverage.js';
@@ -82,7 +82,7 @@ export function inspectResearch(input: ReviewInput, plan: Plan, evidence: Resear
       gap('CONCLUSION_WITHHELD', analysis.withholding_reason || '주장이 제출되지 않았습니다.');
     }
     const missingArticles = new Set<string>();
-    const checkCitation = (citation: CitationInput, claimId: string, historical = false) => {
+    const checkCitation = (citation: CitationInput, claimId: string, historical = false, narrative = false) => {
       const receipt = byEvidence.get(citation.evidence_id);
       const passage = receipt?.passages.find(p => p.passage_id === citation.passage_id);
       const match = Boolean(passage && passage.text.includes(citation.quote));
@@ -93,6 +93,8 @@ export function inspectResearch(input: ReviewInput, plan: Plan, evidence: Resear
       else if (!passage) errors.push('PASSAGE_NOT_FOUND');
       else {
         if (!match) errors.push('QUOTE_MISMATCH');
+        if (isContextPassage(passage, citation.quote) && !(narrative && citation.relation === 'background'))
+          errors.push('CONTEXT_ONLY_PASSAGE');
         if (receipt.identity?.family === 'statute' && conflictsWithCandidate(coverage.candidates, receipt))
           errors.push('STATUTE_CANDIDATE_MISMATCH');
         if (!receipt.issue_ids.includes(issue.id) && !citation.bridge_reason) errors.push('ISSUE_BRIDGE_REQUIRED');
@@ -126,7 +128,7 @@ export function inspectResearch(input: ReviewInput, plan: Plan, evidence: Resear
       }
       let direct = false;
       for (const citation of claim.citations) {
-        if (checkCitation(citation, claim.id)) direct = true;
+        if (checkCitation(citation, claim.id, false, true)) direct = true;
       }
       if (!direct) gap('DIRECT_SUPPORT_REQUIRED', claim.id + ': 확인 가능한 직접 본문 인용이 부족합니다. 유추 여부의 의미 판단은 별도입니다.', { kind: 'claim', id: claim.id });
     }
@@ -155,8 +157,10 @@ export function inspectResearch(input: ReviewInput, plan: Plan, evidence: Resear
     }
     const effectiveIssue = { ...issue, required_date_roles: issue.required_date_roles.filter(id => issueRequirements.some(r =>
       r.target.kind === 'date' && r.target.id === id && (r.status === 'required' || r.status !== 'not_required_for_question' && !requirementMissing(r, plan)))) };
+    const answerCitations = (input.answer_blocks ?? []).filter(b => b.issue_id === issue.id).flatMap(b => b.citations);
     if (input.reasoning_contract_version === 2) {
-      for (const citation of reasoningCitations(analysis, input.answer_blocks)) checkCitation(citation, 'reasoning_v2');
+      for (const citation of reasoningCitations(analysis)) checkCitation(citation, 'reasoning_v2');
+      for (const citation of answerCitations) checkCitation(citation, 'reasoning_v2', false, true);
       inspectApplication(analysis, plan, evidence, requirements, block, gap);
       // Coverage includes only accepted pages for this issue and revision.
       // A draft can reference those pages while COUNTER_RESEARCH_REQUIRED
@@ -165,7 +169,7 @@ export function inspectResearch(input: ReviewInput, plan: Plan, evidence: Resear
       inspectConflicts(analysis, evidence, counterAttemptIds, block, gap);
     }
     inspectLegalApplicability(analysis, { ...effectiveIssue, required_date_roles: [...new Set([...effectiveIssue.required_date_roles, ...newDateRoles(analysis)])] },
-      plan, byEvidence, assessed, checkCitation, block, gap, coverage, (input.answer_blocks ?? []).filter(b => b.issue_id === issue.id).flatMap(b => b.citations));
+      plan, byEvidence, assessed, checkCitation, block, gap, coverage, answerCitations);
     const usedDateRoles = new Set([...effectiveIssue.required_date_roles, ...analysis.timing.date_roles,
       ...(analysis.legal_basis?.statutes.flatMap(s => s.date_roles) ?? []), ...newDateRoles(analysis)]);
     const conditions = analysis.blocking_conditions ?? [];
