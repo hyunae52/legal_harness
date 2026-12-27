@@ -2,7 +2,7 @@ import type { CitationInput, IssueAnalysisInput, Plan } from './researchContract
 import type { ResearchEvidence } from './researchEvidence.js';
 import type { Requirement } from './researchRequirements.js';
 import { documentKey } from './researchIdentity.js';
-import { conflictsWithCandidate, hasObservedBody } from './researchBodyPolicy.js';
+import { isContextPassage, conflictsWithCandidate, hasObservedBody } from './researchBodyPolicy.js';
 import { candidateBody, isCoverageComplete, requiresCoreAdoption, type Coverage } from './researchCoverage.js';
 import { substantiveCitations } from './researchCitations.js';
 import type { CheckTargetInput } from './reasoningContracts.js';
@@ -131,7 +131,7 @@ export function inspectLegalApplicability(analysis: IssueAnalysisInput, issue: P
     // a body observed for this issue and discovered by this authority's follow-up.
     const citedBodies = coverage?.effective_evidence.filter(e => e.issue_ids.includes(issue.id) && hasObservedBody(e)
       && references.some(ref => ref.evidence_id === e.evidence_id
-        && e.passages.some(p => p.passage_id === ref.passage_id && p.body_scope === 'body_returned' && p.text.includes(ref.quote)))) ?? [];
+        && e.passages.some(p => p.passage_id === ref.passage_id && p.body_scope === 'body_returned' && !isContextPassage(p, ref.quote) && p.text.includes(ref.quote)))) ?? [];
     const missingSource = subsequent.some(o => o.candidate_ids.length && !coverage?.candidates.some(c =>
       o.candidate_ids.includes(c.candidate_id) && c.issue_ids.includes(issue.id) && candidateBody(c, citedBodies).length));
     if ((!performed && !references.length) || missingSource) gap('SUBSEQUENT_SOURCE_REQUIRED', id);

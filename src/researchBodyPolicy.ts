@@ -1,10 +1,33 @@
-import type { EvidenceUnit, ResearchAttempt, ResearchEvidence } from './researchEvidence.js';
+import { taxContextField } from './taxDocumentBody.js';
+import type { EvidenceUnit, Passage, ResearchAttempt, ResearchEvidence } from './researchEvidence.js';
 import type { Candidate } from './researchCandidates.js';
 import { compatibleIssuer, documentDateIso, documentKey, matchesNativeDocumentNumber, type Issuer } from './researchIdentity.js';
 import { candidateRequirement, conflictsWithStatute, matchesStatuteRead } from './statuteRead.js';
 
 type Receipt = Pick<ResearchEvidence, 'body_scope' | 'units'>;
 const returned = (unit: EvidenceUnit) => unit.source_access === 'available' && unit.body_scope === 'body_returned';
+
+/** Receipt completeness is independent from who made a particular statement.
+ * Derive context from the original field for both new and saved receipts. */
+export function isContextPassage(p: Passage, quote?: string) {
+  if (p.field?.startsWith('document.') && taxContextField(p.field.slice('document.'.length))) return true;
+  if (!p.context_ranges?.length) return false;
+  let offset = 0;
+  for (const [start, end] of p.context_ranges) {
+    if (end <= p.start || start >= p.end) continue;
+    const left = Math.max(0, start - p.start), right = Math.min(p.text.length, end - p.start);
+    if (quote) {
+      // A citation has no occurrence selector. Reject an ambiguous quotation
+      // even if a second copy also occurs in the answer.
+      const found = p.text.indexOf(quote, Math.max(0, left - quote.length + 1));
+      if (found >= 0 && found < right) return true;
+    } else {
+      if (p.text.slice(offset, left).trim()) return false;
+      offset = right;
+    }
+  }
+  return !quote && !p.text.slice(offset).trim();
+}
 
 /** A response can contain a readable current article and a missing historical unit. */
 export function hasCompleteBody(e: Receipt) {

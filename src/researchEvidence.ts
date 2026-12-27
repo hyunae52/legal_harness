@@ -9,6 +9,8 @@ import { isNtsDocumentRead, retrievalOperation } from './retrievalOutcome.js';
 export type { BodyScope } from './providerText.js';
 export interface Passage {
   article?: string;
+  /** Absolute UTF-16 ranges of a repeated question or party statement. */
+  context_ranges?: [number, number][];
   passage_id: string; unit_id: string; role: string; field: string; text: string; hash: string;
   body_scope: BodyScope; start: number; end: number;
   source_url?: string; page_number?: number | null; source_sha256?: string; document_start?: number;
@@ -78,11 +80,11 @@ export function adaptResearchEvidence(tool: string, args: RecordValue, response:
     response_hash: digest(tool === 'check_legal_sources' ? { ...wrapper, previous: undefined } : result),
     body_scope: 'unknown', document_id: 'unknown', document_version: 'unknown', source_url: null,
     source_kind: 'provider_formatted_text', completeness: 'unverified', units: [], passages: [], outcome: 'completed' };
-  const add = (unit: EvidenceUnit, field: string, text: string, start = 0, end = text.length, article?: string) => {
+  const add = (unit: EvidenceUnit, field: string, text: string, start = 0, end = text.length, article?: string, contextRanges?: [number, number][]) => {
     if (!text.slice(start, end).trim()) return;
     const value = text.slice(start, end);
     adapted.passages.push({ passage_id: 'p' + (adapted.passages.length + 1), unit_id: unit.unit_id, role: unit.role,
-      field, text: value, hash: digest(value), body_scope: unit.body_scope, start, end, ...(article ? { article } : {}) });
+      field, text: value, hash: digest(value), body_scope: unit.body_scope, start, end, ...(article ? { article } : {}), ...(contextRanges?.length ? { context_ranges: contextRanges } : {}) });
   };
   const unit = (role: string, date: string | null, document_id: string, document_version: string, scope: BodyScope): EvidenceUnit => {
     const value: EvidenceUnit = { unit_id: 'u' + (adapted.units.length + 1), role, date, source_access: 'available', body_scope: scope, document_id, document_version };
@@ -186,7 +188,7 @@ export function adaptResearchEvidence(tool: string, args: RecordValue, response:
       const u = unit('document', null, label(local ? adapted.identity?.document_id : doc.ntstDcmId ?? adapted.identity?.document_number),
         observedDocumentDate(doc.productionDate ?? doc.decisionDate) ?? 'unknown', 'unknown');
       adapted.source_url = label(doc.sourceUrl) === 'unknown' ? null : label(doc.sourceUrl);
-      const { fields, scope } = taxDocumentBody(doc, args, local, meta.body_scope);
+      const { fields, scope, context } = taxDocumentBody(doc, args, local, meta.body_scope);
       if (scope === 'unavailable') {
         // An unrecognized envelope conveys no information about availability of a specific document.
         if (data.document !== undefined || meta.body_scope === 'unavailable') {
@@ -203,7 +205,9 @@ export function adaptResearchEvidence(tool: string, args: RecordValue, response:
         for (const key of fields) {
           const value = doc[key] as string;
           if (!local && key !== 'fullText' && typeof doc.fullText === 'string' && doc.fullText.includes(value)) continue;
-          add(u, 'document.' + key, value);
+          // Keep the original passage, ID and hash. Storage chunks retain
+          // absolute offsets even when a context range spans two chunks.
+          add(u, 'document.' + key, value, 0, value.length, undefined, context?.get(key));
         }
       }
     } else if (tool === 'get_law_text') law(result, 'document', null, args);
