@@ -14,7 +14,7 @@
         "dotenv": "^16.4.5",
         "express": "4.22.3",
         "js-yaml": "^5.4.2",
-        "kordoc": "4.26.24",
+        "kordoc": "4.26.29",
         "korean-law-mcp": "4.15.75",
         "nodemailer": "10.2.1",
         "pdfjs-dist": "4.10.38",
@@ -3523,9 +3523,9 @@
       "license": "(MIT AND Zlib)"
     },
     "node_modules/kordoc": {
-      "version": "4.26.24",
-      "resolved": "https://registry.npmjs.org/kordoc/-/kordoc-4.26.24.tgz",
-      "integrity": "sha512-kjX0ukCzvfQhiUPCOC7oKKRQMgr8ce/2cdFM7wmxTGboCzY6YrNim6ylM4QV/pACUrgD7N6Uvik4gHA/+ah47g==",
+      "version": "4.26.29",
+      "resolved": "https://registry.npmjs.org/kordoc/-/kordoc-4.26.29.tgz",
+      "integrity": "sha512-dL7DICNp7vlqcsvbwkr4hH2Z5MO2Lgr96jatLIFK4Iotcf4ofDzzKvoPjP18h25fq1ChAQfiZoPtxmXDFceG4A==",
       "license": "MIT",
       "dependencies": {
         "@modelcontextprotocol/sdk": "^1.32.0",
