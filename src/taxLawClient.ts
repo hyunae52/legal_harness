@@ -39,7 +39,8 @@ export function taxLawOptionsFromEnv(env: NodeJS.ProcessEnv = process.env): LawM
       command: release.python, args: ['-I', '-X', 'utf8', fileURLToPath(new URL('../scripts/taxlaw-search-adapter.py', import.meta.url))], cwd: release.cwd,
       // Never forward Express credentials, proxy configuration, or Python path injection.
       env: { PYTHONUTF8: '1', PYTHONIOENCODING: 'utf-8', FASTMCP_LOG_LEVEL: 'WARNING', DO_NOT_TRACK: '1',
-        TAXLAW_TIMEOUT_MS: '12000', TAXLAW_RETRIES: '1',
+        TAXLAW_TIMEOUT_MS: String(timeout.max(55_000).parse(env.TAXLAW_HTTP_TIMEOUT_MS ?? 12_000)),
+        TAXLAW_RETRIES: z.enum(['0', '1']).parse(env.TAXLAW_HTTP_RETRIES ?? '1'),
         TAXLAW_RATE_PER_MIN: String(positiveLimit(env.TAXLAW_RATE_PER_MIN, 60)),
         TAXLAW_RATE_BURST: String(positiveLimit(env.TAXLAW_RATE_BURST, 5)),
         TAXLAW_HTTP_MAX_CONNECTIONS: env.TAXLAW_HTTP_MAX_CONNECTIONS === '0'

@@ -12,6 +12,8 @@ Taxlaw has another client-side HTTP bucket per source host. `TAXLAW_RATE_PER_MIN
 
 Request/authentication RPM, memory pressure, response size and time limits are independent of lookup RPM. Increasing VM RAM alone does not change explicitly configured concurrency or the default small profile.
 
+`TAXLAW_HTTP_TIMEOUT_MS` sets the provider's HTTP phase timeout (100..55000 ms, default 12000). `TAXLAW_HTTP_RETRIES` accepts `0` or `1` (default 1). These explicitly forwarded settings apply to NTS and OLTA; the separate `TAXLAW_MCP_TIMEOUT_MS` remains the whole-call deadline, including startup and all HTTP work. A 45000 ms / zero-retry experiment permits a longer single attempt without retry traffic, while the default 60000 ms MCP and 75000 ms response deadlines still apply. HTTP phase limits do not replace the total deadline and cannot establish successful capacity on their own.
+
 `TAXLAW_HTTP_MAX_CONNECTIONS` controls active HTTP connections in both Taxlaw source clients (default 10). Explicit `0` maps to HTTPX's `None`, removing this pool cap. `TAXLAW_HTTP_MAX_KEEPALIVE_CONNECTIONS` separately bounds retained idle connections (positive integer, default 5). The harness adapter supplies these limits through the two provider modules' client factories, preserving their original timeout, headers, redirect policy and close/reconnect lifecycle. The global HTTPX module and installed provider files are unchanged. Offline integration tests exercise real loopback HTTP concurrency for both factories so provider updates cannot silently restore the ten-connection cap.
 
 ## Experiment evidence
