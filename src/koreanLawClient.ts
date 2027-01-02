@@ -6,6 +6,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import { sourceToolLabel } from "./sourceAccounting.js";
+import { positiveLimit } from './resourceBudgets.js';
 
 export function assertNoOutputPath(args: unknown): void {
   const hasKey = (v: unknown) => Boolean(v && typeof v === 'object' && !Array.isArray(v) && Object.keys(v).some(k => k.toLowerCase() === 'outputpath'));
@@ -279,7 +280,7 @@ export function koreanLawOptionsFromEnv(env: NodeJS.ProcessEnv = process.env): L
     },
     connectTimeoutMs: ConnectTimeoutSchema.parse(env.KOREAN_LAW_MCP_CONNECT_TIMEOUT_MS || 60_000),
     requestTimeoutMs: RequestTimeoutSchema.parse(env.KOREAN_LAW_MCP_TIMEOUT_MS || 60_000),
-    maxConcurrentCalls: 3,
+    maxConcurrentCalls: positiveLimit(env.KOREAN_LAW_MCP_MAX_CONCURRENT_CALLS, 3),
     releaseVersion: release?.version,
   };
 }

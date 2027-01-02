@@ -12,6 +12,10 @@ export function positiveLimit(value: unknown, fallback: number): number {
   if (!Number.isSafeInteger(parsed) || parsed <= 0 || parsed > 100_000_000) throw Error('Invalid service limit');
   return parsed;
 }
+// Only an explicit zero disables a lookup rate; empty/malformed settings remain errors.
+function lookupRateLimit(value: unknown, fallback: number): number {
+  return value === 0 || value === '0' ? 0 : positiveLimit(value, fallback);
+}
 function positiveByteLimit(value: unknown, fallback: number): number {
   const parsed = value === undefined ? fallback : typeof value === 'number' ? value : Number(value);
   if (!Number.isSafeInteger(parsed) || parsed <= 0 || parsed > 8 * 1024 ** 3) throw Error('Invalid byte limit');
@@ -213,7 +217,8 @@ export class ResourceBudgets {
       maxActors: 'TAXLAB_MAX_RATE_ACTORS', responseMs: 'TAXLAB_MCP_RESPONSE_MS', responseBytes: 'TAXLAB_MCP_RESPONSE_BYTES',
     };
     for (const key of Object.keys(defaults) as (keyof typeof defaults)[]) {
-      this.limits[key] = positiveLimit(options.limits?.[key] ?? env[envNames[key]], defaults[key]);
+      const parse = key === 'lookupRpm' || key === 'actorLookupRpm' ? lookupRateLimit : positiveLimit;
+      this.limits[key] = parse(options.limits?.[key] ?? env[envNames[key]], defaults[key]);
     }
     this.global = this.pair(this.limits.requestRpm, this.limits.lookupRpm, this.now());
   }
@@ -228,27 +233,36 @@ export class ResourceBudgets {
     for (const [id, value] of this.actors) if (now - value.touched >= 60_000) this.actors.delete(id);
   }
   consume(actor: Actor, kind: 'request' | 'lookup') {
-    const now = this.now(), key = actorBudgetKey(actor);
-    this.prune(now);
     const [globalSize, actorSize] = kind === 'request'
       ? [this.limits.requestRpm, this.limits.actorRequestRpm]
       : [this.limits.lookupRpm, this.limits.actorLookupRpm];
-    this.refill(this.global[kind], globalSize, now);
-    let actorPair = this.actors.get(key);
-    if (!actorPair) {
-      if (this.actors.size >= this.limits.maxActors) throw new ServiceError(429, 'RATE_ACTOR_CAPACITY');
-      // Never admit new actors into the map once the global bucket is already depleted.
-      if (this.global[kind].tokens < 1) throw new ServiceError(429, kind === 'lookup' ? 'LOOKUP_RATE_LIMIT' : 'REQUEST_RATE_LIMIT');
-      actorPair = this.pair(this.limits.actorRequestRpm, this.limits.actorLookupRpm, now);
-      this.actors.set(key, actorPair);
+    if (globalSize === 0 && actorSize === 0) return;
+    const now = this.now(), code = kind === 'lookup' ? 'LOOKUP_RATE_LIMIT' : 'REQUEST_RATE_LIMIT';
+    if (globalSize > 0) {
+      this.refill(this.global[kind], globalSize, now);
     }
-    actorPair.touched = Math.max(actorPair.touched, now);
-    this.refill(actorPair[kind], actorSize, now);
-    if (this.global[kind].tokens < 1 || actorPair[kind].tokens < 1) {
-      throw new ServiceError(429, kind === 'lookup' ? 'LOOKUP_RATE_LIMIT' : 'REQUEST_RATE_LIMIT');
+    if (actorSize > 0) {
+      const key = actorBudgetKey(actor);
+      this.prune(now);
+      let actorPair = this.actors.get(key);
+      if (!actorPair) {
+        if (this.actors.size >= this.limits.maxActors) throw new ServiceError(429, 'RATE_ACTOR_CAPACITY');
+        // Preserve admission order without allocating identities after global exhaustion.
+        if (globalSize > 0 && this.global[kind].tokens < 1) throw new ServiceError(429, code);
+        actorPair = this.pair(this.limits.actorRequestRpm, this.limits.actorLookupRpm, now);
+        this.actors.set(key, actorPair);
+      }
+      actorPair.touched = Math.max(actorPair.touched, now);
+      this.refill(actorPair[kind], actorSize, now);
+      if ((globalSize > 0 && this.global[kind].tokens < 1) || actorPair[kind].tokens < 1) {
+        throw new ServiceError(429, code);
+      }
+      actorPair[kind].tokens--;
     }
-    this.global[kind].tokens--;
-    actorPair[kind].tokens--;
+    if (globalSize > 0) {
+      if (this.global[kind].tokens < 1) throw new ServiceError(429, code);
+      this.global[kind].tokens--;
+    }
   }
   /** Screen credentialed auth attempts per peer IP before occupying authActive or external auth I/O; refunded on valid auth. */
   admitPreAuth(peerKey: string): () => void {

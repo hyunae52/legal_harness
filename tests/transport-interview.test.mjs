@@ -390,9 +390,10 @@ test('TI-03: total response timeout releases transport but still accounts for un
   assert.equal((await f.request('/mcp', { jsonrpc: '2.0', id: 1, method: 'tools/list' })).status, 200);
 });
 
-test('TI-04: invalid operator settings cannot disable service protection', async () => {
+test('TI-04: invalid operator settings are rejected; explicit zero is limited to lookup RPM', async () => {
   for (const name of ['TAXLAB_MAX_ACTIVE', 'TAXLAB_MAX_TRANSPORTS', 'TAXLAB_MAX_TRANSPORTS_PER_ACTOR', 'TAXLAB_LOOKUP_RPM', 'TAXLAB_REQUEST_RPM']) {
     for (const value of ['0', '-1', 'Infinity', '1.5', 'bad']) {
+      if (name === 'TAXLAB_LOOKUP_RPM' && value === '0') continue;
       let runtime;
       try { assert.throws(() => { runtime = createApp({ env: { [name]: value }, law: { close: async () => {} } }); }, /limit/i); }
       finally { if (runtime) await runtime.close(); }
