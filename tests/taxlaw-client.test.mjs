@@ -184,6 +184,16 @@ test('release selection pins version and commit and does not inherit application
   const options = taxLawOptionsFromEnv({ TAXLAW_MCP_RELEASE_FILE: manifest, LAW_OC: 'secret', SUPABASE_SERVICE_ROLE_KEY: 'secret', GITHUB_TOKEN: 'secret', PYTHONPATH: 'bad' });
   assert.equal(options.credentialPolicy, 'none');
   assert.equal(options.maxConcurrentCalls, 2);
+  const tuned = taxLawOptionsFromEnv({ TAXLAW_MCP_RELEASE_FILE: manifest,
+    TAXLAW_MCP_MAX_CONCURRENT_CALLS: '100', TAXLAW_RATE_PER_MIN: '6000', TAXLAW_RATE_BURST: '200' });
+  assert.equal(tuned.maxConcurrentCalls, 100);
+  assert.equal(tuned.server.env.TAXLAW_RATE_PER_MIN, '6000');
+  assert.equal(tuned.server.env.TAXLAW_RATE_BURST, '200');
+  for (const key of ['TAXLAW_MCP_MAX_CONCURRENT_CALLS', 'TAXLAW_RATE_PER_MIN', 'TAXLAW_RATE_BURST']) {
+    for (const value of ['0', '-1', '1.5', 'Infinity', '']) {
+      assert.throws(() => taxLawOptionsFromEnv({ TAXLAW_MCP_RELEASE_FILE: manifest, [key]: value }), /limit/i);
+    }
+  }
   assert.equal(options.connectTimeoutMs, 60_000);
   assert.equal(options.requestTimeoutMs, 60_000);
   const maxAllowed = taxLawOptionsFromEnv({ TAXLAW_MCP_RELEASE_FILE: manifest, TAXLAW_MCP_CONNECT_TIMEOUT_MS: '60000', TAXLAW_MCP_TIMEOUT_MS: '60000' });

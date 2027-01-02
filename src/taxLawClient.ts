@@ -7,6 +7,7 @@ import { assertNoOutputPath, KoreanLawClient, LawMcpError, type LawMcpOptions } 
 import { documentParserFromEnv, parserPin } from './documentParser.js';
 import { attachmentTool, TaxAttachmentClient } from './taxAttachment.js';
 import { taxDocumentBody } from './taxDocumentBody.js';
+import { positiveLimit } from './resourceBudgets.js';
 import { classifyRetrieval, outcomeEnabled, retrievalOperation, isNtsDocumentRead, supportsNtsProof, supportsOfficialSearchVerification,
   shouldVerifyOfficialSearch, TAXLAW_SEARCH_VERIFIER_TOOL, OLTA_LIST_DEFAULT_LIMIT, OUTCOME_VERSION,
   type OutcomeEvent, type ProviderIdentity } from './retrievalOutcome.js';
@@ -38,12 +39,14 @@ export function taxLawOptionsFromEnv(env: NodeJS.ProcessEnv = process.env): LawM
       command: release.python, args: ['-I', '-X', 'utf8', fileURLToPath(new URL('../scripts/taxlaw-search-adapter.py', import.meta.url))], cwd: release.cwd,
       // Never forward Express credentials, proxy configuration, or Python path injection.
       env: { PYTHONUTF8: '1', PYTHONIOENCODING: 'utf-8', FASTMCP_LOG_LEVEL: 'WARNING', DO_NOT_TRACK: '1',
-        TAXLAW_TIMEOUT_MS: '12000', TAXLAW_RETRIES: '1', TAXLAW_RATE_PER_MIN: '60', TAXLAW_RATE_BURST: '5',
+        TAXLAW_TIMEOUT_MS: '12000', TAXLAW_RETRIES: '1',
+        TAXLAW_RATE_PER_MIN: String(positiveLimit(env.TAXLAW_RATE_PER_MIN, 60)),
+        TAXLAW_RATE_BURST: String(positiveLimit(env.TAXLAW_RATE_BURST, 5)),
         TAXLAW_BODY_LIMIT: '30000', TAXLAW_CACHE_MAX: '64' },
     },
     connectTimeoutMs: timeout.parse(env.TAXLAW_MCP_CONNECT_TIMEOUT_MS || 60_000),
     requestTimeoutMs: timeout.parse(env.TAXLAW_MCP_TIMEOUT_MS || 60_000),
-    maxConcurrentCalls: 2, releaseVersion: release.version,
+    maxConcurrentCalls: positiveLimit(env.TAXLAW_MCP_MAX_CONCURRENT_CALLS, 2), releaseVersion: release.version,
     credentialPolicy: 'none', providerName: 'korean-taxlaw-mcp',
   };
 }
