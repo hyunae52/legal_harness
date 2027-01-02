@@ -2,7 +2,9 @@
 
 import asyncio
 from html.parser import HTMLParser
+import os
 import re
+from types import ModuleType
 from typing import Any, Literal
 
 from korean_taxlaw_mcp.action_client import call_action
@@ -21,6 +23,38 @@ from korean_taxlaw_mcp.server import (
     _DECISION_TYPE_CODE, _INTERPRETATION_TYPE_CODE, _merge_law,
     _resolve_decision_results, _resolve_tax_types, mcp,
 )
+
+
+def configure_http_pools() -> None:
+    """Override only the two provider factories; never mutate HTTPX's global class."""
+    names = ("TAXLAW_HTTP_MAX_CONNECTIONS", "TAXLAW_HTTP_MAX_KEEPALIVE_CONNECTIONS")
+    if all(name not in os.environ for name in names):
+        return
+    values = []
+    for name, default, minimum in zip(names, (10, 5), (0, 1)):
+        raw = os.environ.get(name, str(default))
+        if not re.fullmatch(r"0|[1-9][0-9]{0,8}", raw) or not minimum <= int(raw) <= 100_000_000:
+            raise ValueError(f"Invalid HTTP pool limit: {name}")
+        values.append(int(raw))
+
+    import httpx
+    from korean_taxlaw_mcp import action_client, olta_client
+
+    limits = httpx.Limits(max_connections=values[0] or None, max_keepalive_connections=values[1])
+
+    class ConfiguredAsyncClient(httpx.AsyncClient):
+        def __init__(self, *args, **kwargs):
+            # Preserve the provider's timeout, headers, redirects and lifecycle.
+            kwargs["limits"] = limits
+            super().__init__(*args, **kwargs)
+
+    scoped_httpx = ModuleType("httpx")
+    scoped_httpx.__dict__.update(vars(httpx))
+    scoped_httpx.AsyncClient = ConfiguredAsyncClient
+    action_client.httpx = olta_client.httpx = scoped_httpx
+
+
+configure_http_pools()
 
 
 class ScopeUnverified(Exception):

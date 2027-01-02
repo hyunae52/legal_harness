@@ -189,6 +189,19 @@ test('release selection pins version and commit and does not inherit application
   assert.equal(tuned.maxConcurrentCalls, 100);
   assert.equal(tuned.server.env.TAXLAW_RATE_PER_MIN, '6000');
   assert.equal(tuned.server.env.TAXLAW_RATE_BURST, '200');
+  assert.equal(options.server.env.TAXLAW_HTTP_MAX_CONNECTIONS, '10');
+  assert.equal(options.server.env.TAXLAW_HTTP_MAX_KEEPALIVE_CONNECTIONS, '5');
+  const unlimited = taxLawOptionsFromEnv({ TAXLAW_MCP_RELEASE_FILE: manifest,
+    TAXLAW_HTTP_MAX_CONNECTIONS: '0', TAXLAW_HTTP_MAX_KEEPALIVE_CONNECTIONS: '100' });
+  assert.equal(unlimited.server.env.TAXLAW_HTTP_MAX_CONNECTIONS, '0');
+  assert.equal(unlimited.server.env.TAXLAW_HTTP_MAX_KEEPALIVE_CONNECTIONS, '100');
+  for (const key of ['TAXLAW_HTTP_MAX_CONNECTIONS', 'TAXLAW_HTTP_MAX_KEEPALIVE_CONNECTIONS']) {
+    for (const value of ['', ' ', '-1', '1.5', 'Infinity', 'bad']) {
+      assert.throws(() => taxLawOptionsFromEnv({ TAXLAW_MCP_RELEASE_FILE: manifest, [key]: value }), /limit/i);
+    }
+  }
+  assert.throws(() => taxLawOptionsFromEnv({ TAXLAW_MCP_RELEASE_FILE: manifest,
+    TAXLAW_HTTP_MAX_KEEPALIVE_CONNECTIONS: '0' }), /limit/i);
   for (const key of ['TAXLAW_MCP_MAX_CONCURRENT_CALLS', 'TAXLAW_RATE_PER_MIN', 'TAXLAW_RATE_BURST']) {
     for (const value of ['0', '-1', '1.5', 'Infinity', '']) {
       assert.throws(() => taxLawOptionsFromEnv({ TAXLAW_MCP_RELEASE_FILE: manifest, [key]: value }), /limit/i);

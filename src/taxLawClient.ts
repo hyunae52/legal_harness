@@ -42,6 +42,9 @@ export function taxLawOptionsFromEnv(env: NodeJS.ProcessEnv = process.env): LawM
         TAXLAW_TIMEOUT_MS: '12000', TAXLAW_RETRIES: '1',
         TAXLAW_RATE_PER_MIN: String(positiveLimit(env.TAXLAW_RATE_PER_MIN, 60)),
         TAXLAW_RATE_BURST: String(positiveLimit(env.TAXLAW_RATE_BURST, 5)),
+        TAXLAW_HTTP_MAX_CONNECTIONS: env.TAXLAW_HTTP_MAX_CONNECTIONS === '0'
+          ? '0' : String(positiveLimit(env.TAXLAW_HTTP_MAX_CONNECTIONS, 10)),
+        TAXLAW_HTTP_MAX_KEEPALIVE_CONNECTIONS: String(positiveLimit(env.TAXLAW_HTTP_MAX_KEEPALIVE_CONNECTIONS, 5)),
         TAXLAW_BODY_LIMIT: '30000', TAXLAW_CACHE_MAX: '64' },
     },
     connectTimeoutMs: timeout.parse(env.TAXLAW_MCP_CONNECT_TIMEOUT_MS || 60_000),
